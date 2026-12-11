@@ -87,6 +87,7 @@ const (
 	// through to printing the server's English sentence at a Chinese-locale user.
 	NumAccountLocked   = 40304 // account locked (admin lock, or lockout threshold)
 	NumTooManyAttempts = 42901 // rate limited / temporarily locked
+	NumBodyTooLarge    = 41301 // request body over the route's size cap
 )
 
 // Localized codes. Adding one here means adding the matching entry to
@@ -268,6 +269,7 @@ var Catalog = map[int]struct {
 	NumAccountDisabled: {Generic, "account disabled"},
 	NumAccountLocked:   {Generic, "account locked"},
 	NumTooManyAttempts: {Generic, "rate limited or temporarily locked"},
+	NumBodyTooLarge:    {Generic, "request body too large"},
 }
 
 // IsLocalized reports whether the SPA overrides the server message for num.

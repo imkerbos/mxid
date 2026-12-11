@@ -212,6 +212,7 @@ func NewApp(configPath string) (*App, error) {
 			KeyFunc:   middleware.KeyByClientIP,
 			SkipPaths: []string{"/api/v1/portal/events", "/api/v1/console/events"},
 		}),
+		middleware.BodyLimit(BodyLimits),
 	)
 
 	// Register route groups
@@ -233,6 +234,25 @@ func NewApp(configPath string) (*App, error) {
 	}
 
 	return app, nil
+}
+
+// BodyLimits caps every request body. The default fits any JSON form and
+// protocol POST; the exceptions are the routes that legitimately carry more.
+// app checks at boot that each exception still names a registered route — a
+// renamed route would otherwise fall back to the default and start refusing
+// uploads.
+var BodyLimits = middleware.BodyLimitConfig{
+	Default: 1 << 20,
+	Routes: map[string]int64{
+		// Inline avatar: a data URL of up to 5 MiB of characters (the DTOs'
+		// max=5242880) plus the JSON around it.
+		"PUT /api/v1/console/users/:id":      8 << 20,
+		"PUT /api/v1/console/profile/avatar": 8 << 20,
+		"PUT /api/v1/portal/profile/avatar":  8 << 20,
+		// Icon / logo upload: a file of up to maxIconBytes plus multipart framing.
+		"POST /api/v1/console/upload/app-icon":   4 << 20,
+		"POST /api/v1/console/upload/brand-logo": 4 << 20,
+	},
 }
 
 // Run starts the HTTP server with graceful shutdown.

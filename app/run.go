@@ -212,6 +212,9 @@ func Run() {
 		a.Logger.Fatal("register upload", zap.Error(err))
 	}
 
+	// Last, so every route — the uploads above included — is registered.
+	auditBodyLimitRoutes(a)
+
 	if err := a.Run(); err != nil {
 		a.Logger.Fatal("application error", zap.Error(err))
 	}

@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Request bodies are capped at 1 MiB, except avatar updates (8 MiB) and icon
+  and logo uploads (4 MiB). A request declaring a larger body is refused with
+  413 and code 41301 before it is read; a streamed one is cut off at the cap.
+  The limits sit behind any reverse proxy's own.
 - Images: the backend runtime is Alpine 3.24 and the web image builds on
   Node 24; building the SPAs needs Node 22 or later. The Helm chart's
   dependency-wait init container uses busybox 1.38. The OIDC engine is

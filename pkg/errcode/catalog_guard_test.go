@@ -284,6 +284,7 @@ func constNameFor(num int) string {
 		errcode.NumIdentityAlreadyBound: "NumIdentityAlreadyBound",
 		errcode.NumExternalUserDeleted:  "NumExternalUserDeleted",
 		errcode.NumIdentityOwnerDeleted: "NumIdentityOwnerDeleted",
+		errcode.NumBodyTooLarge:         "NumBodyTooLarge",
 	}
 	return names[num]
 }
