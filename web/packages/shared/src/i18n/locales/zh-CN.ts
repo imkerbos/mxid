@@ -35,6 +35,19 @@ export default {
     pwdNeedLower: '密码需要包含至少一个小写字母。',
     pwdNeedDigit: '密码需要包含至少一个数字。',
     pwdNeedSpecial: '密码需要包含至少一个特殊字符。',
+    appResourceAllowlist: '可访问的资源服务器只能选本应用所在租户的资源服务器,共享应用不能配置。',
+    appResourceLifetime: '资源访问令牌有效期须为 0(使用默认值)或 {{detail}} 秒。',
+    appJWTAccessToken: 'JWT 访问令牌只能是开或关。',
+    appReservedClaim: '声明映射不能输出保留声明:token_use、jti、azp、iss、sub、aud、exp、iat、nbf、client_id。',
+    appResourceNeedsJWT: '配置了可访问的资源服务器时,必须开启 JWT 访问令牌。',
+    appExchangeSubjects: '可交换的资源服务器只能选本应用所在租户的资源服务器,共享应用不能配置。',
+    appTokenExchangeFlag: '令牌交换只能是开或关。',
+    appTokenExchangeNeeds: '开启令牌交换需要:客户端认证方式为 client_secret_basic,并且同时配置可访问和可交换的资源服务器。',
+    appExchangeScopeMap: '交换 scope 映射无效:键须是可交换资源服务器声明的 scope,值须是可访问资源服务器声明的 scope 组成的非空列表(条目数/每条 scope 数上限:{{detail}})。',
+    appCIMDNeedsNative: '客户端元数据文档地址只能用于 OIDC 原生应用。',
+    appCIMDDisabled: '未启用客户端元数据文档。',
+    appClientIDTaken: '已有应用使用这个 client_id。',
+    appCIMDRejected: '客户端元数据文档地址被拒绝:{{detail}}',
     totpCodeReused: '该验证码刚使用过,请等待认证器刷新出新的 6 位验证码再试。',
     appNoLoginURL: '该应用还没有配置登录地址,无法启动。请先用浏览器扩展在其登录页录制一次登录来完成配置。',
     passwordReused: '该密码最近使用过,请换一个未用过的新密码。',
@@ -718,6 +731,18 @@ export default {
         resource_access_token_lifetime: {
           label: '资源访问令牌有效期（秒）',
           hint: '0 或留空为默认 300 秒；可设 60–600。同时会把 id_token 有效期压到同一值以内。',
+        },
+        token_exchange_enabled: {
+          label: '令牌交换',
+          hint: '给以用户身份调用上游服务的网关用（RFC 8693）：该应用可以拿用户的令牌，换一张绑定上面某个资源服务器的令牌，用户不变，有效期不超过原令牌。需要 client_secret_basic 和下面的列表；用户还必须有权访问本应用。',
+        },
+        exchange_subject_resource_ids: {
+          label: '可交换的资源服务器',
+          hint: '该应用可以拿来交换的用户令牌所绑定的资源服务器 ID，多个用逗号分隔（一般是网关自己）。只在开启令牌交换时生效。',
+        },
+        exchange_scope_map: {
+          label: '交换 scope 映射',
+          hint: 'JSON 对象：可交换资源服务器的 scope → 换成的目标资源 scope 列表。用户令牌持有被映射的 scope，换出的令牌才带对应的目标 scope；不配映射就不带任何 scope。',
         },
         id_token_userinfo_claims: {
           label: 'ID Token 携带身份声明',

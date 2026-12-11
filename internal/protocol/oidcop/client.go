@@ -82,6 +82,18 @@ type clientConfig struct {
 	// that key (3600) into every app it ever created while the engine ignored
 	// it, so reading it now would quietly stretch every existing app's tokens.
 	ResourceAccessTokenLifetime int `json:"resource_access_token_lifetime"`
+
+	// RFC 8693 token exchange (token_exchange.go). A client with it enabled
+	// (an MCP gateway) may trade a user's access token bound to one of
+	// ExchangeSubjectResourceIDs for a token bound to one of
+	// ResourceServerIDs, carrying the same user. Decimal strings, as above.
+	TokenExchangeEnabled       bool     `json:"token_exchange_enabled"`
+	ExchangeSubjectResourceIDs []string `json:"exchange_subject_resource_ids"`
+	// ExchangeScopeMap maps a scope of a subject resource to the target
+	// scopes it may become. Scope names are unique per tenant, so the two
+	// sides can never share a name; without a mapping an exchanged token
+	// carries no scope.
+	ExchangeScopeMap map[string][]string `json:"exchange_scope_map"`
 }
 
 const (
@@ -207,13 +219,20 @@ func (c *oidcClient) ResponseTypes() []oidc.ResponseType {
 }
 
 func (c *oidcClient) GrantTypes() []oidc.GrantType {
-	out := make([]oidc.GrantType, 0, len(c.cfg.GrantTypes))
+	out := make([]oidc.GrantType, 0, len(c.cfg.GrantTypes)+1)
 	for _, gt := range c.cfg.GrantTypes {
 		// A metadata client gets what both the app and its document allow.
 		if c.md != nil && !slices.Contains(c.md.GrantTypes, gt) {
 			continue
 		}
+		// Token exchange is granted by token_exchange_enabled alone.
+		if gt == string(oidc.GrantTypeTokenExchange) {
+			continue
+		}
 		out = append(out, oidc.GrantType(gt))
+	}
+	if c.exchangeEnabled() {
+		out = append(out, oidc.GrantTypeTokenExchange)
 	}
 	return out
 }
@@ -254,13 +273,32 @@ func (c *oidcClient) resourcesEnabled() bool { return len(c.cfg.ResourceServerID
 // list rather than being skipped: a typo must not narrow the list into
 // something the operator did not write.
 func (c *oidcClient) resourceServerIDs() ([]int64, error) {
-	out := make([]int64, 0, len(c.cfg.ResourceServerIDs))
-	for _, s := range c.cfg.ResourceServerIDs {
+	return parseResourceIDs("resource_server_ids", c.cfg.ResourceServerIDs)
+}
+
+// exchangeEnabled reports whether this client may use the token-exchange
+// grant. zitadel authenticates an exchange by HTTP Basic whatever the app's
+// configured method, so the app must be configured for exactly that; the
+// console enforces it on save and this repeats it. A client registered by
+// metadata document never may: it has no secret.
+func (c *oidcClient) exchangeEnabled() bool {
+	return c.cfg.TokenExchangeEnabled && c.md == nil && c.cfg.TokenEndpointAuthMode == "client_secret_basic"
+}
+
+// exchangeSubjectIDs parses the resources whose tokens this client may
+// exchange, with the same rules as resourceServerIDs.
+func (c *oidcClient) exchangeSubjectIDs() ([]int64, error) {
+	return parseResourceIDs("exchange_subject_resource_ids", c.cfg.ExchangeSubjectResourceIDs)
+}
+
+func parseResourceIDs(key string, raw []string) ([]int64, error) {
+	out := make([]int64, 0, len(raw))
+	for _, s := range raw {
 		id, err := strconv.ParseInt(s, 10, 64)
 		// Canonical form only: "09001" parses to the same id, but the
 		// registry's delete guard matches the stored string.
 		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != s {
-			return nil, fmt.Errorf("invalid resource_server_ids entry %q", s)
+			return nil, fmt.Errorf("invalid %s entry %q", key, s)
 		}
 		out = append(out, id)
 	}

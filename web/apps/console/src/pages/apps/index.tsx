@@ -83,7 +83,7 @@ function encodeFieldValue(raw: string, coerce: Coerce | undefined): unknown {
 // Protocol-config keys whose emptied input is sent as null so the merging
 // endpoint deletes them. Other keys keep the historical omit-when-empty
 // behaviour.
-const CLEARABLE_PROTOCOL_KEYS = new Set(['resource_server_ids', 'resource_access_token_lifetime'])
+const CLEARABLE_PROTOCOL_KEYS = new Set(['resource_server_ids', 'resource_access_token_lifetime', 'exchange_subject_resource_ids', 'exchange_scope_map'])
 
 // decodeFieldValue flattens a backend value back into the text the form
 // renders. Mirrors encodeFieldValue exactly.
@@ -169,6 +169,20 @@ function buildProtocolConfigFields(t: (k: string) => string): Record<string, Con
         hint: p('oidc', 'jwt_access_token', 'hint'),
       },
       { key: 'resource_access_token_lifetime', label: p('oidc', 'resource_access_token_lifetime', 'label'), type: 'text', coerce: 'int', placeholder: '300', hint: p('oidc', 'resource_access_token_lifetime', 'hint') },
+      // RFC 8693 token exchange, for a gateway that calls upstreams as the user.
+      {
+        key: 'token_exchange_enabled',
+        label: p('oidc', 'token_exchange_enabled', 'label'),
+        type: 'select',
+        coerce: 'bool',
+        options: [
+          { value: 'false', label: 'false' },
+          { value: 'true', label: 'true' },
+        ],
+        hint: p('oidc', 'token_exchange_enabled', 'hint'),
+      },
+      { key: 'exchange_subject_resource_ids', label: p('oidc', 'exchange_subject_resource_ids', 'label'), type: 'text', coerce: 'string_array_csv', placeholder: '1234567890123456789', hint: p('oidc', 'exchange_subject_resource_ids', 'hint') },
+      { key: 'exchange_scope_map', label: p('oidc', 'exchange_scope_map', 'label'), type: 'textarea', coerce: 'json', placeholder: '{"gateway:read":["upstream:read"]}', hint: p('oidc', 'exchange_scope_map', 'hint') },
       {
         key: 'id_token_userinfo_claims',
         label: p('oidc', 'id_token_userinfo_claims', 'label'),

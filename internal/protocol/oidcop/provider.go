@@ -145,7 +145,7 @@ func Mount(group *gin.RouterGroup, stripPrefix string, provider http.Handler, mw
 // mountedChain is the handler stack under the issuer path, shared by Mount and
 // MountWellKnown so the well-known aliases cannot drift from the real route.
 func mountedChain(stripPrefix string, provider http.Handler) http.Handler {
-	return http.StripPrefix(stripPrefix, withAuthServerMetadataAlias(withIdpInitiated(withResourceIndicator(filterDiscoveryResponse(provider)))))
+	return http.StripPrefix(stripPrefix, withAuthServerMetadataAlias(withIdpInitiated(withResourceIndicator(withTokenExchangeState(filterDiscoveryResponse(provider))))))
 }
 
 // idpInitiatedCtxKey keys the idp_initiated flag on the request context.

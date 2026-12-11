@@ -229,8 +229,12 @@ var detailSchemas = map[string]detailSchema{
 	// cannot be told apart from a single rejection.
 	// "reason" says which check refused; the client only ever sees a generic
 	// invalid_target, so this row is the only place it is recorded.
-	event.OIDCResourceDenied:     {allow: []string{"tenant_id", "client_id", "app_id", "user_id", "resource", "reason"}},
-	event.OIDCGrantRejectedBurst: {allow: []string{"tenant_id", "client_id", "app_id", "error", "ip", "count", "window_seconds"}},
+	event.OIDCResourceDenied: {allow: []string{"tenant_id", "client_id", "app_id", "user_id", "resource", "reason"}},
+	// client_id is the exchanging client (the actor); subject_client_id and
+	// subject_token_id identify the token it presented — the id, never the token.
+	event.OIDCTokenExchanged:      {allow: []string{"tenant_id", "client_id", "app_id", "user_id", "scope", "resource", "subject_client_id", "subject_token_id"}},
+	event.OIDCTokenExchangeDenied: {allow: []string{"tenant_id", "client_id", "app_id", "user_id", "resource", "reason", "subject_token_id"}},
+	event.OIDCGrantRejectedBurst:  {allow: []string{"tenant_id", "client_id", "app_id", "error", "ip", "count", "window_seconds"}},
 
 	// JIT privileged-access (temporary elevation) lifecycle. Literal event_type
 	// strings (not the access package consts) to keep audit free of a domain

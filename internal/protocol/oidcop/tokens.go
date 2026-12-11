@@ -16,6 +16,11 @@ type accessToken struct {
 	// Resource / ResourceID: the RFC 8707 resource this token is bound to.
 	Resource   string `json:"resource,omitempty"`
 	ResourceID int64  `json:"resource_id,omitempty"`
+	// Actor / SubjectTokenID are set on a token issued by token exchange: the
+	// client that exchanged, and the id of the token it presented. A token
+	// with an Actor cannot itself be exchanged.
+	Actor          string `json:"actor,omitempty"`
+	SubjectTokenID string `json:"subject_token_id,omitempty"`
 }
 
 // refreshToken is a persisted refresh token record. Its Token string IS its ID

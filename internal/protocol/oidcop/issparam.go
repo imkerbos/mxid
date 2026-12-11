@@ -5,8 +5,10 @@ package oidcop
 // tell which one answered before it spends the code (mix-up attacks). The MCP
 // authorization spec asks servers for it.
 //
-// zitadel/oidc has no support: its response structs carry no `iss` and its
-// encoder is private. So the parameter is added at the HTTP layer, inside op's
+// zitadel/oidc 3.55 has its own, opt-in (AuthorizationResponseIssConfiguration),
+// left off here: it covers only op's responses, not the login bridge's
+// declined-consent one, and with both on a fragment response would carry `iss`
+// twice. So the parameter is added at the HTTP layer, inside op's
 // router (an HttpInterceptor runs after op has put the issuer on the request
 // context, so `iss` is byte-for-byte the discovery issuer — settings-derived,
 // never Host / X-Forwarded-*).

@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -54,6 +57,19 @@ func TestValidateOIDCResourceConfig(t *testing.T) {
 		{"mapper azp", ProtocolOIDC, `{"claim_mappers":[{"claim":"azp","source":"user.username"}]}`, ErrReservedClaimName},
 		{"mapper ordinary", ProtocolOIDC, `{"claim_mappers":[{"claim":"department","source":"user.username"}]}`, nil},
 		{"saml ignored", "saml", `{"resource_server_ids":"junk"}`, nil},
+
+		// Token exchange.
+		{"exchange full", ProtocolOIDC, `{"token_exchange_enabled":true,"token_endpoint_auth_method":"client_secret_basic","resource_server_ids":["1"],"jwt_access_token":true,"exchange_subject_resource_ids":["1"]}`, nil},
+		{"exchange off with subjects", ProtocolOIDC, `{"token_exchange_enabled":false,"exchange_subject_resource_ids":["1"]}`, nil},
+		{"exchange flag string", ProtocolOIDC, `{"token_exchange_enabled":"true"}`, ErrBadTokenExchange},
+		{"exchange with post auth", ProtocolOIDC, `{"token_exchange_enabled":true,"token_endpoint_auth_method":"client_secret_post","resource_server_ids":["1"],"jwt_access_token":true,"exchange_subject_resource_ids":["1"]}`, ErrTokenExchangeNeeds},
+		{"exchange with default auth", ProtocolOIDC, `{"token_exchange_enabled":true,"resource_server_ids":["1"],"jwt_access_token":true,"exchange_subject_resource_ids":["1"]}`, ErrTokenExchangeNeeds},
+		{"exchange without targets", ProtocolOIDC, `{"token_exchange_enabled":true,"token_endpoint_auth_method":"client_secret_basic","exchange_subject_resource_ids":["1"]}`, ErrTokenExchangeNeeds},
+		{"exchange without subjects", ProtocolOIDC, `{"token_exchange_enabled":true,"token_endpoint_auth_method":"client_secret_basic","resource_server_ids":["1"],"jwt_access_token":true}`, ErrTokenExchangeNeeds},
+		{"exchange empty subjects", ProtocolOIDC, `{"token_exchange_enabled":true,"token_endpoint_auth_method":"client_secret_basic","resource_server_ids":["1"],"jwt_access_token":true,"exchange_subject_resource_ids":[]}`, ErrTokenExchangeNeeds},
+		{"subjects unknown id", ProtocolOIDC, `{"exchange_subject_resource_ids":["2"]}`, ErrBadExchangeSubjects},
+		{"subjects not a list", ProtocolOIDC, `{"exchange_subject_resource_ids":"1"}`, ErrBadExchangeSubjects},
+		{"subjects number ids", ProtocolOIDC, `{"exchange_subject_resource_ids":[1]}`, ErrBadExchangeSubjects},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,6 +97,18 @@ func TestValidateOIDCResourceConfig(t *testing.T) {
 	if err := s.validateOIDCResourceConfig(context.Background(), ProtocolOIDC, 10, cfgOf(t, string(raw))); !errors.Is(err, ErrBadResourceAllowlist) {
 		t.Fatalf("oversized allowlist = %v", err)
 	}
+	raw, _ = json.Marshal(map[string]any{"exchange_subject_resource_ids": big})
+	if err := s.validateOIDCResourceConfig(context.Background(), ProtocolOIDC, 10, cfgOf(t, string(raw))); !errors.Is(err, ErrBadExchangeSubjects) {
+		t.Fatalf("oversized subject list = %v", err)
+	}
+	// The subject list is checked against the app's own tenant too.
+	gotTenant, gotIDs = -1, nil
+	if err := s.validateOIDCResourceConfig(context.Background(), ProtocolOIDC, 10, cfgOf(t, `{"exchange_subject_resource_ids":["1"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if gotTenant != 10 || len(gotIDs) != 1 {
+		t.Fatalf("subject validator got tenant %d ids %v", gotTenant, gotIDs)
+	}
 }
 
 // Without the registry wired, a non-empty allowlist cannot be checked and is
@@ -95,9 +123,111 @@ func TestValidateOIDCResourceConfig_FailsClosed(t *testing.T) {
 	if err := s.validateOIDCResourceConfig(ctx, ProtocolOIDC, 10, cfgOf(t, `{"resource_server_ids":[]}`)); err != nil {
 		t.Fatalf("empty unwired = %v", err)
 	}
+	if err := s.validateOIDCResourceConfig(ctx, ProtocolOIDC, 10, cfgOf(t, `{"exchange_subject_resource_ids":["1"]}`)); !errors.Is(err, ErrBadExchangeSubjects) {
+		t.Fatalf("unwired subjects = %v", err)
+	}
 	s.allowlistValidator = func(context.Context, int64, []string) error { return errors.New("db down") }
 	err := s.validateOIDCResourceConfig(ctx, ProtocolOIDC, 10, cfgOf(t, `{"resource_server_ids":["1"],"jwt_access_token":true}`))
 	if err == nil || errors.Is(err, ErrBadResourceAllowlist) {
 		t.Fatalf("registry failure = %v, want an internal error", err)
+	}
+}
+
+// exchange_scope_map: keys are scopes the subject resources declare, values
+// lists of scopes the target resources declare, both looked up in the app's
+// tenant.
+func TestValidateOIDCResourceConfig_ExchangeScopeMap(t *testing.T) {
+	ctx := context.Background()
+	allow := func(_ context.Context, _ int64, ids []string) error {
+		for _, id := range ids {
+			if id != "1" && id != "2" {
+				return ErrAllowlistRejected
+			}
+		}
+		return nil
+	}
+	declared := map[string][]string{"1": {"gw:read", "gw:only"}, "2": {"up:read", "up:write"}}
+	var calls [][]string
+	var tenants []int64
+	lister := func(_ context.Context, tenantID int64, ids []string) ([]string, error) {
+		calls, tenants = append(calls, ids), append(tenants, tenantID)
+		var out []string
+		for _, id := range ids {
+			out = append(out, declared[id]...)
+		}
+		return out, nil
+	}
+	base := `"resource_server_ids":["2"],"jwt_access_token":true,"exchange_subject_resource_ids":["1"]`
+	eight := `["up:read","up:read","up:read","up:read","up:read","up:read","up:read","up:read"]`
+	cases := []struct {
+		name string
+		cfg  string
+		want error
+	}{
+		{"mapped", `{` + base + `,"exchange_scope_map":{"gw:read":["up:read","up:write"],"gw:only":["up:write"]}}`, nil},
+		{"null", `{` + base + `,"exchange_scope_map":null}`, nil},
+		{"empty", `{` + base + `,"exchange_scope_map":{}}`, nil},
+		{"eight targets", `{` + base + `,"exchange_scope_map":{"gw:read":` + eight + `}}`, nil},
+		{"nine targets", `{` + base + `,"exchange_scope_map":{"gw:read":` + strings.Replace(eight, "[", `["up:read",`, 1) + `}}`, ErrBadExchangeScopeMap},
+		{"not an object", `{` + base + `,"exchange_scope_map":[["gw:read","up:read"]]}`, ErrBadExchangeScopeMap},
+		{"key not a subject scope", `{` + base + `,"exchange_scope_map":{"up:read":["up:write"]}}`, ErrBadExchangeScopeMap},
+		{"value not a target scope", `{` + base + `,"exchange_scope_map":{"gw:read":["gw:only"]}}`, ErrBadExchangeScopeMap},
+		{"value not a list", `{` + base + `,"exchange_scope_map":{"gw:read":"up:read"}}`, ErrBadExchangeScopeMap},
+		{"value empty", `{` + base + `,"exchange_scope_map":{"gw:read":[]}}`, ErrBadExchangeScopeMap},
+		{"value not a string", `{` + base + `,"exchange_scope_map":{"gw:read":[1]}}`, ErrBadExchangeScopeMap},
+		{"no subjects", `{"resource_server_ids":["2"],"jwt_access_token":true,"exchange_scope_map":{"gw:read":["up:read"]}}`, ErrBadExchangeScopeMap},
+		{"no targets", `{"exchange_subject_resource_ids":["1"],"exchange_scope_map":{"gw:read":["up:read"]}}`, ErrBadExchangeScopeMap},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Service{allowlistValidator: allow, declaredScopes: lister}
+			err := s.validateOIDCResourceConfig(ctx, ProtocolOIDC, 10, cfgOf(t, tc.cfg))
+			if tc.want == nil && err != nil || tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+
+	// Each side is looked up against its own list, in the app's tenant.
+	calls, tenants = nil, nil
+	s := &Service{allowlistValidator: allow, declaredScopes: lister}
+	if err := s.validateOIDCResourceConfig(ctx, ProtocolOIDC, 10, cfgOf(t, `{`+base+`,"exchange_scope_map":{"gw:read":["up:read"]}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || !slices.Equal(calls[0], []string{"1"}) || !slices.Equal(calls[1], []string{"2"}) || tenants[0] != 10 || tenants[1] != 10 {
+		t.Fatalf("lister calls %v tenants %v", calls, tenants)
+	}
+
+	// Entry count is bounded before anything is looked up.
+	many := map[string]any{}
+	declared["1"] = nil
+	for i := range maxExchangeScopeMap + 1 {
+		name := "s" + strconv.Itoa(i)
+		declared["1"] = append(declared["1"], name)
+		many[name] = []string{"up:read"}
+	}
+	raw, _ := json.Marshal(map[string]any{"resource_server_ids": []string{"2"}, "jwt_access_token": true, "exchange_subject_resource_ids": []string{"1"}, "exchange_scope_map": many})
+	if err := s.validateOIDCResourceConfig(ctx, ProtocolOIDC, 10, cfgOf(t, string(raw))); !errors.Is(err, ErrBadExchangeScopeMap) {
+		t.Fatalf("%d entries = %v", len(many), err)
+	}
+	delete(many, "s0")
+	raw, _ = json.Marshal(map[string]any{"resource_server_ids": []string{"2"}, "jwt_access_token": true, "exchange_subject_resource_ids": []string{"1"}, "exchange_scope_map": many})
+	if err := s.validateOIDCResourceConfig(ctx, ProtocolOIDC, 10, cfgOf(t, string(raw))); err != nil {
+		t.Fatalf("%d entries = %v", len(many), err)
+	}
+
+	// Unwired lister: a non-empty map cannot be checked and is refused; a
+	// lookup failure is an internal error, not the admin's mistake.
+	s = &Service{allowlistValidator: allow}
+	if err := s.validateOIDCResourceConfig(ctx, ProtocolOIDC, 10, cfgOf(t, `{`+base+`,"exchange_scope_map":{"gw:read":["up:read"]}}`)); !errors.Is(err, ErrBadExchangeScopeMap) {
+		t.Fatalf("unwired = %v", err)
+	}
+	if err := s.validateOIDCResourceConfig(ctx, ProtocolOIDC, 10, cfgOf(t, `{`+base+`,"exchange_scope_map":{}}`)); err != nil {
+		t.Fatalf("empty unwired = %v", err)
+	}
+	s.declaredScopes = func(context.Context, int64, []string) ([]string, error) { return nil, errors.New("db down") }
+	err := s.validateOIDCResourceConfig(ctx, ProtocolOIDC, 10, cfgOf(t, `{`+base+`,"exchange_scope_map":{"gw:read":["up:read"]}}`))
+	if err == nil || errors.Is(err, ErrBadExchangeScopeMap) {
+		t.Fatalf("lookup failure = %v, want an internal error", err)
 	}
 }

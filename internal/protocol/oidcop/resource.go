@@ -219,7 +219,7 @@ func (s *Storage) resourceForToken(ctx context.Context, request op.TokenRequest)
 	if client == nil {
 		return nil, 0, errInvalidTarget()
 	}
-	if len(raw) > 1 || (len(raw) == 1 && raw[0] != granted) {
+	if len(raw) > 1 || (len(raw) == 1 && !resourceid.Equal(raw[0], granted)) {
 		return nil, 0, s.denyResource(ctx, client, raw[0], userID, "resource_mismatch")
 	}
 	if !client.resourcesEnabled() {
@@ -307,7 +307,9 @@ func (s *Storage) checkResource(ctx context.Context, client *oidcClient, identif
 	}
 	var match *resolver.ResourceServer
 	for i := range rows {
-		if rows[i].Identifier == identifier && (wantID == 0 || rows[i].ID == wantID) {
+		// Scheme and host compare case-insensitively (MCP clients may send
+		// either); everything issued downstream uses match.Identifier.
+		if resourceid.Equal(rows[i].Identifier, identifier) && (wantID == 0 || rows[i].ID == wantID) {
 			match = &rows[i]
 			break
 		}
@@ -323,7 +325,7 @@ func (s *Storage) checkResource(ctx context.Context, client *oidcClient, identif
 	// A token whose aud equals some client's id could be introspected by that
 	// client (SetIntrospectionFromToken trusts aud). Registration refuses such
 	// identifiers; this catches one created afterwards.
-	switch c, err := s.clients.ClientByID(ctx, identifier); {
+	switch c, err := s.clients.ClientByID(ctx, match.Identifier); {
 	case err == nil && c != nil:
 		return nil, s.denyResource(ctx, client, identifier, userID, "collides_with_client")
 	case err != nil && !dberr.IsNotFound(err):

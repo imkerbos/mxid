@@ -23,7 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tokens — bound or not — get the short lifetime. The token's `sub` is the internal user id,
   and the id_token issued with it also lists the resource in `aud`; the
   gateway must tell them apart as the guide describes. Apps without an
-  allowlist are unaffected. See `docs/integrations/mcp-gateway.md`.
+  allowlist are unaffected. The identifier's scheme and host are matched
+  case-insensitively and stored lowercased; the path must match exactly, and
+  the token's `aud` is always the registered form.
+  See `docs/integrations/mcp-gateway.md`.
 - OIDC authorization responses carry the issuer as `iss` (RFC 9207), on
   success and error alike, in the query, the fragment or the form_post page,
   and discovery advertises `authorization_response_iss_parameter_supported`.
@@ -50,6 +53,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which lists every requested scope with its description. Names are unique per
   tenant and may not be standard OpenID Connect scopes. A resource that
   declares none issues the same token as before.
+- OIDC token exchange (RFC 8693), so a gateway can call an upstream service as
+  the signed-in user instead of through a shared service account. An app with
+  token exchange on (Console → app → OIDC settings) may trade a user's access
+  token, bound to one of its exchangeable resource servers, for a token bound
+  to one of its allowed resource servers: same `sub`, `preferred_username` and
+  `groups`, `client_id` and an `act` claim naming the app, `scope` from the
+  app's exchange scope mapping (gateway scope → upstream scopes, applied only
+  to scopes the original token holds and both resources still declare; no
+  mapping, no scope), and a lifetime no longer than the original's. The app's own roles and mapped
+  claims are not carried over.
+  Only JWT access tokens can be exchanged, never refresh tokens, id_tokens or
+  tokens that were themselves exchanged; only access tokens are issued. The
+  target is named in `audience`, spelled exactly as registered (`resource`,
+  if also sent, must match). The
+  original token, its app, the user's status and access to both apps, and
+  both resources are checked again on every exchange. The app authenticates
+  with `client_secret_basic`. Each exchange and refusal is audited
+  (`oidc.token.exchanged`, `oidc.token.exchange_denied`). A resource server
+  listed as exchangeable cannot be deleted while listed.
 
 ### Changed
 

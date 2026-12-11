@@ -19,14 +19,14 @@ MCP 客户端 ──(OAuth 2.1 + PKCE + resource)──▶ MXID
 
 MXID **不支持动态客户端注册（DCR）**，只会走 DCR 的客户端接不上。
 
-下面 `<HOST>` 是 MXID 的外部地址，`<GATEWAY>` 是网关的资源标识（如 `https://mcp.example.com/`）。
+下面 `<HOST>` 是 MXID 的外部地址，`<GATEWAY>` 是网关的资源标识（如 `https://mcp.example.com/mcp`）。
 示例里 `<HOST>` 写作 `https://id.example.com`。
 
 ## 1. 登记资源服务器
 
 Console → **资源服务器** → 登记：
 
-- **资源标识**：`<GATEWAY>`。绝对 https 地址，不带 `#` 片段和用户信息。**登记后不可修改**——它就是令牌的 `aud`。
+- **资源标识**：`<GATEWAY>`。绝对 https 地址，不带 `#` 片段和用户信息；按 MCP 规范不以 `/` 结尾。scheme 和主机不区分大小写（登记时存成小写，客户端发大写也认），路径区分大小写，须与客户端发来的 `resource` 一致。**登记后不可修改**——令牌的 `aud` 就是登记的这个值，不是客户端的写法。
   不能与任何应用的 client_id 相同。
 - 记下列表里显示的 **ID**（下一步要填）。
 - **Scope**（可选）：这个资源细分的权限，如 `grafana:read`、`grafana:write`，每个配一句说明，用户在同意页上看到的就是它。
@@ -153,7 +153,8 @@ id_token 总带 `azp`，从不带 `token_use` / `jti`；管理员配置的 claim
   `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"`，客户端据此带上新 scope 重新授权（升级授权）。
   这一步是网关的职责，MXID 这边已经支持增量授权。
 
-**不要把 `Authorization` 头透传给上游 MCP 服务器。** 令牌是给网关的，上游需要身份就由网关另行注入。
+**不要把 `Authorization` 头透传给上游 MCP 服务器。** 令牌是给网关的。上游要按用户身份访问，
+用令牌交换换一张发给上游的令牌（见 6.1）。
 
 ## 5. 撤销与有效期
 
@@ -234,6 +235,119 @@ binds:
 - agentgateway 1.8 的 401 只带 `resource_metadata`、不带 `scope`，工具被拒时也不返回 `403 insufficient_scope`，
   所以客户端不会自动升级授权。要让客户端拿到某个 scope，就把它列进 `scopesSupported`，客户端登录时会一并申请。
   改了 `scopesSupported` 之后，已登录的客户端要重新登录才会拿到新 scope。
+
+### 6.1 上游按用户身份访问：令牌交换（RFC 8693）
+
+上面的配置里，上游只看到网关的服务账号。要让上游知道是哪个用户、按用户自己的权限办事，
+网关在转发前拿用户的令牌向 MXID 换一张**发给上游**的令牌：
+
+1. 在第 1 步登记上游自己的资源服务器，标识填上游校验 `aud` 用的值（例如上游的 URL），
+   需要的话给它声明 scope（如 `dashboards:read`）。scope 名在整个 MXID 里唯一，不能和网关资源的 scope 同名。
+2. 给网关建一个机密应用（不是客户端用的那个），在 OIDC 设置里：
+   - `token_endpoint_auth_method`：`client_secret_basic`（交换只认 HTTP Basic；配成别的方式交换会被拒）；
+   - 可访问的资源服务器：上游资源；JWT 访问令牌：开；
+   - 令牌交换：开；可交换的资源服务器：网关路由的资源（第 1 步那个）；
+   - 交换 scope 映射（可选）：网关资源的 scope → 上游资源的 scope，如
+     `{"grafana:read": ["dashboards:read"]}`。保存时两边都会对照资源服务器的声明检查；
+   - 访问策略：放行会用到网关的用户——交换时会检查用户是否有权访问**这个应用**，也会再查原客户端应用。
+3. 网关路由改成下面这样。两处和第 4 步不同，都是为了让用户令牌留到交换那一步：
+   - MCP 路径用 `jwtAuth` 加 `preserveToken: true`。`mcpAuthentication` 校验后总会删掉令牌
+     （agentgateway 1.8 不可配置），交换就拿不到用户令牌，请求以 400 失败；
+   - 受保护资源元数据单独一条路由，仍由 `mcpAuthentication` 提供。
+
+```yaml
+    # 受保护资源元数据（RFC 9728）
+    - matches:
+      - path:
+          exact: /.well-known/oauth-protected-resource/grafana/mcp
+      policies:
+        mcpAuthentication:
+          mode: strict
+          issuer: https://id.example.com/protocol/oidc
+          audiences:
+          - https://mcp.example.com/grafana/mcp
+          jwks:
+            url: https://id.example.com/protocol/oidc/jwks
+          resourceMetadata:
+            resource: https://mcp.example.com/grafana/mcp
+            scopesSupported: [openid, groups, grafana:read]
+            bearerMethodsSupported: [header]
+      backends: &grafana-backend
+      - mcp:
+          targets:
+          - name: grafana
+            mcp:
+              host: http://mcp-grafana:8000/mcp
+            policies:
+              backendAuth:
+                oauthTokenExchange:
+                  host: id.example.com:443                # MXID
+                  policies:
+                    backendTLS: {}                        # https；不写会以明文连 443
+                  path: /protocol/oidc/token
+                  clientAuth:
+                    clientId: <网关应用的 client_id>
+                    clientSecret:
+                      file: /run/secrets/mxid-exchange-secret
+                    method: clientSecretBasic
+                  audiences:
+                  - https://grafana.example.com           # 上游资源的标识，写法须与登记的完全一致；目标只认 audience
+                  # scopes: [dashboards:read]             # 可选；不写就给映射得到的全部
+    - matches:
+      - path:
+          exact: /grafana/mcp
+      policies:
+        jwtAuth:
+          mode: strict
+          preserveToken: true                             # 留给 backendAuth；它换完会删掉原令牌再写入新令牌
+          issuer: https://id.example.com/protocol/oidc
+          audiences:
+          - https://mcp.example.com/grafana/mcp
+          jwks:
+            url: https://id.example.com/protocol/oidc/jwks
+        authorization: <同第 4 步>
+        mcpAuthorization: <同第 4 步>
+      backends: *grafana-backend
+```
+
+换出的令牌（用户令牌带 `grafana:read`，映射为上面的例子时）：
+
+```json
+{
+  "iss": "<HOST>/protocol/oidc",
+  "aud": ["https://grafana.example.com"],
+  "sub": "1234567890123456789",
+  "client_id": "<网关应用的 client_id>",
+  "act": { "sub": "<网关应用的 client_id>" },
+  "scope": "dashboards:read",
+  "token_use": "access",
+  "jti": "…",
+  "preferred_username": "alice"
+}
+```
+
+- 换出的令牌放在转发给上游的 `Authorization: Bearer` 里，替换掉用户的网关令牌，用户令牌不会到达上游。
+  上游 MCP server 要把这个头转给上游服务（mcp-grafana：`GRAFANA_FORWARD_HEADERS=Authorization`，
+  再加 `--require-user-credentials` 拒绝不带用户凭据的调用）。
+- 只带用户身份：`sub`、`preferred_username`、`groups`（原令牌带 `groups` scope 时）。网关应用的 `app_roles` 和
+  claim mapper 输出不会带到上游——那是用户在网关应用里的东西，不是在上游的权限。`act` 标明是谁代办的。
+- `scope` 只来自映射：原令牌持有、且网关资源**当前仍声明**的 scope，换成映射到的上游 scope，
+  上游资源当前不再声明的会被去掉。没有映射就不带 `scope`。请求映射以外的 scope 会被拒（`invalid_scope`）。
+- 有效期取网关应用的资源令牌有效期，并且不超过原令牌的剩余寿命；不发刷新令牌，也不发 id_token。
+- 只接受 MXID 签发、仍有效、绑定在「可交换的资源服务器」上的 JWT 访问令牌。刷新令牌、id_token、不透明令牌、
+  换出来的令牌都不能再换；原令牌被撤销、用户被禁用、原客户端被停用或不再允许那个资源，交换都会被拒，
+  网关回给客户端 400。
+- 每次交换和拒绝都进审计：`oidc.token.exchanged` / `oidc.token.exchange_denied`（带原因）；目标资源不允许时是
+  `oidc.resource_denied`。原令牌已过期时，请求在解析阶段就被拒，记为 `oidc.grant_rejected`。
+- 上游校验这张令牌的方式和第 4 步一样：`iss`、`aud` 精确等于上游资源标识、RS256、`exp`，再加
+  `token_use == "access"`。只校验签名不校验 `aud` 的上游，会把发给别处的 MXID 令牌也收下。
+  Grafana 的 `auth.jwt`：`expect_claims` 写 `iss`、`aud`、`token_use`；`jwk_set_url` 必须是 https，
+  否则用 `jwk_set_file`。
+- 上游按 `preferred_username` 认用户时，MXID 的用户名会和上游本地账号对上：MXID 里的 `admin` 会成为上游本地的
+  `admin`。接入前把上游的本地管理员改名，或改用 `sub` 认用户。
+- 换出的令牌同样是 JWT，过期前无法撤销；网关会缓存它（不超过它的 `exp`），所以撤销最多滞后一个有效期。
+- 这条路由的 401 只带 `Bearer`，不带 `resource_metadata`；元数据仍在 well-known 地址上，
+  按 MCP 授权规范探测 well-known 的客户端照样能发现 MXID，只认 `WWW-Authenticate` 的客户端要手工配置授权服务器。
 
 ## 7. 客户端要求
 

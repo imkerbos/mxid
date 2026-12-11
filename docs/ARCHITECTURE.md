@@ -151,8 +151,9 @@ discovery filtering, and rate limiting. Capability posture (OAuth 2.1 alignment)
   issuer still comes from settings and the implicit-flow filter still applies; the
   global CORS middleware skips these prefixes and the protocol CORS answers instead.
 - Authorization responses carry `iss` (RFC 9207) and discovery says so
-  (`authorization_response_iss_parameter_supported`). zitadel has no support, so
-  `oidcop` adds it: an op HTTP interceptor on `/authorize` and `/authorize/callback`
+  (`authorization_response_iss_parameter_supported`). zitadel's own opt-in support
+  stays off — it does not reach the login bridge, and both together would put `iss`
+  twice in a fragment — so `oidcop` adds it: an op HTTP interceptor on `/authorize` and `/authorize/callback`
   decorates the redirect (query or fragment, wherever the response parameters are) and
   serves the form_post page itself, whose op template drops unknown fields; the login
   bridge's declined-consent response gets it the same way. The value is the issuer op
@@ -236,6 +237,12 @@ cannot switch resource, and cannot add one to a grant that had none. Every refus
 `invalid_target` with one fixed description; the reason goes to
 `event.OIDCResourceDenied`. An app with an empty allowlist ignores `resource` entirely.
 
+Identifiers compare with scheme and host case-insensitive and the path exact
+(`resourceid.Equal`; RFC 3986 §6.2.2.1, and the MCP spec asks servers to accept an
+uppercase scheme and host). Registration stores the lowercased form
+(`resourceid.Canonical`), uniqueness and the client_id collision check run on that stored
+form, and the token's `aud` is always the stored identifier, never the client's spelling.
+
 With `jwt_access_token` on, the token is a JWT whose `aud` is the identifier and whose
 private claims come from `ClaimsStore.AccessTokenClaims` — strict (any lookup failure
 refuses the token rather than issuing one without `groups`), with mapper output applied
@@ -263,6 +270,45 @@ resource-bound token whose scopes were not checked in that request. The refresh 
 its recorded scopes, so a scope removed and declared again is issued again, like a
 disabled resource. `client_credentials` uses the strict `allowsConfiguredScope`, having no
 authorization step to narrow at. With nothing declared there is no `scope` claim.
+
+#### Token exchange (RFC 8693)
+
+`Storage` implements `op.TokenExchangeStorage` (`token_exchange.go`), which is what makes
+zitadel route the grant and list it in discovery. zitadel authenticates the client
+(HTTP Basic only, in its exchange handler) and parses the subject token before any of our
+code runs, and its defaults are much wider than the one case served — a gateway
+(`token_exchange_enabled`) trading a user's resource-bound JWT for one bound to an
+upstream — so `ValidateTokenExchangeRequest` refuses the rest: refresh / id / opaque
+subject tokens, actor tokens, any requested type but access_token. The subject must be a
+token we still hold in Redis (not revoked, not expired, not itself exchanged), bound to a
+resource in the actor's `exchange_subject_resource_ids`; its original client must still
+exist and hold that resource, and the user must still be active and allowed on that client.
+The target is `audience` — zitadel signs `aud` from that parameter, so naming the target
+there is the only way the signed `aud` and the checked target are the same value, and for
+the same reason it must be the registered spelling, not merely an equivalent one
+(`target_not_registered_form`) — and
+goes through `checkResource` for the actor like any other grant (including the user's
+access to the actor app). Scope names are unique per tenant, so no scope can be shared by
+the two resources: the actor's `exchange_scope_map` (subject scope → target scopes) is the
+only path. Available = the map's targets for each scope the subject token holds and its
+resource still declares, kept while the target still declares them; scope = requested ⊆
+available (all of it when none is requested). Saving the map checks both sides against the
+registry; the per-exchange re-check makes a later withdrawal simply stop mapping.
+Lifetime = min(actor's resource lifetime, subject's remaining). The JWT carries
+`act: {sub: actor}` and only identity claims (`groups`, `preferred_username`,
+`tenant_code`): the actor app's `app_roles` and mapper output describe the user in that
+app and are dropped. The record carries `Actor` and `SubjectTokenID`. The actor must also
+be configured `client_secret_basic` at runtime, not only at save.
+
+The decision is taken once and handed to the later calls (`CreateAccessToken`,
+`GetPrivateClaimsFromTokenExchangeRequest`) through a per-request holder that
+`withTokenExchangeState` puts on the context; they refuse when it is absent or does not
+match the request. The same wrapper turns away an access-token subject that is not
+JWT-shaped, and any actor token, before zitadel sees them: v3.47.9 dereferences nil claims
+when given one of our opaque access tokens there. It reads the form through the calls
+zitadel makes (`FormValue` for `grant_type`, `r.Form` for the rest, multipart included), and
+refuses an exchange whose form fails to parse or repeats a token field, so no request can be
+read one way by the screen and another by the parser.
 
 ### Emergency credential containment
 
@@ -727,6 +773,7 @@ so they are asserted by tests rather than documented and hoped for:
 | A resource-bound token is re-checked at exchange and refresh; a refresh cannot switch or add a resource; a claim mapper cannot write `token_use` / `jti` / `azp` or the identity claims of a JWT access token | `internal/protocol/oidcop/resource_test.go` |
 | An app's resource allowlist names only resource servers of its own tenant, and a shared app holds none | `internal/domain/resourceserver/service_test.go`, `internal/domain/app/oidc_resource_config_test.go` |
 | A resource-bound token's `scope` claim holds only scopes the resource declares at issuance, and a token whose scopes were not checked in that request is refused | `internal/protocol/oidcop/resource_scope_test.go` |
+| Token exchange issues only for an enabled actor, from a live, unexchanged, resource-bound JWT of an allowed resource, to an allowed target; no later step mints or signs without that decision; a target scope comes only through `exchange_scope_map` from a held, still-declared subject scope. Test fixtures may not declare one scope name on two resources of a tenant (the database cannot) | `internal/protocol/oidcop/token_exchange_test.go`, `resource_test.go` |
 
 Each guard was verified by reintroducing the defect it exists to catch. Two of them were wrong on
 the first attempt and passed against the broken code — a line-window scan that found a neighbour's

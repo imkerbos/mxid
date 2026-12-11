@@ -145,8 +145,21 @@ func (f *rsRegistry) ResourceServersByIDs(_ context.Context, ids []int64) ([]res
 
 func (f *rsRegistry) set(fn func(rows []resolver.ResourceServer)) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	fn(f.rows)
-	f.mu.Unlock()
+	// The database keeps scope names unique per tenant
+	// (uq_oidc_resource_server_scope_name); a fixture that breaks it tests a
+	// state production cannot reach.
+	seen := map[string]int64{}
+	for _, r := range f.rows {
+		for _, sc := range r.Scopes {
+			key := strconv.FormatInt(r.TenantID, 10) + "/" + sc
+			if other, dup := seen[key]; dup && other != r.ID {
+				panic("fixture declares scope " + sc + " on two resource servers of one tenant")
+			}
+			seen[key] = r.ID
+		}
+	}
 }
 
 type rsKeys struct{ key *rsa.PrivateKey }
@@ -550,6 +563,15 @@ func TestResource_AuthorizeRefusals(t *testing.T) {
 			e.apps.mu.Unlock()
 			e.docs.set("https://grafana.example.com/mcp", doc(map[string]any{"client_id": "https://grafana.example.com/mcp"}))
 		}, "collides_with_client"},
+		// The check runs on the registered identifier — what becomes aud —
+		// not on the case variant the client sent.
+		{"collides with client, requested in another case", withResource("HTTPS://GRAFANA.EXAMPLE.COM/mcp"), func(e *rsEnv) {
+			e.registry.set(func(rows []resolver.ResourceServer) { rows[0].Identifier = "https://grafana.example.com/mcp" })
+			e.apps.mu.Lock()
+			e.apps.apps["https://grafana.example.com/mcp"] = &resolver.AppConfig{ID: 300, Protocol: "oidc", Status: 1, ClientID: "https://grafana.example.com/mcp"}
+			e.apps.mu.Unlock()
+			e.docs.set("https://grafana.example.com/mcp", doc(map[string]any{"client_id": "https://grafana.example.com/mcp"}))
+		}, "collides_with_client"},
 		// An https client_id is a metadata-document client; one whose
 		// document cannot be loaded is still refused, not waved through.
 		{"collides with unloadable client", withResource("https://grafana.example.com"), func(e *rsEnv) {
@@ -938,5 +960,38 @@ func TestResource_AuthorizeDenialsThrottled(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if r := e.deniedReasons(); len(r) != 3 {
 		t.Fatalf("denials audited = %v, want 1 authorize + 2 exchange", r)
+	}
+}
+
+// MCP clients may send the scheme and host in any case (the spec asks servers
+// to accept it); the token still carries the identifier as registered, and the
+// path stays case-sensitive.
+func TestResource_SchemeAndHostCaseInsensitive(t *testing.T) {
+	upper := "HTTPS://MCP.EXAMPLE.COM/mcp"
+
+	e := newRSEnv(t)
+	code := e.login(rsMCPClient, withResource(upper))
+	status, body := e.exchange(rsMCPClient, code, withResource(upper))
+	if status != http.StatusOK {
+		t.Fatalf("exchange = %d %v", status, body)
+	}
+	if aud := audOf(jwtClaims(t, body["access_token"].(string))); len(aud) != 1 || aud[0] != rsGateway {
+		t.Fatalf("aud = %v, want the registered [%s]", aud, rsGateway)
+	}
+	status, body = e.refresh(rsMCPClient, body["refresh_token"].(string), withResource("https://Mcp.Example.Com/mcp"))
+	if status != http.StatusOK {
+		t.Fatalf("refresh = %d %v", status, body)
+	}
+	if aud := audOf(jwtClaims(t, body["access_token"].(string))); len(aud) != 1 || aud[0] != rsGateway {
+		t.Fatalf("refreshed aud = %v, want [%s]", aud, rsGateway)
+	}
+
+	e = newRSEnv(t)
+	resp := e.authorize(rsMCPClient, withResource("https://mcp.example.com/MCP"))
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "error=invalid_target") {
+		t.Fatalf("path in another case: location %q, want invalid_target", loc)
+	}
+	if got := e.deniedReasons(); len(got) == 0 || got[0] != "not_allowed" {
+		t.Errorf("denial reasons = %v, want [not_allowed]", got)
 	}
 }

@@ -12,6 +12,7 @@ func chainClassForEvent(eventType string) (string, bool) {
 	case "login.success", "login.failed", "login.risk", "logout", "session.kicked",
 		"mfa.enabled", "mfa.disabled",
 		"oidc.token.issued", "oidc.token.refreshed", "oidc.token.revoked", "oidc.token.reuse_detected",
+		"oidc.token.exchanged",
 		"oidc.consent.granted", "oidc.consent.revoked", "oidc.backchannel_logout":
 		return "auth", true
 	case "user.pii_view":

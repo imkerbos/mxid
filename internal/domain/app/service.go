@@ -79,6 +79,8 @@ type Service struct {
 	tokenRevoker   TokenRevoker
 	// allowlistValidator checks resource_server_ids (oidc_resource_config.go).
 	allowlistValidator AllowlistValidator
+	// declaredScopes lists resource scopes for exchange_scope_map (oidc_resource_config.go).
+	declaredScopes DeclaredScopesLister
 	// clientMetadataVerifier vets a client_id metadata URL (client_metadata.go).
 	clientMetadataVerifier ClientMetadataVerifier
 }

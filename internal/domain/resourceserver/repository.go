@@ -29,7 +29,8 @@ type Repository interface {
 	// ByIDs loads rows regardless of tenant; the caller compares TenantID.
 	// Used by the token endpoint, which has no tenant context.
 	ByIDs(ctx context.Context, ids []int64) ([]*ResourceServer, error)
-	// ReferencingApps names the live OIDC apps whose allowlist holds id.
+	// ReferencingApps names the live OIDC apps whose allowlist or
+	// token-exchange subject list holds id.
 	ReferencingApps(ctx context.Context, tenantID, id int64) ([]string, error)
 }
 
@@ -193,7 +194,10 @@ func (r *gormRepo) ReferencingApps(ctx context.Context, tenantID, id int64) ([]s
 	err := r.db.WithContext(ctx).Model(&appRef{}).
 		Select("name").
 		Where("tenant_id = ? AND deleted_at IS NULL AND protocol = ?", tenantID, "oidc").
-		Where("protocol_config -> 'resource_server_ids' @> jsonb_build_array(?::text)", strconv.FormatInt(id, 10)).
+		// Either list: a token-exchange subject is as much a reference as a
+		// target, and deleting it would leave the app unsavable.
+		Where("(protocol_config -> 'resource_server_ids' @> jsonb_build_array(?::text) OR protocol_config -> 'exchange_subject_resource_ids' @> jsonb_build_array(?::text))",
+			strconv.FormatInt(id, 10), strconv.FormatInt(id, 10)).
 		Order("name").
 		Find(&rows).Error
 	if err != nil {

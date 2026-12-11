@@ -237,7 +237,7 @@ function ResourceServerForm({
             disabled={!!initial}
             required={!initial}
             maxLength={512}
-            placeholder="https://mcp.example.com/"
+            placeholder="https://mcp.example.com/mcp"
           />
         </Field>
         <Field label={t('resourceServers.fields.name')} required>

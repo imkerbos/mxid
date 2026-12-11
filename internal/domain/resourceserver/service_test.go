@@ -164,6 +164,7 @@ func TestCreate(t *testing.T) {
 		{"fragment", CreateInput{Identifier: "https://a.example.com/#x", Name: "MCP"}, notTaken, ErrInvalidIdentifier},
 		{"blank name", CreateInput{Identifier: "https://a.example.com/", Name: "  "}, notTaken, ErrInvalidName},
 		{"duplicate", CreateInput{Identifier: "https://mcp.example.com/", Name: "MCP"}, notTaken, ErrIdentifierTaken},
+		{"duplicate in another case", CreateInput{Identifier: "HTTPS://MCP.Example.com/", Name: "MCP"}, notTaken, ErrIdentifierTaken},
 		{"collides with client_id", CreateInput{Identifier: "https://a.example.com/", Name: "MCP"},
 			func(context.Context, string) (bool, error) { return true, nil }, ErrCollidesWithClient},
 	}
@@ -179,6 +180,22 @@ func TestCreate(t *testing.T) {
 	// The same identifier in another tenant is not a duplicate.
 	if _, err := newSvc(t, newFakeRepo(existing), notTaken).Create(ctx, 20, CreateInput{Identifier: "https://mcp.example.com/", Name: "MCP"}); err != nil {
 		t.Fatalf("other tenant: %v", err)
+	}
+}
+
+// The identifier is stored with scheme and host lowercased: it becomes the
+// tokens' aud verbatim. The path keeps its case.
+func TestCreate_StoresCanonicalIdentifier(t *testing.T) {
+	var checked string
+	taken := func(_ context.Context, id string) (bool, error) { checked = id; return false, nil }
+	got, err := newSvc(t, newFakeRepo(), taken).Create(context.Background(), 10,
+		CreateInput{Identifier: "HTTPS://MCP.Example.COM/Grafana/mcp", Name: "MCP"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "https://mcp.example.com/Grafana/mcp"
+	if got.Identifier != want || checked != want {
+		t.Fatalf("stored %q, collision-checked %q, want %q for both", got.Identifier, checked, want)
 	}
 }
 

@@ -845,6 +845,23 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		}
 		return err
 	})
+	appModule.Service.SetDeclaredScopesLister(func(ctx context.Context, tenantID int64, ids []string) ([]string, error) {
+		var out []string
+		for _, raw := range ids {
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				return nil, err
+			}
+			rs, err := resourceServerModule.Service.Get(ctx, tenantID, id)
+			if err != nil {
+				return nil, err
+			}
+			for _, sc := range rs.Scopes {
+				out = append(out, sc.Name)
+			}
+		}
+		return out, nil
+	})
 	// Protocol defaults — admin can set per-protocol TTL + subject strategy
 	// via settings UI; applied at Create time when the request leaves the
 	// corresponding field blank. Zero values fall through to per-protocol

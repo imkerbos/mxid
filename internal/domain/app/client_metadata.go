@@ -25,11 +25,11 @@ var (
 )
 
 func init() {
-	c := errcode.Code{HTTP: 400, Num: errcode.NumAppValidation}
-	errcode.Bind(ErrClientMetadataNeedsNative, c)
-	errcode.Bind(ErrClientMetadataDisabled, c)
-	errcode.Bind(ErrClientIDTaken, c)
-	errcode.Bind(ErrClientMetadataRejected, c)
+	bind := func(err error, num int) { errcode.Bind(err, errcode.Code{HTTP: 400, Num: num}) }
+	bind(ErrClientMetadataNeedsNative, errcode.NumClientMetadataNeedsNative)
+	bind(ErrClientMetadataDisabled, errcode.NumClientMetadataDisabled)
+	bind(ErrClientIDTaken, errcode.NumClientIDTaken)
+	bind(ErrClientMetadataRejected, errcode.NumClientMetadataRejected)
 }
 
 // ClientMetadataVerifier checks a client_id URL before an app is registered
@@ -45,8 +45,10 @@ func (s *Service) SetClientMetadataVerifier(v ClientMetadataVerifier) {
 }
 
 // RejectClientMetadata builds the refusal a verifier returns for reason.
+// The reason also travels as the localization detail, since the translated
+// sentence around it is fixed.
 func RejectClientMetadata(reason string) error {
-	return fmt.Errorf("%w: %s", ErrClientMetadataRejected, reason)
+	return errcode.WithDetail(fmt.Errorf("%w: %s", ErrClientMetadataRejected, reason), reason)
 }
 
 // metadataClientID validates a create request that names a metadata URL and

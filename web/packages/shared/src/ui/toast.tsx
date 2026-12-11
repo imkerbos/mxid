@@ -101,6 +101,22 @@ const LOCALIZED_CODES: Record<number, string> = {
   // needs a session, and a session is what they were trying to get. The
   // sentence points at an administrator instead of inviting a retry.
   [CODE_LINK_NEEDS_MFA_FACTOR]: 'errors.linkNeedsMFAFactor',
+  // OIDC app settings: resource servers, token exchange, client metadata
+  // documents. One code per refusal; {{detail}} carries a range or limit the
+  // sentence cannot know, or the metadata verifier's own reason.
+  40041: 'errors.appResourceAllowlist',
+  40042: 'errors.appResourceLifetime',
+  40043: 'errors.appJWTAccessToken',
+  40044: 'errors.appReservedClaim',
+  40045: 'errors.appResourceNeedsJWT',
+  40046: 'errors.appExchangeSubjects',
+  40047: 'errors.appTokenExchangeFlag',
+  40048: 'errors.appTokenExchangeNeeds',
+  40049: 'errors.appExchangeScopeMap',
+  40050: 'errors.appCIMDNeedsNative',
+  40051: 'errors.appCIMDDisabled',
+  40052: 'errors.appClientIDTaken',
+  40053: 'errors.appCIMDRejected',
 }
 
 // extractMessage pulls a human-readable error message from an axios / ApiError

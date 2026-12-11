@@ -290,6 +290,9 @@ func (s *Storage) AuthRequestDone(ctx context.Context, id, userID string, authTi
 // --- AuthStorage: tokens -----------------------------------------------------
 
 func (s *Storage) CreateAccessToken(ctx context.Context, request op.TokenRequest) (string, time.Time, error) {
+	if xr, ok := request.(op.TokenExchangeRequest); ok {
+		return s.createExchangedToken(ctx, xr)
+	}
 	clientID, _, _, _ := getInfoFromRequest(request)
 	res, lifetime, err := s.resourceForToken(ctx, request)
 	if err != nil {
@@ -304,6 +307,11 @@ func (s *Storage) CreateAccessToken(ctx context.Context, request op.TokenRequest
 }
 
 func (s *Storage) CreateAccessAndRefreshTokens(ctx context.Context, request op.TokenRequest, currentRefreshToken string) (string, string, time.Time, error) {
+	// Token exchange issues access tokens only (ValidateTokenExchangeRequest
+	// pins requested_token_type); reaching here would mint a refresh token.
+	if _, ok := request.(op.TokenExchangeRequest); ok {
+		return "", "", time.Time{}, oidc.ErrInvalidRequest().WithDescription("token exchange issues access tokens only")
+	}
 	clientID, authTime, amr, sessionID := getInfoFromRequest(request)
 	res, lifetime, err := s.resourceForToken(ctx, request)
 	if err != nil {
@@ -551,7 +559,7 @@ func (s *Storage) Health(ctx context.Context) error {
 // storeAccessToken persists an access token. res is the resource it is bound
 // to (nil for none); lifetime is the token's validity, which the caller takes
 // from resourceForToken so the resource and its lifetime are decided together.
-func (s *Storage) storeAccessToken(ctx context.Context, clientID, refreshID, subject string, audience, scopes []string, res *grantedResource, lifetime time.Duration) (*accessToken, error) {
+func (s *Storage) storeAccessToken(ctx context.Context, clientID, refreshID, subject string, audience, scopes []string, res *grantedResource, lifetime time.Duration, extra ...func(*accessToken)) (*accessToken, error) {
 	id, err := crypto.GenerateBase62(32)
 	if err != nil {
 		return nil, err
@@ -574,6 +582,9 @@ func (s *Storage) storeAccessToken(ctx context.Context, clientID, refreshID, sub
 		at.Audience = []string{res.Identifier}
 		at.Resource = res.Identifier
 		at.ResourceID = res.ID
+	}
+	for _, f := range extra {
+		f(at)
 	}
 	if err := s.setJSON(ctx, kToken(id), at, lifetime); err != nil {
 		return nil, err

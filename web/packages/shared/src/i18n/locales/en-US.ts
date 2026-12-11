@@ -32,6 +32,19 @@ export default {
     pwdNeedLower: 'Password needs at least one lowercase letter.',
     pwdNeedDigit: 'Password needs at least one digit.',
     pwdNeedSpecial: 'Password needs at least one special character.',
+    appResourceAllowlist: "Allowed resource servers must be resource servers of this app's tenant; a shared app cannot have any.",
+    appResourceLifetime: 'Resource access token lifetime must be 0 (default) or {{detail}} seconds.',
+    appJWTAccessToken: 'JWT access token must be on or off.',
+    appReservedClaim: 'Claim mappers may not emit reserved claims: token_use, jti, azp, iss, sub, aud, exp, iat, nbf, client_id.',
+    appResourceNeedsJWT: 'Allowed resource servers require JWT access tokens to be on.',
+    appExchangeSubjects: "Exchangeable resource servers must be resource servers of this app's tenant; a shared app cannot have any.",
+    appTokenExchangeFlag: 'Token exchange must be on or off.',
+    appTokenExchangeNeeds: 'Token exchange needs client_secret_basic client authentication and both allowed and exchangeable resource servers.',
+    appExchangeScopeMap: 'Invalid exchange scope mapping: each key must be a scope an exchangeable resource server declares, each value a non-empty list of scopes an allowed resource server declares (limits, entries/scopes per entry: {{detail}}).',
+    appCIMDNeedsNative: 'A client metadata document URL can only be used by an OIDC native app.',
+    appCIMDDisabled: 'Client metadata documents are not enabled.',
+    appClientIDTaken: 'An app with this client_id already exists.',
+    appCIMDRejected: 'Client metadata document URL refused: {{detail}}',
     totpCodeReused: 'That code was just used. Wait for your authenticator to show the next 6-digit code and try again.',
     appNoLoginURL: 'This app has no login URL configured yet, so it cannot be launched. Record a login on its sign-in page with the browser extension to set it up first.',
     passwordReused: 'This password was used recently. Please choose a new one you haven\'t used before.',
@@ -718,6 +731,18 @@ export default {
         resource_access_token_lifetime: {
           label: 'Resource access token lifetime (seconds)',
           hint: '0 or empty means the 300-second default; 60–600 allowed. The id_token lifetime is capped to the same value.',
+        },
+        token_exchange_enabled: {
+          label: 'Token exchange',
+          hint: 'For a gateway that calls upstream services as the signed-in user (RFC 8693). The app trades a user\'s token for one bound to an allowed resource server above, with the same user and a lifetime no longer than the original. Requires client_secret_basic and the list below. Users also need access to this app.',
+        },
+        exchange_subject_resource_ids: {
+          label: 'Exchangeable resource servers',
+          hint: 'IDs of the resource servers whose user tokens this app may exchange, comma-separated (usually the gateway\'s own). Only used with token exchange on.',
+        },
+        exchange_scope_map: {
+          label: 'Exchange scope mapping',
+          hint: 'JSON object: a scope of an exchangeable resource server → the scopes of the target it becomes. The exchanged token carries a target scope only when the user\'s token holds the mapped scope; without a mapping it carries none.',
         },
         id_token_userinfo_claims: {
           label: 'Identity claims in ID Token',

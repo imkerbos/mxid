@@ -217,6 +217,14 @@ const (
 	// what is registered.
 	OIDCResourceDenied = "oidc.resource_denied"
 
+	// OIDCTokenExchanged records an RFC 8693 token exchange: which client
+	// (the actor) traded which user's token for one bound to which resource.
+	OIDCTokenExchanged = "oidc.token.exchanged"
+	// OIDCTokenExchangeDenied records a refused exchange and why. Only an
+	// authenticated client reaches the checks that publish it. A refused
+	// target resource is OIDCResourceDenied instead, as for any other grant.
+	OIDCTokenExchangeDenied = "oidc.token.exchange_denied"
+
 	// Tenant lifecycle (super-admin operations).
 	TenantCreated = "tenant.created"
 	TenantUpdated = "tenant.updated"

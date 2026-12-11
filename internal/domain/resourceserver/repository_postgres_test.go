@@ -48,7 +48,9 @@ func TestZZ_ReferencingApps_Postgres(t *testing.T) {
 		('other-tenant',  20, 'oidc', '{"resource_server_ids":["7"]}',     NULL),
 		('saml-7',        10, 'saml', '{"resource_server_ids":["7"]}',     NULL),
 		('no-allowlist',  10, 'oidc', '{}',                                NULL),
-		('prefix-77',     10, 'oidc', '{"resource_server_ids":["77"]}',    NULL)`).Error; err != nil {
+		('prefix-77',     10, 'oidc', '{"resource_server_ids":["77"]}',    NULL),
+		('exchanges-7',   10, 'oidc', '{"resource_server_ids":["8"],"exchange_subject_resource_ids":["7"]}', NULL),
+		('exchanges-77',  10, 'oidc', '{"exchange_subject_resource_ids":["77"]}', NULL)`).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -58,7 +60,7 @@ func TestZZ_ReferencingApps_Postgres(t *testing.T) {
 	}
 	// number-7 is not matched: ids are stored as strings, and the app
 	// validator refuses numbers, so such a row cannot be saved.
-	if want := []string{"uses-7"}; !slices.Equal(got, want) {
+	if want := []string{"exchanges-7", "uses-7"}; !slices.Equal(got, want) {
 		t.Fatalf("ReferencingApps(10, 7) = %v, want %v", got, want)
 	}
 }

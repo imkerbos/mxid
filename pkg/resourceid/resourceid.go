@@ -44,3 +44,26 @@ const (
 func ValidTokenLifetime(seconds int) bool {
 	return seconds == 0 || (seconds >= TokenLifetimeMin && seconds <= TokenLifetimeMax)
 }
+
+// Canonical lowercases the scheme and host of a valid identifier and leaves
+// the rest byte for byte. Both are case-insensitive (RFC 3986 §3.1, §3.2.2)
+// and the MCP authorization spec asks servers to accept them in either case;
+// the path is not, so it is never touched. An invalid s comes back unchanged.
+func Canonical(s string) string {
+	if !Valid(s) {
+		return s
+	}
+	i := strings.Index(s, "://")
+	if i < 0 {
+		return s
+	}
+	rest := s[i+3:]
+	end := strings.IndexAny(rest, "/?")
+	if end < 0 {
+		end = len(rest)
+	}
+	return strings.ToLower(s[:i]) + "://" + strings.ToLower(rest[:end]) + rest[end:]
+}
+
+// Equal reports whether a and b name the same resource.
+func Equal(a, b string) bool { return Canonical(a) == Canonical(b) }

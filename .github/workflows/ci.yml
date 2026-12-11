@@ -115,7 +115,8 @@ jobs:
 
       - name: Apply migrations (seeds role 1 + admin so the e2e tests have FKs)
         run: |
-          go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+          # Same version as golang-migrate in go.mod; move the two together.
+          go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1
           migrate -path migrations -database "postgres://postgres:postgres@localhost:5432/mxid?sslmode=disable" up
 
       - name: test (race + Postgres e2e)

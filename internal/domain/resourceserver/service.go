@@ -193,6 +193,9 @@ func (s *Service) Create(ctx context.Context, tenantID int64, in CreateInput) (R
 	if !resourceid.Valid(in.Identifier) {
 		return Response{}, ErrInvalidIdentifier
 	}
+	// Stored in canonical form: it becomes the tokens' aud verbatim, and two
+	// case variants of one host must not register as two resources.
+	in.Identifier = resourceid.Canonical(in.Identifier)
 	if !validName(in.Name) {
 		return Response{}, ErrInvalidName
 	}

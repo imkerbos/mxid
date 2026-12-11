@@ -126,6 +126,24 @@ const (
 	NumPasswordNeedDigit   = 40028 // errors.pwdNeedDigit
 	NumPasswordNeedSpecial = 40029 // errors.pwdNeedSpecial
 
+	// OIDC app settings for resource servers, token exchange and client
+	// metadata documents. One number per refusal, for the same reason as the
+	// password rules: these were all NumAppValidation carrying the server's
+	// English sentence, which a Chinese console showed as is.
+	NumResourceAllowlistInvalid  = 40041 // errors.appResourceAllowlist
+	NumResourceLifetimeInvalid   = 40042 // errors.appResourceLifetime — detail carries the allowed range
+	NumJWTAccessTokenInvalid     = 40043 // errors.appJWTAccessToken
+	NumReservedClaimName         = 40044 // errors.appReservedClaim
+	NumResourceNeedsJWT          = 40045 // errors.appResourceNeedsJWT
+	NumExchangeSubjectsInvalid   = 40046 // errors.appExchangeSubjects
+	NumTokenExchangeInvalid      = 40047 // errors.appTokenExchangeFlag
+	NumTokenExchangeNeeds        = 40048 // errors.appTokenExchangeNeeds
+	NumExchangeScopeMapInvalid   = 40049 // errors.appExchangeScopeMap — detail carries the limits
+	NumClientMetadataNeedsNative = 40050 // errors.appCIMDNeedsNative
+	NumClientMetadataDisabled    = 40051 // errors.appCIMDDisabled
+	NumClientIDTaken             = 40052 // errors.appClientIDTaken
+	NumClientMetadataRejected    = 40053 // errors.appCIMDRejected — detail carries the verifier's reason
+
 	// Identity-rebind conflicts (40907-40909 were the next free numbers in the
 	// 409xx family; 40902-40906 were already taken — see the Generic Catalog
 	// entries around 40902 for what those mean). These three ARE localized:
@@ -190,6 +208,20 @@ var Catalog = map[int]struct {
 	NumPasswordNeedLower:   {Localized, "new password needs a lowercase letter"},
 	NumPasswordNeedDigit:   {Localized, "new password needs a digit"},
 	NumPasswordNeedSpecial: {Localized, "new password needs a special character"},
+
+	NumResourceAllowlistInvalid:  {Localized, "resource_server_ids names resource servers the app may not hold"},
+	NumResourceLifetimeInvalid:   {Localized, "resource_access_token_lifetime out of range"},
+	NumJWTAccessTokenInvalid:     {Localized, "jwt_access_token is not a boolean"},
+	NumReservedClaimName:         {Localized, "a claim mapper emits a reserved claim"},
+	NumResourceNeedsJWT:          {Localized, "resource_server_ids requires jwt_access_token"},
+	NumExchangeSubjectsInvalid:   {Localized, "exchange_subject_resource_ids names resource servers the app may not hold"},
+	NumTokenExchangeInvalid:      {Localized, "token_exchange_enabled is not a boolean"},
+	NumTokenExchangeNeeds:        {Localized, "token exchange needs client_secret_basic and both resource lists"},
+	NumExchangeScopeMapInvalid:   {Localized, "exchange_scope_map malformed or names undeclared scopes"},
+	NumClientMetadataNeedsNative: {Localized, "client_id_metadata_url needs an OIDC native client"},
+	NumClientMetadataDisabled:    {Localized, "client metadata documents are not enabled"},
+	NumClientIDTaken:             {Localized, "an app with this client_id already exists"},
+	NumClientMetadataRejected:    {Localized, "client_id_metadata_url refused by the verifier"},
 	NumBadGroupRule:        {Generic, "dynamic-group rule expression is invalid"},
 	NumInvalidClientType:   {Generic, "app client type is not valid for this operation"},
 	NumCaptchaRequired:     {Generic, "captcha required before this attempt"},
