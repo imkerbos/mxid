@@ -1,77 +1,99 @@
+version: "2"
+
 run:
-  timeout: 5m
   tests: false
 
 linters:
-  disable-all: true
+  default: none
   enable:
     - govet
+    # v2's staticcheck also carries what v1 split out as gosimple and stylecheck.
     - staticcheck
     - errcheck
     - ineffassign
     - unused
     - exhaustruct
 
-linters-settings:
-  govet:
-    enable:
-      - nilness
-  exhaustruct:
-    # Every dependency-wiring struct in package app. These are constructed once,
-    # at startup, from a composite literal; a field left out compiles fine and
-    # nil-derefs on the first request that reaches it — in a package with no
-    # tests of its own, because it is the composition root.
-    #
-    # exhaustruct uses fully-qualified type names: <module path>.<TypeName>.
-    # A new adapter belongs here; app/wiring_test.go asserts the list has not
-    # fallen behind the package.
-    include:
-      - 'github.com/imkerbos/mxid/app\.accessMatcher$'
-      - 'github.com/imkerbos/mxid/app\.accessSubjectMatcher$'
-      - 'github.com/imkerbos/mxid/app\.accessSubjectResolver$'
-      - 'github.com/imkerbos/mxid/app\.appLabelResolver$'
-      - 'github.com/imkerbos/mxid/app\.appProtocolResolver$'
-      - 'github.com/imkerbos/mxid/app\.authzBindingProvider$'
-      - 'github.com/imkerbos/mxid/app\.authzOrgAncestry$'
-      - 'github.com/imkerbos/mxid/app\.caRiskLogger$'
-      - 'github.com/imkerbos/mxid/app\.casbinPolicyLoader$'
-      - 'github.com/imkerbos/mxid/app\.dbTenantResolver$'
-      - 'github.com/imkerbos/mxid/app\.loginHistoryAdapter$'
-      - 'github.com/imkerbos/mxid/app\.offboardDeprovisionEnqueuer$'
-      - 'github.com/imkerbos/mxid/app\.offboardFootprint$'
-      - 'github.com/imkerbos/mxid/app\.offboardWebhookDispatcher$'
-      - 'github.com/imkerbos/mxid/app\.oidcAccessAdapter$'
-      - 'github.com/imkerbos/mxid/app\.oidcAppRolesAdapter$'
-      - 'github.com/imkerbos/mxid/app\.permissionGroupLookupAdapter$'
-      - 'github.com/imkerbos/mxid/app\.permissionOrgLookupAdapter$'
-      - 'github.com/imkerbos/mxid/app\.portalAPITokenAdapter$'
-      - 'github.com/imkerbos/mxid/app\.portalAppQuerierAdapter$'
-      - 'github.com/imkerbos/mxid/app\.portalConsentQuerierAdapter$'
-      - 'github.com/imkerbos/mxid/app\.portalIdentityQuerierAdapter$'
-      - 'github.com/imkerbos/mxid/app\.portalLoginHistoryAdapter$'
-      - 'github.com/imkerbos/mxid/app\.portalMFAQuerierAdapter$'
-      - 'github.com/imkerbos/mxid/app\.portalSessionQuerierAdapter$'
-      - 'github.com/imkerbos/mxid/app\.portalUserQuerierAdapter$'
-      - 'github.com/imkerbos/mxid/app\.scimDeprovisionPayload$'
-      - 'github.com/imkerbos/mxid/app\.superAdminManagerAdapter$'
-      - 'github.com/imkerbos/mxid/app\.userExternalResolver$'
-      - 'github.com/imkerbos/mxid/app\.userLoginRecorderAdapter$'
-      - 'github.com/imkerbos/mxid/app\.userMFAVerifierAdapter$'
-      # Not in package app, but the same failure mode and a worse blast radius:
-      # InitContext is the CE→EE dependency seam, built from a single composite
-      # literal in app/run.go. A field omitted there compiles, and the EE
-      # feature that needed it nil-derefs (or silently skips a security hook
-      # like ConsoleGate) on the first request that reaches it. All 16 fields
-      # are set today, so this line is known-safe now and will never be cheaper
-      # to add. app/wiring_test.go only parses package app, so it neither
-      # requires nor flags this entry.
-      - 'github.com/imkerbos/mxid/pkg/ee/registry\.InitContext$'
+  settings:
+    govet:
+      enable:
+        - nilness
+    staticcheck:
+      # The SA checks only, as under v1, where staticcheck did not carry the
+      # simplification (S1) and quick-fix (QF) suggestions.
+      checks:
+        - "SA*"
+    # Deprecated in favour of exhaustruct_v5, whose settings and matching
+    # differ; kept until the move is made and re-proven against a missing field.
+    exhaustruct:
+      # Every dependency-wiring struct in package app. These are constructed once,
+      # at startup, from a composite literal; a field left out compiles fine and
+      # nil-derefs on the first request that reaches it — in a package with no
+      # tests of its own, because it is the composition root.
+      #
+      # exhaustruct uses fully-qualified type names: <module path>.<TypeName>.
+      # A new adapter belongs here; app/wiring_test.go asserts the list has not
+      # fallen behind the package.
+      include:
+        - 'github.com/imkerbos/mxid/app\.accessMatcher$'
+        - 'github.com/imkerbos/mxid/app\.accessSubjectMatcher$'
+        - 'github.com/imkerbos/mxid/app\.accessSubjectResolver$'
+        - 'github.com/imkerbos/mxid/app\.appLabelResolver$'
+        - 'github.com/imkerbos/mxid/app\.appProtocolResolver$'
+        - 'github.com/imkerbos/mxid/app\.authzBindingProvider$'
+        - 'github.com/imkerbos/mxid/app\.authzOrgAncestry$'
+        - 'github.com/imkerbos/mxid/app\.caRiskLogger$'
+        - 'github.com/imkerbos/mxid/app\.casbinPolicyLoader$'
+        - 'github.com/imkerbos/mxid/app\.dbTenantResolver$'
+        - 'github.com/imkerbos/mxid/app\.loginHistoryAdapter$'
+        - 'github.com/imkerbos/mxid/app\.offboardDeprovisionEnqueuer$'
+        - 'github.com/imkerbos/mxid/app\.offboardFootprint$'
+        - 'github.com/imkerbos/mxid/app\.offboardWebhookDispatcher$'
+        - 'github.com/imkerbos/mxid/app\.oidcAccessAdapter$'
+        - 'github.com/imkerbos/mxid/app\.oidcAppRolesAdapter$'
+        - 'github.com/imkerbos/mxid/app\.permissionGroupLookupAdapter$'
+        - 'github.com/imkerbos/mxid/app\.permissionOrgLookupAdapter$'
+        - 'github.com/imkerbos/mxid/app\.portalAPITokenAdapter$'
+        - 'github.com/imkerbos/mxid/app\.portalAppQuerierAdapter$'
+        - 'github.com/imkerbos/mxid/app\.portalConsentQuerierAdapter$'
+        - 'github.com/imkerbos/mxid/app\.portalIdentityQuerierAdapter$'
+        - 'github.com/imkerbos/mxid/app\.portalLoginHistoryAdapter$'
+        - 'github.com/imkerbos/mxid/app\.portalMFAQuerierAdapter$'
+        - 'github.com/imkerbos/mxid/app\.portalSessionQuerierAdapter$'
+        - 'github.com/imkerbos/mxid/app\.portalUserQuerierAdapter$'
+        - 'github.com/imkerbos/mxid/app\.scimDeprovisionPayload$'
+        - 'github.com/imkerbos/mxid/app\.superAdminManagerAdapter$'
+        - 'github.com/imkerbos/mxid/app\.userExternalResolver$'
+        - 'github.com/imkerbos/mxid/app\.userLoginRecorderAdapter$'
+        - 'github.com/imkerbos/mxid/app\.userMFAVerifierAdapter$'
+        # Not in package app, but the same failure mode and a worse blast radius:
+        # InitContext is the CE→EE dependency seam, built from a single composite
+        # literal in app/run.go. A field omitted there compiles, and the EE
+        # feature that needed it nil-derefs (or silently skips a security hook
+        # like ConsoleGate) on the first request that reaches it. All 16 fields
+        # are set today, so this line is known-safe now and will never be cheaper
+        # to add. app/wiring_test.go only parses package app, so it neither
+        # requires nor flags this entry.
+        - 'github.com/imkerbos/mxid/pkg/ee/registry\.InitContext$'
+
+  exclusions:
+    generated: lax
+    # The v1 default exclusions, which the v1 config relied on implicitly.
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - path: _test\.go$
+        linters:
+          - errcheck
+          - exhaustruct
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
 
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
-  exclude-rules:
-    - path: _test\.go$
-      linters:
-        - errcheck
-        - exhaustruct

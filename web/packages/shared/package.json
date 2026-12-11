@@ -18,33 +18,33 @@
     "./ui/toast": "./src/ui/toast.tsx"
   },
   "dependencies": {
-    "axios": "^1.18.1",
+    "axios": "^1.22.0",
     "clsx": "^2.1.1",
-    "i18next": "^26.3.6",
-    "i18next-browser-languagedetector": "^8.2.1",
+    "i18next": "^27.2.11",
+    "i18next-browser-languagedetector": "^8.3.1",
     "json-bigint": "^1.0.0",
-    "react-i18next": "^17.0.10",
-    "simple-icons": "^16.27.0",
-    "tailwind-merge": "^3.3.0",
-    "ua-parser-js": "^2.0.10",
-    "zustand": "^5.0.14"
+    "react-i18next": "^18.0.3",
+    "simple-icons": "^16.40.0",
+    "tailwind-merge": "^3.7.3",
+    "ua-parser-js": "^2.0.11",
+    "zustand": "^5.1.0"
   },
   "peerDependencies": {
-    "framer-motion": "^12.0.0",
-    "lucide-react": "^0.500.0",
+    "framer-motion": "^15.0.0",
+    "lucide-react": "^1.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.0.0"
   },
   "devDependencies": {
     "@types/json-bigint": "^1.0.4",
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "framer-motion": "^12.42.2",
-    "lucide-react": "^0.525.0",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
-    "react-router-dom": "^7.18.2",
-    "vitest": "^4.1.10"
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "framer-motion": "^15.0.2",
+    "lucide-react": "^1.89.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "vitest": "^5.1.2"
   }
 }

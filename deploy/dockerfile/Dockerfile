@@ -1,6 +1,6 @@
-# Build stage — pin the patch version to satisfy go.mod's `go 1.26.11` directive
+# Build stage — pin the patch version to satisfy go.mod's `go 1.26.12` directive
 # (the floating 1.25-alpine tag can lag behind by a patch release).
-FROM golang:1.26.11-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates tzdata
 
@@ -25,7 +25,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o /app/bin/mxid ./cmd/server
 
 # Runtime stage
-FROM alpine:3.22
+FROM alpine:3.24
 
 # apk upgrade first pulls the latest patched packages (closes any base-image lag
 # CVEs), then install the runtime deps.

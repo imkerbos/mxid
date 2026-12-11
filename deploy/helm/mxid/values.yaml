@@ -77,7 +77,7 @@ backend:
   # connections, so the main container doesn't crash-loop while deps come up.
   waitForDeps:
     enabled: true
-    image: busybox:1.37
+    image: busybox:1.38
     resources:
       requests:
         cpu: "10m"

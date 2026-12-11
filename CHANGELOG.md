@@ -53,6 +53,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Images: the backend runtime is Alpine 3.24 and the web image builds on
+  Node 24; building the SPAs needs Node 22 or later. The Helm chart's
+  dependency-wait init container uses busybox 1.38. The OIDC engine is
+  zitadel/oidc 3.55.1. The console and portal move to lucide-react 1,
+  framer-motion 15, i18next 27 and, for the dashboard charts, recharts 3.
+  Console authorization runs on Casbin v3 (gorm-adapter 3.41); the policy
+  model and the `casbin_rule` table are unchanged.
 - Successful OIDC token issuance and refresh are now recorded in the audit log
   for every app, with the client, scope and (when bound) resource. Expect more
   audit volume on busy relying parties. The entry is written when the token is
@@ -65,6 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Go 1.26.12 and updated dependencies close the vulnerabilities the scan found
+  reachable: GO-2026-7052, GO-2026-7051, GO-2026-7049, GO-2026-7039 and
+  GO-2026-7037 (standard library and `golang.org/x/net`), GO-2026-6909
+  (`crewjam/saml`), GO-2026-6821 (`goxmldsig`), GO-2026-6817 (`etree`) and
+  GO-2026-6810 to GO-2026-6813 (`go-jose`). The console and portal take
+  react-router 7.18.7 and axios 1.22, which fix advisories in react-router and
+  in axios's `follow-redirects`.
 - OIDC issuer metadata is now served at the RFC 8414 and OpenID Connect
   Discovery path-insertion URLs, `/.well-known/oauth-authorization-server/protocol/oidc`
   and `/.well-known/openid-configuration/protocol/oidc`, and at

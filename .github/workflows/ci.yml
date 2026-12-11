@@ -37,7 +37,7 @@ jobs:
     steps:
       # Full history: a name added in one commit and removed in the next leaves
       # nothing in the net diff but stays in what anyone can clone.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -79,12 +79,12 @@ jobs:
           --health-retries 10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11' # keep in lockstep with go.mod + the CE Dockerfile
+          go-version: '1.26.12' # keep in lockstep with go.mod + the CE Dockerfile
           cache: true
 
       - name: Download modules
@@ -103,14 +103,13 @@ jobs:
         run: make verify-gormtags
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v9
         with:
-          # goinstall builds golangci-lint with the setup-go toolchain (1.26.11);
-          # the prebuilt v1.64.8 binary is compiled with go1.24 and refuses to
-          # analyze a go 1.25 module ("language version used to build golangci-lint
-          # is lower than the targeted Go version"). Pin the last v1 (the repo's
-          # .golangci.yml is v1 config) and let it build under 1.25.
-          version: v1.64.8
+          # goinstall builds golangci-lint with the setup-go toolchain, so it can
+          # never be older than the module it analyzes (a prebuilt binary once
+          # refused this one: "language version used to build golangci-lint is
+          # lower than the targeted Go version"). Same pin as the Makefile.
+          version: v2.16.0
           install-mode: goinstall
           args: --timeout=5m
 
@@ -129,15 +128,15 @@ jobs:
     name: Web (build · exports)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           # pnpm 10+: overrides live in pnpm-workspace.yaml (the @babel/core
           # security pin). pnpm 9 doesn't read overrides from there, so a frozen

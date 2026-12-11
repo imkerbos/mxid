@@ -117,7 +117,7 @@ func asTenanted(v any) Tenanted {
 	// v may be a pointer to a slice / pointer to struct; reflect to a fresh
 	// element so a slice destination still resolves the marker.
 	rv := reflect.ValueOf(v)
-	for rv.Kind() == reflect.Ptr {
+	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			rv = reflect.New(rv.Type().Elem())
 		}
@@ -126,7 +126,7 @@ func asTenanted(v any) Tenanted {
 	switch rv.Kind() {
 	case reflect.Slice, reflect.Array:
 		elem := rv.Type().Elem()
-		for elem.Kind() == reflect.Ptr {
+		for elem.Kind() == reflect.Pointer {
 			elem = elem.Elem()
 		}
 		if elem.Kind() == reflect.Struct {
@@ -220,7 +220,7 @@ func (p *Plugin) stamp(db *gorm.DB) {
 	// *int64). For those, a NULL is a MEANINGFUL value (a globally-shared
 	// row), so inventing a tenant on Create would silently convert a shared
 	// row into a tenant-owned one. Such models set tenant_id explicitly.
-	if field.FieldType.Kind() == reflect.Ptr {
+	if field.FieldType.Kind() == reflect.Pointer {
 		return
 	}
 	stampValue(db, field, scope.TenantID)
@@ -241,7 +241,7 @@ func stampValue(db *gorm.DB, field *schema.Field, tenantID int64) {
 }
 
 func stampOne(db *gorm.DB, field *schema.Field, elem reflect.Value, tenantID int64) {
-	for elem.Kind() == reflect.Ptr {
+	for elem.Kind() == reflect.Pointer {
 		if elem.IsNil() {
 			return
 		}

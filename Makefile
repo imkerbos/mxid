@@ -34,13 +34,14 @@ IMAGE := ghcr.io/imkerbos/$(APP_NAME)
 # the module cache. Bump deliberately.
 GOVULNCHECK_VERSION := v1.7.0
 
-# golangci-lint is pinned for the same reason, and it bites harder: .golangci.yml
-# is v1-format config, and a v2 binary refuses to read it ("unsupported version
-# of the configuration"). Whatever is on PATH is therefore NOT trusted — a
-# developer with v2 installed had a permanently broken `make verify-lint`.
+# golangci-lint is pinned for the same reason, and it bites harder: the config
+# format is tied to the major version (.golangci.yml is v2 format; a v1 binary
+# refuses it, as v2 refused the old v1 file). Whatever is on PATH is therefore
+# NOT trusted — a developer with the other major installed had a permanently
+# broken `make verify-lint`.
 # Read from go.mod so the pin never drifts from the module's own declaration.
 GO_TOOLCHAIN := go$(shell awk '/^go /{print $$2; exit}' go.mod)
-GOLANGCI_VERSION := v1.64.8
+GOLANGCI_VERSION := v2.16.0
 
 # Development — Go backend (air hot reload)
 dev:
@@ -325,7 +326,7 @@ verify-gormtags:
 # skipping the gate, is the wrong one.
 verify-lint:
 	@echo "==> verify-lint (golangci-lint $(GOLANGCI_VERSION), toolchain $(GO_TOOLCHAIN))"
-	GOTOOLCHAIN=$(GO_TOOLCHAIN) go run github.com/golangci/golangci-lint/cmd/golangci-lint@$(GOLANGCI_VERSION) run ./...
+	GOTOOLCHAIN=$(GO_TOOLCHAIN) go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION) run ./...
 
 # govulncheck — reachable known vulnerabilities in the stdlib and the module
 # graph. NOT part of `verify` and NOT a push gate: it goes red when the

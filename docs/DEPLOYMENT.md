@@ -62,7 +62,7 @@ External URLs are admin-editable at **Console → Settings → External URLs**, 
 
 | Component | Version | Notes |
 |-----------|---------|-------|
-| Go | 1.25+ | Build the binary. Not needed at runtime. |
+| Go | 1.26+ | Build the binary. Not needed at runtime. |
 | Node | 22+ | Build the SPAs. Not needed at runtime. |
 | PostgreSQL | 15+ | Primary data store. Extensions: `pg_trgm` (auto-installed by migration 0030). |
 | Redis | 7+ | Sessions, tickets, TOTP rate-limit, event SSE. AOF or RDB persistence recommended. |

@@ -1,6 +1,6 @@
 module github.com/imkerbos/mxid/tools/gormtaglint
 
-go 1.26.11
+go 1.26.12
 
 require golang.org/x/tools v0.51.0
 

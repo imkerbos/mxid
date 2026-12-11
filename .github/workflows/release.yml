@@ -37,10 +37,10 @@ jobs:
     name: govulncheck (release gate)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11' # keep in lockstep with go.mod + the CE Dockerfile
+          go-version: '1.26.12' # keep in lockstep with go.mod + the CE Dockerfile
           cache: true
       # Version pinned in the Makefile, shared with the daily scan.
       - run: make verify-vuln
@@ -64,7 +64,7 @@ jobs:
             image: ghcr.io/${{ github.repository_owner }}/mxid-web
             dockerfile: deploy/dockerfile/Dockerfile.web
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Build identity stamped into the backend binary (-> /health, /system/info,
       # the console version page). Short SHA + UTC build time, computed once.
@@ -75,13 +75,13 @@ jobs:
           echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -95,7 +95,7 @@ jobs:
       # image tag == git tag == binary version == MXID_TAG — one identifier.
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ matrix.image }}
           flavor: |
@@ -106,7 +106,7 @@ jobs:
             type=semver,pattern=v{{major}}
 
       - name: Build & push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -128,11 +128,11 @@ jobs:
       # The GitHub Release is what GET /repos/imkerbos/mxid/releases/latest
       # returns — without it the in-console update check never sees a new version.
       - name: Create GitHub Release
-        # Pinned to a commit, not the v2 tag: this is the only third-party
+        # Pinned to a commit, not the v3 tag: this is the only third-party
         # action in either workflow that runs with contents:write, so a tag
         # moved under us could publish or exfiltrate during a release. The
         # first-party actions/ and docker/ steps stay on major tags.
-        # v2 as of 2026-08-13.
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        # v3.0.5 as of 2026-12-12.
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           generate_release_notes: true

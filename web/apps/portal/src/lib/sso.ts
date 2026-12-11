@@ -22,7 +22,7 @@ const GUARD_WINDOW_MS = 15000
 // this SPA.
 function allowResume(targetKey: string): boolean {
   const now = Date.now()
-  let g: { key: string; n: number; t: number } | null = null
+  let g: { key: string; n: number; t: number } | null
   try {
     g = JSON.parse(sessionStorage.getItem(GUARD_KEY) || 'null')
   } catch {

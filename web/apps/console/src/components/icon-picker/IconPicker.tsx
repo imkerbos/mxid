@@ -168,7 +168,7 @@ export function IconPicker({
 // this file; new code should import { AppIcon } from '@mxid/shared'.
 export const IconPreview = AppIcon
 
-function previewLabel(value: string, t: (k: string, opts?: Record<string, unknown>) => string): string {
+function previewLabel(value: string, t: ReturnType<typeof useTranslation>['t']): string {
   const parsed = parseAppIcon(value)
   if (parsed.kind === 'builtin') {
     const ic = resolveIcon(value)

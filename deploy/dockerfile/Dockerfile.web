@@ -6,7 +6,7 @@
 # Built and pushed as ghcr.io/imkerbos/mxid-web by .github/workflows/release.yml.
 
 # ---- Build stage: compile the SPAs ----
-FROM node:22-alpine AS spabuild
+FROM node:24-alpine AS spabuild
 
 # Declared so the shared release build-args (VERSION/COMMIT/BUILD_TIME) don't
 # warn here. The web image doesn't embed them — the backend binary does.
