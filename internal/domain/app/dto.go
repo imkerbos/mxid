@@ -33,6 +33,10 @@ type CreateAppRequest struct {
 	IsFirstParty    *bool          `json:"is_first_party"`
 	RequireConsent  *bool          `json:"require_consent"`
 	ProtocolConfig  map[string]any `json:"protocol_config"`
+	// ClientIDMetadataURL registers an OIDC native client by the URL of its
+	// OAuth client metadata document; the URL becomes the client_id
+	// (client_metadata.go). Bounded by the client_id column.
+	ClientIDMetadataURL string `json:"client_id_metadata_url" binding:"omitempty,max=128"`
 }
 
 // UpdateAppRequest is the request body for updating an application.

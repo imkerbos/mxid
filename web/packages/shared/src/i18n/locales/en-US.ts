@@ -913,6 +913,8 @@ export default {
       },
       homeUrlLabel: 'Home URL',
       redirectUrisLabel: 'Redirect URIs (one per line)',
+      cimdUrlLabel: 'Client metadata document URL (optional)',
+      cimdUrlHint: 'When set, this URL is the client_id, and the redirect URIs and auth method come from the metadata document the client publishes (CIMD). It is fetched and checked once on create.',
       submit: 'Create',
     },
     filter: {
@@ -972,6 +974,7 @@ export default {
         loginUrlLabel: 'Login URL',
         logoutUrlLabel: 'Logout URL',
         redirectUrisLabel: 'Redirect URIs (one per line)',
+        cimdRedirectHint: 'This client is registered by metadata document; its redirect URIs come from the document it publishes, not from here.',
       },
       sharedCred: {
         title: 'Shared account (Shared mode)',
@@ -1619,6 +1622,7 @@ export default {
       subtitle: 'Please confirm the permissions this app is requesting',
       loginPrompt: 'Confirm sign-in to this application',
       resourcePrompt: 'This app will access the following on your behalf',
+      clientHost: 'Client operated by {{host}}',
       grantBtn: 'Authorize',
       denyBtn: 'Deny',
     },

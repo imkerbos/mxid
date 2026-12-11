@@ -452,6 +452,7 @@ export default function AppsPage() {
     client_type: 'web_app',
     home_url: '',
     redirect_uris: '',
+    client_id_metadata_url: '',
   })
   const [creating, setCreating] = useState(false)
 
@@ -844,7 +845,15 @@ export default function AppsPage() {
     try {
       // Build protocol_config + top-level fields from the active template (if any).
       const tplProtocolConfig: Record<string, unknown> = activeTemplate?.defaults ? { ...activeTemplate.defaults } : {}
-      let redirectURIs: string[] = createForm.redirect_uris.split(/[\n,]/).map((s) => s.trim()).filter(Boolean)
+      // A client registered by metadata document URL brings its own redirect
+      // URIs; the server stores none for it.
+      const cimdURL =
+        createForm.protocol === 'oidc' && createForm.client_type === 'native'
+          ? createForm.client_id_metadata_url.trim()
+          : ''
+      let redirectURIs: string[] = cimdURL
+        ? []
+        : createForm.redirect_uris.split(/[\n,]/).map((s) => s.trim()).filter(Boolean)
       let homeUrl = createForm.home_url
 
       if (activeTemplate?.key) {
@@ -901,6 +910,7 @@ export default function AppsPage() {
         home_url: homeUrl || null,
         redirect_uris: redirectURIs,
         protocol_config: protocolConfig,
+        ...(cimdURL ? { client_id_metadata_url: cimdURL } : {}),
         ...(activeTemplate?.subject_strategy
           ? { subject_strategy: activeTemplate.subject_strategy }
           : {}),
@@ -914,6 +924,7 @@ export default function AppsPage() {
         client_type: 'web_app',
         home_url: '',
         redirect_uris: '',
+        client_id_metadata_url: '',
       })
       setActiveTemplate(null)
       setTplFieldValues({})
@@ -1399,21 +1410,38 @@ export default function AppsPage() {
                         />
                       </Field>
 
-                      <Field
-                        label={<>{t('apps.createModal.redirectUrisLabel')}
-                        {createForm.client_type !== 'm2m' && '*'}</>}
-                      >
-                        <textarea
-                          value={createForm.redirect_uris}
-                          onChange={(e) =>
-                            setCreateForm((f) => ({ ...f, redirect_uris: e.target.value }))
-                          }
-                          rows={3}
-                          className={inputCls}
-                          placeholder={'http://localhost:8090/callback\nhttps://app.example.com/auth/callback'}
-                          required={createForm.client_type !== 'm2m'}
-                        />
-                      </Field>
+                      {createForm.client_type === 'native' && (
+                        <Field label={t('apps.createModal.cimdUrlLabel')} hint={t('apps.createModal.cimdUrlHint')}>
+                          <input
+                            type="url"
+                            value={createForm.client_id_metadata_url}
+                            onChange={(e) =>
+                              setCreateForm((f) => ({ ...f, client_id_metadata_url: e.target.value }))
+                            }
+                            maxLength={128}
+                            className={inputCls}
+                            placeholder="https://client.example.com/oauth/client-metadata.json"
+                          />
+                        </Field>
+                      )}
+
+                      {!(createForm.client_type === 'native' && createForm.client_id_metadata_url.trim()) && (
+                        <Field
+                          label={<>{t('apps.createModal.redirectUrisLabel')}
+                          {createForm.client_type !== 'm2m' && '*'}</>}
+                        >
+                          <textarea
+                            value={createForm.redirect_uris}
+                            onChange={(e) =>
+                              setCreateForm((f) => ({ ...f, redirect_uris: e.target.value }))
+                            }
+                            rows={3}
+                            className={inputCls}
+                            placeholder={'http://localhost:8090/callback\nhttps://app.example.com/auth/callback'}
+                            required={createForm.client_type !== 'm2m'}
+                          />
+                        </Field>
+                      )}
                     </>
                   )}
                 </>
@@ -1632,7 +1660,12 @@ export default function AppsPage() {
                             uses ACS URL configured under 协议配置; CAS uses the service
                             URL allow-list there. Hide for non-OIDC apps to keep the
                             basic tab protocol-clean. */}
-                        {detailApp.protocol === 'oidc' && (
+                        {detailApp.protocol === 'oidc' && detailApp.client_id?.startsWith('https://') && (
+                          <Field label={t('apps.detail.basic.redirectUrisLabel')}>
+                            <p className="text-xs text-muted">{t('apps.detail.basic.cimdRedirectHint')}</p>
+                          </Field>
+                        )}
+                        {detailApp.protocol === 'oidc' && !detailApp.client_id?.startsWith('https://') && (
                           <Field label={t('apps.detail.basic.redirectUrisLabel')}>
                             <textarea
                               value={editForm.redirect_uris}

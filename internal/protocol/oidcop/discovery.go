@@ -101,6 +101,8 @@ func filterDiscoveryBody(body []byte) (out []byte, ok bool) {
 	// Only on a real discovery document, never on an error object.
 	if _, present := doc["issuer"]; present {
 		doc["authorization_response_iss_parameter_supported"] = json.RawMessage("true")
+		// Clients registered by metadata document URL (cimd.go).
+		doc["client_id_metadata_document_supported"] = json.RawMessage("true")
 	}
 	filtered, err := json.Marshal(doc)
 	if err != nil {

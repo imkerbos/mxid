@@ -913,6 +913,8 @@ export default {
       },
       homeUrlLabel: '应用主页 (Home URL)',
       redirectUrisLabel: '回调地址 (每行一个)',
+      cimdUrlLabel: '客户端元数据文档 URL（可选）',
+      cimdUrlHint: '填写后该 URL 即 client_id，回调地址和认证方式取自客户端发布的元数据文档（CIMD），创建时会实际获取并校验一次。',
       submit: '创建',
     },
     filter: {
@@ -972,6 +974,7 @@ export default {
         loginUrlLabel: '登录地址',
         logoutUrlLabel: '登出地址',
         redirectUrisLabel: '回调地址 (每行一个)',
+        cimdRedirectHint: '该客户端按元数据文档登记，回调地址取自它发布的文档，不在这里配置。',
       },
       sharedCred: {
         title: '共享账号（Shared 模式）',
@@ -1619,6 +1622,7 @@ export default {
       subtitle: '请确认下方应用申请的权限',
       loginPrompt: '确认登录到此应用',
       resourcePrompt: '该应用将以你的身份访问',
+      clientHost: '客户端来自 {{host}}',
       grantBtn: '同意授权',
       denyBtn: '拒绝',
     },

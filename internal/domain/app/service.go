@@ -79,6 +79,8 @@ type Service struct {
 	tokenRevoker   TokenRevoker
 	// allowlistValidator checks resource_server_ids (oidc_resource_config.go).
 	allowlistValidator AllowlistValidator
+	// clientMetadataVerifier vets a client_id metadata URL (client_metadata.go).
+	clientMetadataVerifier ClientMetadataVerifier
 }
 
 // TokenRevoker drops every token the IdP holds for one OIDC client, returning
@@ -164,8 +166,22 @@ func (s *Service) Create(ctx context.Context, tenantID int64, req *CreateAppRequ
 		return nil, ErrFormFillNotLicensed
 	}
 
-	clientID, err := crypto.GenerateClientID()
-	if err != nil {
+	var (
+		clientID string
+		err      error
+	)
+	if req.ClientIDMetadataURL != "" {
+		verifyTenant := tenantID
+		if req.Scope != nil && *req.Scope == ScopeShared {
+			verifyTenant = 0
+		}
+		if clientID, err = s.metadataClientID(ctx, verifyTenant, req, clientType); err != nil {
+			return nil, err
+		}
+		// The client's document owns its redirect URIs; the record keeps
+		// none, so nothing here can quietly widen what the client declared.
+		req.RedirectURIs = nil
+	} else if clientID, err = crypto.GenerateClientID(); err != nil {
 		return nil, fmt.Errorf("generate client_id: %w", err)
 	}
 

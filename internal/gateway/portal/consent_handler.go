@@ -25,6 +25,10 @@ type ConsentApp struct {
 	Description string `json:"description"`
 	LogoURL     string `json:"logo_url"`
 	HomeURL     string `json:"home_url"`
+	// ClientHost is the host of a client registered by metadata document URL
+	// (its client_id), shown so the user sees who actually operates the
+	// client — the name is the administrator's label, not proof.
+	ClientHost string `json:"client_host,omitempty"`
 }
 
 // ConsentQuerier abstracts the app + scope info lookup the portal consent

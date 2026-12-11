@@ -42,6 +42,7 @@ func wireOIDCOP(
 	appRoles oidcop.AppRoleResolver,
 	issuerResolver func(context.Context) string,
 	resourceServers oidcop.ResourceServerResolver,
+	clientMetadata *oidcop.ClientMetadataResolver,
 ) (*oidclogout.Service, app.TokenRevoker, error) {
 	// Provider keyset + auto-rotation (90d default). EnsureActive mints the
 	// first signing key on startup. Rotation runs under the leader lock so
@@ -76,7 +77,7 @@ func wireOIDCOP(
 		return issuerPath + "-login?authRequestID=" + url.QueryEscape(id)
 	}
 
-	clients := oidcop.NewClientStore(appResolver, loginURL)
+	clients := oidcop.NewClientStore(appResolver, loginURL).WithClientMetadata(clientMetadata)
 	claims := oidcop.NewClaimsStore(idResolver, appResolver, tenantResolver, appRoles)
 	// claims doubles as the UserStatusResolver (WS3-A disabled-account
 	// guard) — it already wraps idResolver, the same source the hand-rolled

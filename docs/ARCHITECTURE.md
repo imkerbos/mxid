@@ -157,6 +157,14 @@ discovery filtering, and rate limiting. Capability posture (OAuth 2.1 alignment)
   serves the form_post page itself, whose op template drops unknown fields; the login
   bridge's declined-consent response gets it the same way. The value is the issuer op
   put on the request context, so it equals discovery's and never follows the Host.
+- OAuth Client ID Metadata Documents: an OIDC app whose client_id is an https URL is a
+  client registered by metadata document. `oidcop.ClientMetadataResolver` fetches the
+  document through `safehttp` (no redirects, 5 KB), validates it and caches it in Redis
+  per `Cache-Control`; `ClientStore` takes redirect URIs, auth method and keys from it and
+  everything else (access policy, resource allowlist, consent) from the app. Only a URL an
+  administrator registered is fetched: the console verifies it through the same resolver
+  before `app.Service.Create` stores the app (`app.ClientMetadataVerifier`, wired in
+  `run.go`, which also refuses the issuer and resource identifiers as client_id).
 - `client_secret_jwt` is unsupported by design: client secrets are stored bcrypt-hashed,
   so the raw secret needed to HMAC a JWT never exists server-side. Use `private_key_jwt`
   for asymmetric client authentication.

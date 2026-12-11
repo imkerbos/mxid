@@ -11,8 +11,13 @@ MCP 客户端 ──(OAuth 2.1 + PKCE + resource)──▶ MXID
      └──(Bearer JWT)──▶ MCP 网关 ──(网关自己的凭据)──▶ 上游 MCP 服务器
 ```
 
-MXID **不支持动态客户端注册（DCR）**，客户端必须先在 MXID 里登记成应用（见第 2 步），再把 client_id 配给客户端。
-只会走 DCR 的客户端接不上。
+客户端必须先在 MXID 里登记成应用（见第 2 步）。两种方式：
+
+- **客户端 ID 元数据文档（CIMD）**：客户端发布一份元数据文档，用它的 URL 当 client_id。管理员把这个 URL 登记成应用，
+  客户端不用配置任何东西。MXID 在元数据里声明 `client_id_metadata_document_supported`。
+- **预先登记**：建一个普通应用，把生成的 client_id（机密客户端还有 client_secret）配给客户端。
+
+MXID **不支持动态客户端注册（DCR）**，只会走 DCR 的客户端接不上。
 
 下面 `<HOST>` 是 MXID 的外部地址，`<GATEWAY>` 是网关的资源标识（如 `https://mcp.example.com/`）。
 示例里 `<HOST>` 写作 `https://id.example.com`。
@@ -45,6 +50,21 @@ Console → **资源服务器** → 登记：
 
 配了允许列表的应用，授权请求**一律强制 PKCE（S256）**，机密客户端也一样，不看「强制 PKCE」开关。
 公共客户端（本地 CLI）用 `token_endpoint_auth_method: none`，回调用 loopback 地址。
+
+### 用元数据文档登记（CIMD）
+
+客户端类型选「原生应用」，填**客户端元数据文档 URL**（即客户端的 client_id，最长 128 字符）。创建时 MXID 会实际取一次文档，
+不合格就拒绝创建。之后回调地址、认证方式（`none`，或带内联 `jwks` 的 `private_key_jwt`）都以文档为准，应用里不配回调地址；
+资源服务器、访问策略等仍按上表在应用里配置。
+
+- URL 必须是 https、有路径、不带查询和片段；不能等于 MXID 的 issuer 或任何资源标识。
+- 文档里的 `client_id` 必须与 URL 逐字一致；不能含 `client_secret` 或任何共享密钥认证方式；`jwks_uri` 不支持。
+- 回调地址只接受 https，或 loopback 上的 http（端口任意）。
+- 文档按 `Cache-Control` 缓存（5 分钟到 24 小时，未声明时 1 小时）。客户端那边暂时取不到时沿用上次的有效文档；
+  文档变得不合格（比如 `client_id` 对不上）则立即失效，刷新也会被拒。
+- MXID 只取**已登记**的 URL：带着未登记 URL 的授权请求直接报错，不会触发任何外部请求，也不会跳回客户端。
+- 取文档经过出站请求防护：不跟随重定向，不访问内网和保留地址，最多读 5KB。
+- 用户的同意页会显示客户端所在的域名。
 
 开启后该应用签发的**所有**访问令牌都是 JWT、都受同一有效期上限约束（不带 `resource` 的请求拿到的令牌 `aud` 是 client_id，网关校验 `aud` 会拒掉），id_token 有效期也压到同一上限以内。
 
@@ -199,8 +219,9 @@ MCP 客户端要满足下面几点才能接入：
   不支持自动发现的客户端，要手工配置授权服务器元数据地址 `<HOST>/protocol/oidc/.well-known/openid-configuration`。
 - **带 `resource` 参数。** 授权和换码都要带，值是网关路由的资源标识。不带的话拿到的令牌 `aud` 是 client_id，网关会拒。
 - **校验授权响应里的 `iss`。** 与元数据的 issuer 逐字比较，不一致就丢弃授权码（RFC 9207）。
-- **能手工配置 client_id（机密客户端再加 client_secret）。** MXID 不支持动态客户端注册。
-  客户端用本机回调时，把它的回调地址（如 `http://localhost:<端口>/callback`）登记到第 2 步的应用里。
+- **支持 CIMD，或者能手工配置 client_id（机密客户端再加 client_secret）。** MXID 不支持动态客户端注册。
+  支持 CIMD 的客户端，管理员登记它发布的元数据 URL 即可；预先登记的客户端要把本机回调地址
+  （如 `http://localhost:<端口>/callback`）登记到第 2 步的应用里。客户端若同时配了 client_id，一般优先用配置的那个。
 - **首次登录要在交互环境完成。** 授权码流程需要浏览器；非交互运行的客户端一般做不了，先交互登录一次，之后靠刷新令牌续期。
 
 - **要刷新令牌就自己申请 `offline_access`。** 网关不声明它，客户端看到 MXID 元数据里有，就在授权请求里加上。

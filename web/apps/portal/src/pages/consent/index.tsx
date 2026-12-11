@@ -12,6 +12,8 @@ interface ConsentApp {
   description: string
   logo_url: string
   home_url: string
+  // Host of a client registered by metadata document URL: who runs it.
+  client_host?: string
 }
 
 interface ScopeItem {
@@ -154,6 +156,11 @@ export default function ConsentPage() {
           <div className="min-w-0">
             <h1 className="text-lg font-semibold text-ink">{app.name}</h1>
             <p className="mt-0.5 text-xs text-muted">{app.description || t('portal.consent.subtitle')}</p>
+            {app.client_host && (
+              <p className="mt-1 break-all text-xs font-medium text-ink">
+                {t('portal.consent.clientHost', { host: app.client_host })}
+              </p>
+            )}
           </div>
         </div>
 

@@ -169,6 +169,8 @@ type rsEnv struct {
 	identity *rsIdentity
 	access   *rsAccess
 	registry *rsRegistry
+	docs     *fakeDocs
+	metadata *ClientMetadataResolver
 	mu       sync.Mutex
 	events   []event.Event
 }
@@ -220,7 +222,10 @@ func newRSEnv(t *testing.T) *rsEnv {
 			env.mu.Unlock()
 		})
 	}
-	clients := NewClientStore(env.apps, func(id string) string { return "/login?authRequestID=" + id })
+	env.docs = &fakeDocs{docs: map[string]string{}}
+	env.metadata = newClientMetadataResolver(rdb, nil, env.docs.fetch)
+	clients := NewClientStore(env.apps, func(id string) string { return "/login?authRequestID=" + id }).
+		WithClientMetadata(env.metadata)
 	claims := NewClaimsStore(env.identity, env.apps, nil, rsRoles{roles: []string{"viewer"}})
 	env.storage = NewStorage(rdb, rsKeys{key: key}, clients, claims, claims, bus, DefaultConfig()).
 		WithResourceServers(env.registry, env.access, claims)
@@ -538,12 +543,21 @@ func TestResource_AuthorizeRefusals(t *testing.T) {
 			e.registry.err = fmt.Errorf("db down")
 			e.registry.mu.Unlock()
 		}, "lookup_failed"},
-		{"collides with client", withResource("https://grafana.example.com"), func(e *rsEnv) {
+		{"collides with client", withResource("https://grafana.example.com/mcp"), func(e *rsEnv) {
+			e.registry.set(func(rows []resolver.ResourceServer) { rows[0].Identifier = "https://grafana.example.com/mcp" })
+			e.apps.mu.Lock()
+			e.apps.apps["https://grafana.example.com/mcp"] = &resolver.AppConfig{ID: 300, Protocol: "oidc", Status: 1, ClientID: "https://grafana.example.com/mcp"}
+			e.apps.mu.Unlock()
+			e.docs.set("https://grafana.example.com/mcp", doc(map[string]any{"client_id": "https://grafana.example.com/mcp"}))
+		}, "collides_with_client"},
+		// An https client_id is a metadata-document client; one whose
+		// document cannot be loaded is still refused, not waved through.
+		{"collides with unloadable client", withResource("https://grafana.example.com"), func(e *rsEnv) {
 			e.registry.set(func(rows []resolver.ResourceServer) { rows[0].Identifier = "https://grafana.example.com" })
 			e.apps.mu.Lock()
 			e.apps.apps["https://grafana.example.com"] = &resolver.AppConfig{ID: 300, Protocol: "oidc", Status: 1, ClientID: "https://grafana.example.com"}
 			e.apps.mu.Unlock()
-		}, "collides_with_client"},
+		}, "client_lookup_failed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

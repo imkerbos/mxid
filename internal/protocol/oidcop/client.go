@@ -134,12 +134,21 @@ type oidcClient struct {
 	app      *resolver.AppConfig
 	cfg      clientConfig
 	loginURL func(authRequestID string) string
+	// md is the client's metadata document when its client_id is a URL
+	// (cimd.go). It, not the app record, supplies what the client owns:
+	// redirect URIs, auth method, keys.
+	md *clientMetadata
 }
 
 var _ op.Client = (*oidcClient)(nil)
 
-func (c *oidcClient) GetID() string             { return c.app.ClientID }
-func (c *oidcClient) RedirectURIs() []string    { return c.app.RedirectURIs }
+func (c *oidcClient) GetID() string { return c.app.ClientID }
+func (c *oidcClient) RedirectURIs() []string {
+	if c.md != nil {
+		return c.md.RedirectURIs
+	}
+	return c.app.RedirectURIs
+}
 func (c *oidcClient) LoginURL(id string) string { return c.loginURL(id) }
 func (c *oidcClient) DevMode() bool             { return false }
 func (c *oidcClient) ClockSkew() time.Duration  { return 0 }
@@ -152,6 +161,11 @@ func (c *oidcClient) PostLogoutRedirectURIs() []string {
 }
 
 func (c *oidcClient) ApplicationType() op.ApplicationType {
+	if c.md != nil {
+		// Its redirect URIs are https or loopback http (cimd.go), which op
+		// accepts for a native client, with the loopback port left free.
+		return op.ApplicationTypeNative
+	}
 	switch c.app.ClientType {
 	case "spa":
 		return op.ApplicationTypeUserAgent
@@ -163,6 +177,12 @@ func (c *oidcClient) ApplicationType() op.ApplicationType {
 }
 
 func (c *oidcClient) AuthMethod() oidc.AuthMethod {
+	if c.md != nil {
+		if c.md.AuthMethod == "private_key_jwt" {
+			return oidc.AuthMethodPrivateKeyJWT
+		}
+		return oidc.AuthMethodNone
+	}
 	switch c.cfg.TokenEndpointAuthMode {
 	case "client_secret_basic":
 		return oidc.AuthMethodBasic
@@ -189,6 +209,10 @@ func (c *oidcClient) ResponseTypes() []oidc.ResponseType {
 func (c *oidcClient) GrantTypes() []oidc.GrantType {
 	out := make([]oidc.GrantType, 0, len(c.cfg.GrantTypes))
 	for _, gt := range c.cfg.GrantTypes {
+		// A metadata client gets what both the app and its document allow.
+		if c.md != nil && !slices.Contains(c.md.GrantTypes, gt) {
+			continue
+		}
 		out = append(out, oidc.GrantType(gt))
 	}
 	return out
@@ -312,6 +336,7 @@ func (c *oidcClient) IDTokenUserinfoClaimsAssertion() bool {
 type ClientStore struct {
 	apps     resolver.AppResolver
 	loginURL func(authRequestID string) string
+	metadata *ClientMetadataResolver
 }
 
 var _ ClientResolver = (*ClientStore)(nil)
@@ -320,6 +345,13 @@ var _ ClientResolver = (*ClientStore)(nil)
 // target carrying the authRequestID (the P6 bridge entrypoint).
 func NewClientStore(apps resolver.AppResolver, loginURL func(authRequestID string) string) *ClientStore {
 	return &ClientStore{apps: apps, loginURL: loginURL}
+}
+
+// WithClientMetadata enables clients registered by metadata document URL.
+// Without it such an app resolves to invalid_client.
+func (s *ClientStore) WithClientMetadata(m *ClientMetadataResolver) *ClientStore {
+	s.metadata = m
+	return s
 }
 
 func (s *ClientStore) resolve(ctx context.Context, clientID string) (*oidcClient, error) {
@@ -336,7 +368,34 @@ func (s *ClientStore) resolve(ctx context.Context, clientID string) (*oidcClient
 	if app.Status != 1 {
 		return nil, oidc.ErrInvalidClient().WithParent(fmt.Errorf("client %s is disabled", clientID))
 	}
-	return &oidcClient{app: app, cfg: parseClientConfig(app.ProtocolConfig), loginURL: s.loginURL}, nil
+	client := &oidcClient{app: app, cfg: parseClientConfig(app.ProtocolConfig), loginURL: s.loginURL}
+	if isClientIDURL(app.ClientID) {
+		md, err := s.clientMetadata(ctx, app.ClientID)
+		if err != nil {
+			return nil, err
+		}
+		client.md = md
+	}
+	return client, nil
+}
+
+// clientMetadata loads the document of a client registered by URL. Every
+// failure is invalid_client: at the authorization endpoint op then answers
+// with an error page and does not redirect, as the draft requires (§6.1).
+func (s *ClientStore) clientMetadata(ctx context.Context, clientID string) (*clientMetadata, error) {
+	if s.metadata == nil {
+		return nil, oidc.ErrInvalidClient().WithParent(fmt.Errorf("client %s: metadata documents not enabled", clientID))
+	}
+	// A client_id equal to the issuer would let a token minted for that
+	// client pass as one the issuer itself is the audience of (§10.1).
+	if iss := op.IssuerFromContext(ctx); iss != "" && clientID == iss {
+		return nil, oidc.ErrInvalidClient().WithParent(fmt.Errorf("client_id equals the issuer"))
+	}
+	md, err := s.metadata.Metadata(ctx, clientID)
+	if err != nil {
+		return nil, oidc.ErrInvalidClient().WithParent(err)
+	}
+	return md, nil
 }
 
 func (s *ClientStore) ClientByID(ctx context.Context, clientID string) (op.Client, error) {
@@ -348,7 +407,10 @@ func (s *ClientStore) AuthorizeSecret(ctx context.Context, clientID, clientSecre
 	if err != nil {
 		return err
 	}
-	if app == nil || app.ClientSecret == "" {
+	// A client registered by metadata document has no secret by definition
+	// (the draft forbids shared secrets); refuse one even if the record holds
+	// a hash.
+	if app == nil || app.ClientSecret == "" || isClientIDURL(clientID) {
 		return fmt.Errorf("invalid client credentials")
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(app.ClientSecret), []byte(clientSecret)); err != nil {
@@ -367,13 +429,25 @@ func (s *ClientStore) ClientKey(ctx context.Context, keyID, clientID string) (*j
 	if app == nil {
 		return nil, fmt.Errorf("client not found")
 	}
-	cfg := parseClientConfig(app.ProtocolConfig)
-	if cfg.JWKS == "" {
-		return nil, fmt.Errorf("client %s has no registered JWKS", clientID)
-	}
 	var set jose.JSONWebKeySet
-	if err := json.Unmarshal([]byte(cfg.JWKS), &set); err != nil {
-		return nil, fmt.Errorf("parse client JWKS: %w", err)
+	if isClientIDURL(app.ClientID) {
+		// The keys come from the client's document, never the app record.
+		md, err := s.clientMetadata(ctx, app.ClientID)
+		if err != nil {
+			return nil, err
+		}
+		if md.JWKS == nil {
+			return nil, fmt.Errorf("client %s has no keys in its metadata document", clientID)
+		}
+		set = *md.JWKS
+	} else {
+		cfg := parseClientConfig(app.ProtocolConfig)
+		if cfg.JWKS == "" {
+			return nil, fmt.Errorf("client %s has no registered JWKS", clientID)
+		}
+		if err := json.Unmarshal([]byte(cfg.JWKS), &set); err != nil {
+			return nil, fmt.Errorf("parse client JWKS: %w", err)
+		}
 	}
 	for i := range set.Keys {
 		if set.Keys[i].KeyID == keyID {

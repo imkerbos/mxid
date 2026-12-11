@@ -29,6 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and discovery advertises `authorization_response_iss_parameter_supported`.
   A client can now verify which authorization server answered before it
   redeems the code. Clients that do not check `iss` ignore it.
+- OAuth Client ID Metadata Documents (CIMD), the client registration the MCP
+  authorization spec recommends. Create an OIDC native app with a client
+  metadata document URL: the URL is the client_id, and the redirect URIs and
+  token endpoint auth method (`none`, or `private_key_jwt` with inline `jwks`)
+  come from the document the client publishes. The document is fetched and
+  validated when the app is created, then cached per `Cache-Control`
+  (5 min–24 h); only registered URLs are ever fetched, through the outbound
+  SSRF guard, without following redirects. Discovery advertises
+  `client_id_metadata_document_supported`, and the consent page shows the
+  client's host. Documents using shared secrets or `jwks_uri` are refused.
 
 ### Changed
 

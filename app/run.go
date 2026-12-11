@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -47,6 +48,7 @@ import (
 	"github.com/imkerbos/mxid/internal/middleware"
 	"github.com/imkerbos/mxid/internal/outbox"
 	"github.com/imkerbos/mxid/internal/protocol/cas"
+	"github.com/imkerbos/mxid/internal/protocol/oidcop"
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
 	"github.com/imkerbos/mxid/internal/protocol/saml"
 	"github.com/imkerbos/mxid/pkg/auditsink"
@@ -1476,10 +1478,39 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		return ""
 	}
 
-	oidcLogoutSvc, oidcTokenRevoker, err := wireOIDCOP(workerCtx, a, issuer, appResolver, idResolver, sessResolver, sessionMgr, accessAdapter, tenantResolver, appRolesAdapter, oidcIssuerResolver, resourceserver.ProtocolResolver{Repo: resourceServerModule.Repo})
+	// Clients registered by OAuth client metadata document URL. One resolver:
+	// the engine reads documents through it, and the console verifies a URL
+	// with it before an app is registered under it.
+	clientMetadata := oidcop.NewClientMetadataResolver(a.Redis, a.Logger)
+	oidcLogoutSvc, oidcTokenRevoker, err := wireOIDCOP(workerCtx, a, issuer, appResolver, idResolver, sessResolver, sessionMgr, accessAdapter, tenantResolver, appRolesAdapter, oidcIssuerResolver, resourceserver.ProtocolResolver{Repo: resourceServerModule.Repo}, clientMetadata)
 	if err != nil {
 		a.Logger.Fatal("wire zitadel OIDC engine: " + err.Error())
 	}
+	appModule.Service.SetClientMetadataVerifier(func(ctx context.Context, tenantID int64, clientID string) error {
+		// A client_id equal to the issuer or to a resource identifier would
+		// make a token minted for that client look addressed to the issuer
+		// or the resource server.
+		opIssuer := oidcIssuerResolver(ctx)
+		if opIssuer == "" {
+			opIssuer = strings.TrimSuffix(issuer, "/") + "/protocol/oidc"
+		}
+		if clientID == opIssuer {
+			return app.RejectClientMetadata("the URL is this server's issuer")
+		}
+		taken, err := resourceServerModule.Repo.IdentifierTaken(ctx, tenantID, clientID)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return app.RejectClientMetadata("the URL is a registered resource server identifier")
+		}
+		if err := clientMetadata.Verify(ctx, clientID); err != nil {
+			// The resolver's message is written for the administrator; its
+			// cause (addresses, network detail) stays in the server log.
+			return app.RejectClientMetadata(err.Error())
+		}
+		return nil
+	})
 	// Emergency credential containment (console → app → emergency revoke) needs
 	// the OIDC token store, which only the engine owns.
 	appModule.Service.SetTokenRevoker(oidcTokenRevoker)
@@ -1823,6 +1854,11 @@ func (a portalConsentQuerierAdapter) GetApp(ctx context.Context, appID int64) (*
 	}
 	if ap.HomeURL != nil {
 		out.HomeURL = *ap.HomeURL
+	}
+	if ap.ClientID != nil && strings.HasPrefix(*ap.ClientID, "https://") {
+		if u, err := url.Parse(*ap.ClientID); err == nil {
+			out.ClientHost = u.Hostname()
+		}
 	}
 	return out, nil
 }
