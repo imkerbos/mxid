@@ -2194,7 +2194,7 @@ func bindIdentityAdapter(svc *user.Service) registry.BindIdentityFunc {
 ```bash
 go build ./... && go vet ./...
 go test ./app/...
-cd /Users/alice/Workspaces/project/mxid/mxid-ee && go build ./...
+cd ../mxid-ee && go build ./...
 ```
 
 Expected: CE 与 EE 都编译通过。EE 此时尚未使用新 seam,只需保证不破坏编译。
@@ -2259,7 +2259,7 @@ func (s *Service) FinishLogin(ctx context.Context, state, code string) (*Externa
 - [ ] **Step 4: 验证**
 
 ```bash
-cd /Users/alice/Workspaces/project/mxid/mxid-ee && go build ./... && go vet ./... && go test ./...
+cd ../mxid-ee && go build ./... && go vet ./... && go test ./...
 ```
 
 Expected: 编译通过,既有 EE 测试全绿(`external_login_flow_test.go` / `mfa_challenge_test.go` 会覆盖 `FinishLogin` 的调用)。
@@ -2267,7 +2267,7 @@ Expected: 编译通过,既有 EE 测试全绿(`external_login_flow_test.go` / `m
 - [ ] **Step 5: 暂存并报告**
 
 ```bash
-cd /Users/alice/Workspaces/project/mxid/mxid-ee && git add -A && git status --short
+cd ../mxid-ee && git add -A && git status --short
 ```
 
 ## Task 15: EE —— portal 绑定路由
@@ -2437,7 +2437,7 @@ func OptionalAuthMiddleware(sessionMgr *session.Manager, namespace string) gin.H
 - [ ] **Step 4: 验证**
 
 ```bash
-cd /Users/alice/Workspaces/project/mxid/mxid-ee && go build ./... && go vet ./... && go test ./...
+cd ../mxid-ee && go build ./... && go vet ./... && go test ./...
 ```
 
 再起 EE dev 栈(`make dev-up EE=1`)用 curl 确认:
@@ -2451,7 +2451,7 @@ Expected: 401(未认证),不是 404。
 - [ ] **Step 5: 暂存并报告**
 
 ```bash
-cd /Users/alice/Workspaces/project/mxid/mxid-ee && git add -A && git status --short
+cd ../mxid-ee && git add -A && git status --short
 ```
 
 ## Task 16: portal 前端 —— 绑定按钮
@@ -2551,7 +2551,7 @@ make dev-up EE=1
 
 ```bash
 git add -A && git status --short
-cd /Users/alice/Workspaces/project/mxid/mxid-ee && git add -A && git status --short
+cd ../mxid-ee && git add -A && git status --short
 ```
 
 **Phase D 完成 —— 全部交付。**
@@ -2608,7 +2608,7 @@ golangci-lint run
 - [ ] **Step 2: EE 全量**
 
 ```bash
-cd /Users/alice/Workspaces/project/mxid/mxid-ee && go build ./... && go vet ./... && go test ./...
+cd ../mxid-ee && go build ./... && go vet ./... && go test ./...
 ```
 
 - [ ] **Step 3: 前端全量**
