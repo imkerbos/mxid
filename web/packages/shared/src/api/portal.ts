@@ -125,7 +125,9 @@ export const portalApi = {
     portalClient
       .get<ApiResponse<{ app: { id: string; name: string; description: string; logo_url: string; home_url: string }; scopes: { scope: string; label: string }[] }>>(
         '/consent/preview',
-        { params: { app_id: appId, scope: scopes } }
+        // The server reads repeated `scope=`; axios's default `scope[]=` reaches
+        // it as no scope at all, and the consent page then lists nothing.
+        { params: { app_id: appId, scope: scopes }, paramsSerializer: { indexes: null } }
       )
       .then(r => r.data.data),
   grantConsent: (appId: string, scopes: string[], returnTo: string) =>

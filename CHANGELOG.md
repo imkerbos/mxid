@@ -76,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The portal's consent page now lists the scopes the app asks for. It sent
+  them in a form the server did not read, so the list was always empty.
 - Go 1.26.12 and updated dependencies close the vulnerabilities the scan found
   reachable: GO-2026-7052, GO-2026-7051, GO-2026-7049, GO-2026-7039 and
   GO-2026-7037 (standard library and `golang.org/x/net`), GO-2026-6909
