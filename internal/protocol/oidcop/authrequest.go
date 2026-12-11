@@ -68,6 +68,10 @@ type authRequest struct {
 	Resource     string `json:"resource,omitempty"`
 	ResourceID   int64  `json:"resource_id,omitempty"`
 	ResourceName string `json:"resource_name,omitempty"`
+
+	// declaredScopes: see resourceScopeCarrier. Set during one token request,
+	// never stored.
+	declaredScopes []string
 }
 
 type codeChallenge struct {
@@ -138,4 +142,10 @@ func promptToInternal(prompts oidc.SpaceDelimitedArray) []string {
 		}
 	}
 	return out
+}
+
+func (a *authRequest) setResourceScopes(s []string) { a.declaredScopes = s }
+
+func (a *authRequest) resourceScopes() ([]string, bool) {
+	return a.declaredScopes, a.declaredScopes != nil
 }

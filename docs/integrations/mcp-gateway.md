@@ -29,6 +29,9 @@ Console → **资源服务器** → 登记：
 - **资源标识**：`<GATEWAY>`。绝对 https 地址，不带 `#` 片段和用户信息。**登记后不可修改**——它就是令牌的 `aud`。
   不能与任何应用的 client_id 相同。
 - 记下列表里显示的 **ID**（下一步要填）。
+- **Scope**（可选）：这个资源细分的权限，如 `grafana:read`、`grafana:write`，每个配一句说明，用户在同意页上看到的就是它。
+  名字在所有资源服务器之间唯一，不能用 `openid`、`profile`、`email`、`phone`、`address`、`offline_access`、`groups`。
+  不声明 scope 的资源，令牌和以前完全一样。
 
 **每个上游 MCP 服务器单独登记一个资源服务器**，资源标识就用网关上对应路由的地址
 （如 `https://mcp.example.com/grafana/mcp`）。一条路由一个 `aud`，发给甲路由的令牌在乙路由上会被拒。
@@ -84,6 +87,12 @@ MXID 前面若是自己的反向代理，要把这条路径转给后端（见 DE
 - 刷新时**不能**换成别的资源，也不能给原本没绑定资源的授权追加资源。
 - 允许列表为空的应用，`resource` 参数被忽略，行为与以前完全一样。
 
+资源声明了 scope 时，客户端在授权请求的 `scope` 里申请即可。只有**本次 `resource`** 声明的 scope 会被授予：
+别的资源的 scope、没带 `resource` 时申请的资源 scope、资源没声明的名字，一律静默丢弃（RFC 6749 允许授权服务器少给）。
+**以令牌响应里的 `scope` 为准**，不要假设申请的都拿到了。之后要更多权限，就带上新的 scope 重新授权。
+客户端发起的每次授权，用户都会看到确认页，上面逐项列出这次申请的 scope 和说明，同意后才签发。换码和每次刷新都会按资源**当前**声明的 scope 重新计算，
+管理员删掉某个 scope，下一次刷新起就不再签发；重新声明同名 scope 后又会恢复，和停用、启用资源一样。
+
 所有拒绝对外只返回同一句描述，具体原因写入审计（事件 `oidc.resource_denied`，带 `reason`）。
 授权端点不需要客户端认证，那里的拒绝每个应用每分钟只记一条，避免被刷；换码和刷新阶段的拒绝逐条记录。
 
@@ -110,7 +119,9 @@ MXID 前面若是自己的反向代理，要把这条路径转给后端（见 DE
 
 - `sub` 是 MXID 内部用户 ID（稳定、不复用），**不**跟随应用的 subject 策略，可能与该应用 id_token 里的 `sub` 不同。
   网关拿它做标识没问题；要给人看用 `preferred_username`。
-- 令牌里没有 `scope` 声明，不要按 scope 授权。
+- 资源声明了 scope、且本次授予了其中至少一个时，令牌带 `scope` 声明（RFC 9068）：空格分隔的字符串，
+  只含这个资源声明的 scope，如 `"scope": "grafana:read grafana:write"`。`openid`、`groups` 这类不会出现在里面。
+  没有授予任何资源 scope 时没有这个声明。
 
 **写死在网关配置里，不从令牌读：**
 
@@ -135,6 +146,12 @@ id_token 总带 `azp`，从不带 `token_use` / `jti`；管理员配置的 claim
 - 工具授权**只看 `groups`**。`app_roles` 来自应用角色绑定，语义是「在这个客户端应用里的角色」，
   不是对网关的授权，不要用来放行工具。
 - 没有 `groups` 声明时按无权限处理（客户端没请求 `groups` scope 时不会下发）。
+- `scope` 表示「客户端获准代表用户做什么」，不代表用户本人有这个权限。要按 scope 细分工具时，
+  `groups` 的检查照样要有，两者都满足才放行。按 scope 判断时要拆成单个 scope 精确比较，
+  不能用子串匹配：`grafana:read` 是 `grafana:readwrite` 的子串。
+- 按 MCP 规范，令牌缺 scope 时资源服务器应返回 `403`，并带
+  `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"`，客户端据此带上新 scope 重新授权（升级授权）。
+  这一步是网关的职责，MXID 这边已经支持增量授权。
 
 **不要把 `Authorization` 头透传给上游 MCP 服务器。** 令牌是给网关的，上游需要身份就由网关另行注入。
 
@@ -174,6 +191,7 @@ binds:
             scopesSupported:                          # 只列资源需要的 scope，不列 offline_access
             - openid
             - groups
+            - grafana:read                            # 第 1 步给资源声明的 scope（可选）
             bearerMethodsSupported:
             - header
         authorization:
@@ -185,7 +203,8 @@ binds:
           - require: 'has(jwt.groups) && "<允许使用的组>" in jwt.groups'
         mcpAuthorization:
           rules:                                      # 工具白名单，没列出的工具对客户端不可见、调用被拒
-          - 'mcp.tool.name == "search_dashboards"'
+          # 这个工具还要求令牌带 grafana:read：split 后按整项比较，不要用 contains
+          - 'mcp.tool.name == "search_dashboards" && has(jwt.scope) && "grafana:read" in jwt.scope.split(" ")'
           - 'mcp.tool.name == "get_dashboard_summary"'
       backends:
       - mcp:
@@ -210,6 +229,11 @@ binds:
   资源服务器不在 `scopes_supported` 和 `WWW-Authenticate` 里声明它（刷新令牌不是资源的要求）。
   客户端要刷新令牌时自己加：MXID 的授权服务器元数据里有 `offline_access`，规范允许客户端据此申请。
 - `authorization` 的前三条就是第 4 步要求的「区分访问令牌和 id_token」，`groups` 那条是工具授权。
+- 按 scope 细分工具写在 `mcpAuthorization` 里，和 `authorization` 里的 `groups` 检查同时生效。
+  令牌没有需要的 scope 时，这个工具不出现在 `tools/list` 里，直接调用返回 JSON-RPC 错误 `-32602`。
+- agentgateway 1.8 的 401 只带 `resource_metadata`、不带 `scope`，工具被拒时也不返回 `403 insufficient_scope`，
+  所以客户端不会自动升级授权。要让客户端拿到某个 scope，就把它列进 `scopesSupported`，客户端登录时会一并申请。
+  改了 `scopesSupported` 之后，已登录的客户端要重新登录才会拿到新 scope。
 
 ## 7. 客户端要求
 
@@ -223,6 +247,9 @@ MCP 客户端要满足下面几点才能接入：
   支持 CIMD 的客户端，管理员登记它发布的元数据 URL 即可；预先登记的客户端要把本机回调地址
   （如 `http://localhost:<端口>/callback`）登记到第 2 步的应用里。客户端若同时配了 client_id，一般优先用配置的那个。
 - **首次登录要在交互环境完成。** 授权码流程需要浏览器；非交互运行的客户端一般做不了，先交互登录一次，之后靠刷新令牌续期。
+
+- **按网关声明申请 scope。** 客户端用网关 `WWW-Authenticate` 里的 `scope`，没有就用受保护资源元数据里的
+  `scopes_supported`。资源 scope 要列在网关的 `scopesSupported` 里，客户端才会申请。
 
 - **要刷新令牌就自己申请 `offline_access`。** 网关不声明它，客户端看到 MXID 元数据里有，就在授权请求里加上。
   不加的话 MXID 不发刷新令牌，访问令牌过期（最长 10 分钟）后要重新登录。

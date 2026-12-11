@@ -18,4 +18,6 @@ func init() {
 	errcode.Bind(ErrIdentifierTaken, codeConflict)
 	errcode.Bind(ErrCollidesWithClient, codeConflict)
 	errcode.Bind(ErrInUse, codeConflict)
+	errcode.Bind(ErrInvalidScope, codeInvalid)
+	errcode.Bind(ErrScopeTaken, codeConflict)
 }

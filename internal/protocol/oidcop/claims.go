@@ -545,5 +545,35 @@ func (s *Storage) GetPrivateClaimsFromRequest(ctx context.Context, request op.To
 		return nil, fmt.Errorf("access token claims unavailable")
 	}
 	clientID, _, _, _ := getInfoFromRequest(request)
-	return claimer.AccessTokenClaims(ctx, request.GetSubject(), clientID, scopes)
+	out, err := claimer.AccessTokenClaims(ctx, request.GetSubject(), clientID, scopes)
+	if err != nil || !boundToResource(request) {
+		return out, err
+	}
+	// The scopes this resource declares were loaded by resourceForToken in
+	// this same request. Missing means that check did not run: refuse rather
+	// than mint a resource token without knowing its scopes.
+	carrier, ok := request.(resourceScopeCarrier)
+	if !ok {
+		return nil, fmt.Errorf("resource token request carries no scope check")
+	}
+	declared, checked := carrier.resourceScopes()
+	if !checked {
+		return nil, fmt.Errorf("resource scopes not checked for this token")
+	}
+	if claim := resourceScopeClaim(request.GetScopes(), declared); claim != "" {
+		out["scope"] = claim
+	}
+	return out, nil
+}
+
+// boundToResource reports whether a token request was authorized for an
+// RFC 8707 resource.
+func boundToResource(request op.TokenRequest) bool {
+	switch r := request.(type) {
+	case *authRequest:
+		return r.ResourceID != 0
+	case *refreshTokenRequest:
+		return r.ResourceID != 0
+	}
+	return false
 }

@@ -39,6 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SSRF guard, without following redirects. Discovery advertises
   `client_id_metadata_document_supported`, and the consent page shows the
   client's host. Documents using shared secrets or `jwks_uri` are refused.
+- Resource servers can declare their own scopes (Console → Resource servers),
+  each with a description shown on the consent page. An app allowed the
+  resource may request them; a token bound to the resource carries the granted
+  ones in a `scope` claim (RFC 9068), for the gateway to authorize on. Scopes
+  of another resource, or requested without a resource, are dropped, and every
+  issuance and refresh recomputes them against what the resource declares now,
+  so removing a scope stops it at the next refresh. A client wanting a further
+  scope authorizes again, and the user approves it on the confirmation page,
+  which lists every requested scope with its description. Names are unique per
+  tenant and may not be standard OpenID Connect scopes. A resource that
+  declares none issues the same token as before.
 
 ### Changed
 

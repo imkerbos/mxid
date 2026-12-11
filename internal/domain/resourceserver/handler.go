@@ -59,9 +59,10 @@ func (h *Handler) get(c *gin.Context) {
 }
 
 type createBody struct {
-	Identifier  string `json:"identifier"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Identifier  string       `json:"identifier"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Scopes      []ScopeInput `json:"scopes"`
 }
 
 func (h *Handler) create(c *gin.Context) {
@@ -79,9 +80,10 @@ func (h *Handler) create(c *gin.Context) {
 }
 
 type updateBody struct {
-	Name        *string `json:"name"`
-	Description *string `json:"description"`
-	Enabled     *bool   `json:"enabled"`
+	Name        *string       `json:"name"`
+	Description *string       `json:"description"`
+	Enabled     *bool         `json:"enabled"`
+	Scopes      *[]ScopeInput `json:"scopes"`
 }
 
 func (h *Handler) update(c *gin.Context) {

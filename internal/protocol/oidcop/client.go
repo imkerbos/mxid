@@ -290,15 +290,58 @@ func (c *oidcClient) RestrictAdditionalAccessTokenScopes() func(scopes []string)
 	return func(scopes []string) []string { return scopes }
 }
 
-// IsScopeAllowed gates which scopes a client may request. Standard OIDC scopes
-// are always permitted; anything else must be in the app's configured allowlist.
+// IsScopeAllowed gates which scopes a client may request at the authorization
+// endpoint (op.ValidateAuthReqScopes). Standard OIDC scopes are always
+// permitted, and anything in the app's configured allowlist.
+//
+// A client with a resource allowlist may also request the scopes resource
+// servers declare, but which ones depends on the `resource` of the request,
+// which op does not pass here. So any well-formed scope passes this first
+// filter, and CreateAuthRequest narrows the list (narrowScopes) once the
+// resource is known. Every other caller uses allowsConfiguredScope.
 func (c *oidcClient) IsScopeAllowed(scope string) bool {
+	return c.allowsConfiguredScope(scope) || (c.resourcesEnabled() && validScopeToken(scope))
+}
+
+// allowsConfiguredScope: a standard OIDC scope or one in the app's allowlist.
+func (c *oidcClient) allowsConfiguredScope(scope string) bool {
 	switch scope {
 	case oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopePhone,
 		oidc.ScopeAddress, oidc.ScopeOfflineAccess:
 		return true
 	}
 	return slices.Contains(c.cfg.Scopes, scope)
+}
+
+// maxScopeTokenLen matches the longest name a resource server may declare.
+const maxScopeTokenLen = 64
+
+// validScopeToken: RFC 6749 §3.3 scope-token, %x21 / %x23-5B / %x5D-7E.
+func validScopeToken(s string) bool {
+	if s == "" || len(s) > maxScopeTokenLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x21 || c > 0x7E || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// narrowScopes keeps the scopes a client may hold for one request: the
+// configured ones, plus those the granted resource declares now. A resource
+// scope requested without its resource, or with another resource, or no
+// longer declared, is dropped — the authorization server may issue fewer
+// scopes than requested (RFC 6749 §3.3), and the token response says which.
+func narrowScopes(c *oidcClient, scopes []string, res *grantedResource) []string {
+	out := make([]string, 0, len(scopes))
+	for _, s := range scopes {
+		if c.allowsConfiguredScope(s) || (res != nil && slices.Contains(res.Scopes, s)) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // PKCERequired reports whether this app refuses an authorization request that

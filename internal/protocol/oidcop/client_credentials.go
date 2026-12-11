@@ -47,9 +47,16 @@ func (s *Storage) ClientCredentialsTokenRequest(ctx context.Context, clientID st
 	if err != nil {
 		return nil, err
 	}
+	// Strictly the configured scopes: IsScopeAllowed lets any well-formed
+	// scope through for a resource client and relies on the authorization
+	// step to narrow it, which this grant does not have.
 	allowed := make([]string, 0, len(scopes))
 	for _, sc := range scopes {
-		if client.IsScopeAllowed(sc) {
+		ok := client.IsScopeAllowed(sc)
+		if oc, isOurs := client.(*oidcClient); isOurs {
+			ok = oc.allowsConfiguredScope(sc)
+		}
+		if ok {
 			allowed = append(allowed, sc)
 		}
 	}

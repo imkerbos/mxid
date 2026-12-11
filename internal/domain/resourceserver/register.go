@@ -30,6 +30,22 @@ func (p ProtocolResolver) ResourceServersByIDs(ctx context.Context, ids []int64)
 	if err != nil {
 		return nil, err
 	}
+	scopes, err := p.Repo.ScopesByServerIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	tenantOf := make(map[int64]int64, len(rows))
+	for _, r := range rows {
+		tenantOf[r.ID] = r.TenantID
+	}
+	byServer := make(map[int64][]string, len(rows))
+	for _, sc := range scopes {
+		// The service writes a scope with its server's tenant; anything else
+		// is not trusted to describe that server.
+		if t, ok := tenantOf[sc.ResourceServerID]; ok && t == sc.TenantID {
+			byServer[sc.ResourceServerID] = append(byServer[sc.ResourceServerID], sc.Name)
+		}
+	}
 	out := make([]resolver.ResourceServer, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, resolver.ResourceServer{
@@ -38,6 +54,7 @@ func (p ProtocolResolver) ResourceServersByIDs(ctx context.Context, ids []int64)
 			Identifier: r.Identifier,
 			Name:       r.Name,
 			Enabled:    r.Status == StatusEnabled,
+			Scopes:     byServer[r.ID],
 		})
 	}
 	return out, nil

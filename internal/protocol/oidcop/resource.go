@@ -19,7 +19,9 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zitadel/oidc/v3/pkg/oidc"
@@ -54,6 +56,8 @@ type grantedResource struct {
 	ID         int64
 	Identifier string
 	Name       string
+	// Scopes the resource declares at the time of the check.
+	Scopes []string
 }
 
 type resourceParamsCtxKey struct{}
@@ -202,6 +206,7 @@ func (s *Storage) resourceForToken(ctx context.Context, request op.TokenRequest)
 			if err != nil {
 				return nil, 0, s.denyResource(ctx, client, "", userID, "bad_lifetime")
 			}
+			narrowTokenScopes(request, client, nil)
 			return nil, min(lifetime, s.cfg.AccessTokenLifetime), nil
 		}
 		// A resource first named at the token endpoint was never authorized
@@ -228,7 +233,52 @@ func (s *Storage) resourceForToken(ctx context.Context, request op.TokenRequest)
 	if err != nil {
 		return nil, 0, s.denyResource(ctx, client, granted, userID, "bad_lifetime")
 	}
+	narrowTokenScopes(request, client, res)
 	return res, lifetime, nil
+}
+
+// resourceScopeCarrier is a token request that can hold the scopes its
+// resource declares, for the access-token claims built later in the same
+// token request (GetPrivateClaimsFromRequest). Never persisted.
+type resourceScopeCarrier interface {
+	setResourceScopes([]string)
+	resourceScopes() ([]string, bool)
+}
+
+// narrowTokenScopes recomputes a token request's scopes from what the client
+// and the resource allow now, so a scope removed from the registry between
+// authorization and exchange — or anywhere in a refresh chain — stops being
+// issued. Only the request is narrowed: a refresh token keeps its recorded
+// scopes, so a scope removed and declared again is issued again, the same way
+// a disabled resource comes back when it is enabled.
+func narrowTokenScopes(request op.TokenRequest, client *oidcClient, res *grantedResource) {
+	switch r := request.(type) {
+	case *authRequest:
+		r.Scopes = narrowScopes(client, r.Scopes, res)
+	case *refreshTokenRequest:
+		r.Scopes = narrowScopes(client, r.Scopes, res)
+	}
+	if c, ok := request.(resourceScopeCarrier); ok && res != nil {
+		declared := res.Scopes
+		if declared == nil {
+			declared = []string{}
+		}
+		c.setResourceScopes(declared)
+	}
+}
+
+// resourceScopeClaim is the `scope` claim (RFC 9068 §2.2.3) of a token bound
+// to a resource: the granted scopes the resource declares, space-separated.
+// "" when there are none, and then the claim is left out, so a resource that
+// declares no scopes gets the same token as before scopes existed.
+func resourceScopeClaim(granted, declared []string) string {
+	out := make([]string, 0, len(granted))
+	for _, s := range granted {
+		if slices.Contains(declared, s) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // checkResource runs every condition for issuing a token for identifier.
@@ -286,7 +336,7 @@ func (s *Storage) checkResource(ctx context.Context, client *oidcClient, identif
 			return nil, s.denyResource(ctx, client, identifier, userID, reason)
 		}
 	}
-	return &grantedResource{ID: match.ID, Identifier: match.Identifier, Name: match.Name}, nil
+	return &grantedResource{ID: match.ID, Identifier: match.Identifier, Name: match.Name, Scopes: match.Scopes}, nil
 }
 
 // checkResourceUser re-runs the user-state and access-policy checks; returns a

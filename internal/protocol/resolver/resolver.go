@@ -150,6 +150,8 @@ type ResourceServer struct {
 	Identifier string
 	Name       string
 	Enabled    bool
+	// Scopes are the names of the scopes the resource declares.
+	Scopes []string
 }
 
 // AppResolver loads application configuration for protocol handlers.

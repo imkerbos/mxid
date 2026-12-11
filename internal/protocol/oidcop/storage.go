@@ -206,6 +206,11 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, req *oidc.AuthRequest, 
 		return nil, err
 	}
 	ar := authRequestFromOIDC(req, id, userID)
+	// Resource scopes passed op's first filter on form alone (IsScopeAllowed);
+	// keep only those the granted resource declares.
+	if client := s.resourceClient(ctx, req.ClientID); client != nil && client.resourcesEnabled() {
+		ar.Scopes = narrowScopes(client, ar.Scopes, granted)
+	}
 	// Persist the idp_initiated flag captured off the raw request by the
 	// withIdpInitiated wrapper (provider.go). The login bridge reads it to keep
 	// portal-launched logins seamless (no SSO login-confirmation).
@@ -374,7 +379,7 @@ func (s *Storage) TokenRequestByRefreshToken(ctx context.Context, token string) 
 			return nil, op.ErrInvalidRefreshToken
 		}
 	}
-	return &refreshTokenRequest{&rt}, nil
+	return &refreshTokenRequest{refreshToken: &rt}, nil
 }
 
 func (s *Storage) GetRefreshTokenInfo(ctx context.Context, clientID string, token string) (string, string, error) {

@@ -23,7 +23,43 @@ var (
 	ErrCollidesWithClient = errors.New("identifier equals an existing client_id")
 	ErrInUse              = errors.New("resource server is still allowed by one or more applications; remove it from their allowlists first")
 	ErrUnknownInAllowlist = errors.New("resource_server_ids lists a resource server that does not exist in this tenant")
+	ErrInvalidScope       = errors.New("scope names must be 1-64 printable ASCII characters without spaces, quotes or backslashes, unique, and not a standard OpenID Connect scope; at most 50 scopes, descriptions at most 200 characters")
+	ErrScopeTaken         = errors.New("a scope with this name is already declared by another resource server")
 )
+
+// scopeNameConstraint is the per-tenant unique constraint on scope names
+// (migration 000073).
+const scopeNameConstraint = "uq_oidc_resource_server_scope_name"
+
+// Scope declaration bounds. The count bounds the consent page and the claim;
+// the name length the `scope` claim of every token.
+const (
+	maxScopesPerServer  = 50
+	maxScopeNameLen     = 64
+	maxScopeDescription = 200
+)
+
+// reservedScopes are the scopes the OIDC engine itself interprets. A resource
+// declaring one would turn a userinfo grant into a resource permission.
+var reservedScopes = map[string]struct{}{
+	"openid": {}, "profile": {}, "email": {}, "phone": {}, "address": {},
+	"offline_access": {}, "groups": {},
+}
+
+// validScopeName: RFC 6749 §3.3 scope-token, %x21 / %x23-5B / %x5D-7E.
+func validScopeName(n string) bool {
+	if n == "" || len(n) > maxScopeNameLen {
+		return false
+	}
+	for i := 0; i < len(n); i++ {
+		c := n[i]
+		if c < 0x21 || c > 0x7E || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	_, reserved := reservedScopes[n]
+	return !reserved
+}
 
 // ClientIDChecker reports whether any application uses s as its client_id.
 type ClientIDChecker func(ctx context.Context, s string) (bool, error)
@@ -46,13 +82,67 @@ type CreateInput struct {
 	Identifier  string
 	Name        string
 	Description string
+	Scopes      []ScopeInput
 }
 
-// UpdateInput changes the mutable fields. nil leaves a field alone.
+// UpdateInput changes the mutable fields. nil leaves a field alone; a non-nil
+// Scopes replaces the declared set (an empty list removes them all).
 type UpdateInput struct {
 	Name        *string
 	Description *string
 	Enabled     *bool
+	Scopes      *[]ScopeInput
+}
+
+// buildScopes validates a declared set and turns it into rows of server.
+func (s *Service) buildScopes(server *ResourceServer, in []ScopeInput, now time.Time) ([]*Scope, error) {
+	if len(in) > maxScopesPerServer {
+		return nil, ErrInvalidScope
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]*Scope, 0, len(in))
+	for _, sc := range in {
+		if !validScopeName(sc.Name) {
+			return nil, ErrInvalidScope
+		}
+		if _, dup := seen[sc.Name]; dup {
+			return nil, ErrInvalidScope
+		}
+		seen[sc.Name] = struct{}{}
+		row := &Scope{
+			ID:               s.idGen.Generate(),
+			TenantID:         server.TenantID,
+			ResourceServerID: server.ID,
+			Name:             sc.Name,
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		}
+		if d := strings.TrimSpace(sc.Description); d != "" {
+			if len([]rune(d)) > maxScopeDescription {
+				return nil, ErrInvalidScope
+			}
+			row.Description = &d
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// scopesOf loads the scopes of rows, grouped by server id.
+func (s *Service) scopesOf(ctx context.Context, tenantID int64, rows ...*ResourceServer) (map[int64][]*Scope, error) {
+	ids := make([]int64, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	scopes, err := s.repo.Scopes(ctx, tenantID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("load scopes: %w", err)
+	}
+	out := make(map[int64][]*Scope, len(rows))
+	for _, sc := range scopes {
+		out[sc.ResourceServerID] = append(out[sc.ResourceServerID], sc)
+	}
+	return out, nil
 }
 
 func (s *Service) List(ctx context.Context, tenantID int64) ([]Response, error) {
@@ -60,9 +150,13 @@ func (s *Service) List(ctx context.Context, tenantID int64) ([]Response, error) 
 	if err != nil {
 		return nil, fmt.Errorf("list resource servers: %w", err)
 	}
+	scopes, err := s.scopesOf(ctx, tenantID, rows...)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]Response, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, toResponse(r))
+		out = append(out, toResponse(r, scopes[r.ID]))
 	}
 	return out, nil
 }
@@ -72,7 +166,11 @@ func (s *Service) Get(ctx context.Context, tenantID, id int64) (Response, error)
 	if err != nil {
 		return Response{}, err
 	}
-	return toResponse(row), nil
+	scopes, err := s.scopesOf(ctx, tenantID, row)
+	if err != nil {
+		return Response{}, err
+	}
+	return toResponse(row, scopes[row.ID]), nil
 }
 
 func (s *Service) get(ctx context.Context, tenantID, id int64) (*ResourceServer, error) {
@@ -128,13 +226,20 @@ func (s *Service) Create(ctx context.Context, tenantID int64, in CreateInput) (R
 	if d := strings.TrimSpace(in.Description); d != "" {
 		row.Description = &d
 	}
-	if err := s.repo.Create(ctx, row); err != nil {
+	scopes, err := s.buildScopes(row, in.Scopes, now)
+	if err != nil {
+		return Response{}, err
+	}
+	if err := s.repo.Create(ctx, row, scopes); err != nil {
+		if dberr.IsUniqueViolationOn(err, scopeNameConstraint) {
+			return Response{}, ErrScopeTaken
+		}
 		if dberr.IsUniqueViolation(err) {
 			return Response{}, ErrIdentifierTaken
 		}
 		return Response{}, fmt.Errorf("create resource server: %w", err)
 	}
-	return toResponse(row), nil
+	return toResponse(row, scopes), nil
 }
 
 func (s *Service) Update(ctx context.Context, tenantID, id int64, in UpdateInput) (Response, error) {
@@ -162,10 +267,19 @@ func (s *Service) Update(ctx context.Context, tenantID, id int64, in UpdateInput
 		}
 	}
 	row.UpdatedAt = time.Now()
-	if err := s.repo.Update(ctx, row); err != nil {
+	var scopes []*Scope
+	if in.Scopes != nil {
+		if scopes, err = s.buildScopes(row, *in.Scopes, row.UpdatedAt); err != nil {
+			return Response{}, err
+		}
+	}
+	if err := s.repo.Update(ctx, row, scopes, in.Scopes != nil); err != nil {
+		if dberr.IsUniqueViolationOn(err, scopeNameConstraint) {
+			return Response{}, ErrScopeTaken
+		}
 		return Response{}, fmt.Errorf("update resource server: %w", err)
 	}
-	return toResponse(row), nil
+	return s.Get(ctx, tenantID, id)
 }
 
 // Delete removes a resource server no application references. Disabling is

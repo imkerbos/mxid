@@ -26,7 +26,7 @@ export type { LoginHistoryRow, ConsoleUserInfo, ConsoleUserDetail, APITokenRow }
 export { externalIdpApi } from './externalidp'
 export type { ExternalIDP, PublicIDP } from './externalidp'
 export { resourceServerApi } from './resourceserver'
-export type { ResourceServer } from './resourceserver'
+export type { ResourceServer, ResourceServerScope } from './resourceserver'
 export { tenantApi } from './tenant'
 export type { Tenant } from './tenant'
 export { systemApi } from './system'

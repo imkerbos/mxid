@@ -4,9 +4,9 @@
 // the input.
 import { useCallback, useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Plus, Pencil, Trash2, Server, Power, Copy } from 'lucide-react'
+import { Plus, Pencil, Trash2, Server, Power, Copy, X } from 'lucide-react'
 import { resourceServerApi, useTranslation } from '@mxid/shared'
-import type { ResourceServer } from '@mxid/shared'
+import type { ResourceServer, ResourceServerScope } from '@mxid/shared'
 import PageHeader from '../../components/layout/PageHeader'
 import { Field, Button, Input, Tag, EmptyState, LoadingState, Card, ConfirmDialog, Modal, pageMotion } from '../../components/ui'
 import { toast, extractMessage } from '../../components/ui/toast'
@@ -118,6 +118,15 @@ export default function ResourceServersPage() {
                       {t('resourceServers.fields.id')}: <code>{rs.id}</code>
                       <Copy className="h-3 w-3" />
                     </button>
+                    {rs.scopes?.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {rs.scopes.map((sc) => (
+                          <span key={sc.name} title={sc.description} className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-muted">
+                            {sc.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -185,16 +194,25 @@ function ResourceServerForm({
   const [identifier, setIdentifier] = useState(initial?.identifier ?? '')
   const [name, setName] = useState(initial?.name ?? '')
   const [description, setDescription] = useState(initial?.description ?? '')
+  const [scopes, setScopes] = useState<ResourceServerScope[]>(initial?.scopes ?? [])
   const [saving, setSaving] = useState(false)
+
+  const setScope = (i: number, patch: Partial<ResourceServerScope>) =>
+    setScopes((prev) => prev.map((sc, j) => (j === i ? { ...sc, ...patch } : sc)))
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     setSaving(true)
+    // Blank rows are an unfinished edit, not a scope; the server validates
+    // everything else.
+    const declared = scopes
+      .map((sc) => ({ name: sc.name.trim(), description: sc.description.trim() }))
+      .filter((sc) => sc.name !== '')
     try {
       if (initial) {
-        await resourceServerApi.update(initial.id, { name, description })
+        await resourceServerApi.update(initial.id, { name, description, scopes: declared })
       } else {
-        await resourceServerApi.create({ identifier: identifier.trim(), name, description })
+        await resourceServerApi.create({ identifier: identifier.trim(), name, description, scopes: declared })
       }
       toast.success(t('common.saveSuccess'))
       await onSaved()
@@ -227,6 +245,48 @@ function ResourceServerForm({
         </Field>
         <Field label={t('resourceServers.fields.description')}>
           <Input value={description} onChange={(e) => setDescription(e.target.value)} />
+        </Field>
+        <Field label={t('resourceServers.fields.scopes')} hint={t('resourceServers.fields.scopesHint')}>
+          <div className="space-y-2">
+            {scopes.map((sc, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <Input
+                  className="w-48 shrink-0 font-mono"
+                  value={sc.name}
+                  onChange={(e) => setScope(i, { name: e.target.value })}
+                  maxLength={64}
+                  placeholder={t('resourceServers.fields.scopeName')}
+                  aria-label={t('resourceServers.fields.scopeName')}
+                />
+                <Input
+                  value={sc.description}
+                  onChange={(e) => setScope(i, { description: e.target.value })}
+                  maxLength={200}
+                  placeholder={t('resourceServers.fields.scopeDescription')}
+                  aria-label={t('resourceServers.fields.scopeDescription')}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setScopes((prev) => prev.filter((_, j) => j !== i))}
+                  icon={<X className="h-3.5 w-3.5" />}
+                  aria-label={t('resourceServers.fields.removeScope')}
+                />
+              </div>
+            ))}
+            {scopes.length < 50 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setScopes((prev) => [...prev, { name: '', description: '' }])}
+                icon={<Plus className="h-3.5 w-3.5" />}
+              >
+                {t('resourceServers.fields.addScope')}
+              </Button>
+            )}
+          </div>
         </Field>
         <div className="flex justify-end gap-3 pt-2">
           <Button type="button" variant="secondary" onClick={onCancel}>{t('common.cancel')}</Button>

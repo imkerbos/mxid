@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -1640,7 +1642,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	portalSessQ := buildPortalSessionQuerier(sessionMgr)
 	portalMFAQ := buildPortalMFAQuerier(userModule)
 	portalIDQ := buildPortalIdentityQuerier(userModule)
-	portalConsentQ := buildPortalConsentQuerier(appModule, accessSvc)
+	portalConsentQ := buildPortalConsentQuerier(appModule, accessSvc, resourceServerModule.Repo)
 	portal.Register(a.PortalGroup, portalUserQ, portalAppQ, portalSessQ, portalMFAQ, portalIDQ,
 		consentModule.Service, portalConsentQ, a.Config.Tenant.DefaultID,
 		a.Redis, a.Logger, a.Config.Server.PortalURL, mailerSvc, a.EventBus)
@@ -1818,13 +1820,49 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 // buildPortalConsentQuerier surfaces a thin app-domain projection to the
 // consent handler so it can render app metadata on the consent screen
 // without coupling the portal handler to the app domain types.
-func buildPortalConsentQuerier(appModule *app.Module, accessSvc *appaccess.Service) portal.ConsentQuerier {
-	return portalConsentQuerierAdapter{appModule: appModule, accessSvc: accessSvc}
+func buildPortalConsentQuerier(appModule *app.Module, accessSvc *appaccess.Service, resourceScopes resourceserver.Repository) portal.ConsentQuerier {
+	return portalConsentQuerierAdapter{appModule: appModule, accessSvc: accessSvc, resourceScopes: resourceScopes}
 }
 
 type portalConsentQuerierAdapter struct {
-	appModule *app.Module
-	accessSvc *appaccess.Service
+	appModule      *app.Module
+	accessSvc      *appaccess.Service
+	resourceScopes resourceserver.Repository
+}
+
+// ScopeLabels describes the requested scopes that a resource server in the
+// app's allowlist declares, by the description its administrator wrote.
+func (a portalConsentQuerierAdapter) ScopeLabels(ctx context.Context, appID int64, scopes []string) (map[string]string, error) {
+	if a.resourceScopes == nil || len(scopes) == 0 {
+		return nil, nil
+	}
+	ap, err := a.appModule.Repo.GetByID(ctx, appID)
+	if err != nil || ap.TenantID == nil {
+		return nil, err
+	}
+	var cfg struct {
+		ResourceServerIDs []string `json:"resource_server_ids"`
+	}
+	if err := json.Unmarshal(ap.ProtocolConfig, &cfg); err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(cfg.ResourceServerIDs))
+	for _, raw := range cfg.ResourceServerIDs {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows, err := a.resourceScopes.Scopes(ctx, *ap.TenantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(scopes))
+	for _, sc := range rows {
+		if sc.Description != nil && slices.Contains(scopes, sc.Name) {
+			out[sc.Name] = *sc.Description
+		}
+	}
+	return out, nil
 }
 
 // CanAccessApp mirrors the launch gate: the consent prompt must not describe an

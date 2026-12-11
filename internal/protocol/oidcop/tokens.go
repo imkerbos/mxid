@@ -63,6 +63,14 @@ type consumedMarker struct {
 // refreshTokenRequest wraps a refreshToken to implement op.RefreshTokenRequest.
 type refreshTokenRequest struct {
 	*refreshToken
+	// declaredScopes: see resourceScopeCarrier.
+	declaredScopes []string
+}
+
+func (r *refreshTokenRequest) setResourceScopes(s []string) { r.declaredScopes = s }
+
+func (r *refreshTokenRequest) resourceScopes() ([]string, bool) {
+	return r.declaredScopes, r.declaredScopes != nil
 }
 
 func (r *refreshTokenRequest) GetAMR() []string            { return r.AMR }

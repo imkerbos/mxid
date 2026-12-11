@@ -37,7 +37,7 @@ internal/
 │   ├── offboarding/         leaver workflow: L1 SSO cut / L3 review checklist / L2 deprovision seam
 │   ├── provisioning/        per-app outbound-provisioning config (SCIM connector config; connector is EE)
 │   ├── oidckey/             provider-level OIDC signing keyset with active/passive rotation
-│   ├── resourceserver/      RFC 8707 resource registry (the `aud` of resource-bound access tokens)
+│   ├── resourceserver/      RFC 8707 resource registry (the `aud` of resource-bound access tokens) and its scopes
 │   ├── platformconfig/      pre-tenant config: license token, install fingerprint (see below)
 │   ├── dashboard/           console dashboard aggregate queries
 │   ├── apitoken/            headless API tokens
@@ -250,6 +250,19 @@ with S256 (`oidcClient.PKCERequired`), whatever its `pkce_required` key says.
 
 `idp_initiated` is ignored for a resource-bound request: the portal's confirmation page
 is where the user sees which resource the app will reach on their behalf.
+
+A resource server may declare scopes (`mxid_oidc_resource_server_scope`, names unique per
+tenant because consent is recorded per app and scope name). op asks
+`IsScopeAllowed(scope)` without the request's `resource`, so for a client with an
+allowlist it admits any well-formed scope-token, and `CreateAuthRequest` narrows the list
+(`narrowScopes`) to the configured scopes plus those the granted resource declares. At
+every issuance `resourceForToken` narrows again against the registry as it is now and
+hands the declared set to the request (`resourceScopeCarrier`, never persisted);
+`GetPrivateClaimsFromRequest` writes the intersection as the `scope` claim and refuses a
+resource-bound token whose scopes were not checked in that request. The refresh token keeps
+its recorded scopes, so a scope removed and declared again is issued again, like a
+disabled resource. `client_credentials` uses the strict `allowsConfiguredScope`, having no
+authorization step to narrow at. With nothing declared there is no `scope` claim.
 
 ### Emergency credential containment
 
@@ -713,6 +726,7 @@ so they are asserted by tests rather than documented and hoped for:
 | Declining an SSO login confirmation ends the flow rather than reopening the confirm page | `internal/protocol/oidcop/bridge_deny_test.go` |
 | A resource-bound token is re-checked at exchange and refresh; a refresh cannot switch or add a resource; a claim mapper cannot write `token_use` / `jti` / `azp` or the identity claims of a JWT access token | `internal/protocol/oidcop/resource_test.go` |
 | An app's resource allowlist names only resource servers of its own tenant, and a shared app holds none | `internal/domain/resourceserver/service_test.go`, `internal/domain/app/oidc_resource_config_test.go` |
+| A resource-bound token's `scope` claim holds only scopes the resource declares at issuance, and a token whose scopes were not checked in that request is refused | `internal/protocol/oidcop/resource_scope_test.go` |
 
 Each guard was verified by reintroducing the defect it exists to catch. Two of them were wrong on
 the first attempt and passed against the broken code — a line-window scan that found a neighbour's

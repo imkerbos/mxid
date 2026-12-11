@@ -41,6 +41,13 @@ type ConsentQuerier interface {
 	CanAccessApp(ctx context.Context, userID, appID, tenantID int64) (bool, error)
 }
 
+// ConsentScopeLabeler optionally describes scopes the OIDC engine does not
+// know: those resource servers declare. Only scopes declared by a resource
+// the app may request are described; the rest keep their raw name.
+type ConsentScopeLabeler interface {
+	ScopeLabels(ctx context.Context, appID int64, scopes []string) (map[string]string, error)
+}
+
 type consentHandler struct {
 	consentSvc *consent.Service
 	queryier   ConsentQuerier
@@ -117,9 +124,18 @@ func (h *consentHandler) preview(c *gin.Context) {
 		return
 	}
 
+	var declared map[string]string
+	if l, ok := h.queryier.(ConsentScopeLabeler); ok {
+		// Labels only improve the prompt; a lookup failure falls back to raw
+		// names rather than hiding the page.
+		declared, _ = l.ScopeLabels(c.Request.Context(), appID, scopesQ)
+	}
 	items := make([]gin.H, 0, len(scopesQ))
 	for _, s := range scopesQ {
 		label := scopeDescriptions[s]
+		if label == "" {
+			label = declared[s]
+		}
 		if label == "" {
 			label = s
 		}
