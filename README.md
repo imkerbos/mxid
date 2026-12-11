@@ -5,7 +5,8 @@
 **Open-source, multi-protocol Identity & Access Management (IAM / SSO) platform**
 
 One login portal, one admin console, one protocol gateway — speak **OIDC**,
-**SAML 2.0** and **CAS 3.0** so every app plugs into a single identity layer.
+**SAML 2.0** and **CAS 3.0** so every app plugs into a single identity layer,
+and serve as the **OAuth authorization server for MCP gateways** (RFC 8707 / RFC 8414).
 
 [![License](https://img.shields.io/badge/Core-AGPL_v3.0-blue.svg)](LICENSE)
 [![Enterprise](https://img.shields.io/badge/Enterprise-Commercial-8A2BE2.svg)](docs/EDITIONS.md)

@@ -147,10 +147,9 @@ binds:
             url: https://id.example.com/protocol/oidc/jwks
           resourceMetadata:
             resource: https://mcp.example.com/grafana/mcp
-            scopesSupported:
+            scopesSupported:                          # 只列资源需要的 scope，不列 offline_access
             - openid
             - groups
-            - offline_access
             bearerMethodsSupported:
             - header
         authorization:
@@ -183,7 +182,9 @@ binds:
   `WWW-Authenticate: Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/grafana/mcp"`，
   客户端据此找到 MXID。只用 `jwtAuth` 时 401 里只有 `Bearer`，客户端得手工配置授权服务器。
 - 元数据里的 `authorization_servers` 由网关按 `issuer` 自动填，不用写。
-- `scopesSupported` 就是客户端会申请的 scope，列 `openid groups offline_access` 即可。
+- `scopesSupported` 只列访问这个资源需要的 scope：`openid groups`。**不要列 `offline_access`**——MCP 规范要求
+  资源服务器不在 `scopes_supported` 和 `WWW-Authenticate` 里声明它（刷新令牌不是资源的要求）。
+  客户端要刷新令牌时自己加：MXID 的授权服务器元数据里有 `offline_access`，规范允许客户端据此申请。
 - `authorization` 的前三条就是第 4 步要求的「区分访问令牌和 id_token」，`groups` 那条是工具授权。
 
 ## 7. 客户端要求
@@ -197,7 +198,11 @@ MCP 客户端要满足下面几点才能接入：
   客户端用本机回调时，把它的回调地址（如 `http://localhost:<端口>/callback`）登记到第 2 步的应用里。
 - **首次登录要在交互环境完成。** 授权码流程需要浏览器；非交互运行的客户端一般做不了，先交互登录一次，之后靠刷新令牌续期。
 
-实测中，支持上述标准的客户端无需额外配置：申请的 scope 就是网关 `scopesSupported` 列的那几个，授权和换码都带了 `resource`。
+- **要刷新令牌就自己申请 `offline_access`。** 网关不声明它，客户端看到 MXID 元数据里有，就在授权请求里加上。
+  不加的话 MXID 不发刷新令牌，访问令牌过期（最长 10 分钟）后要重新登录。
+
+实测中，支持上述标准的客户端无需额外配置：申请的 scope 是网关 `scopesSupported` 的 `openid groups` 再加上它自己补的
+`offline_access`，授权和换码都带了 `resource`，访问令牌过期后自动刷新，不用重新登录。
 公共客户端（`token_endpoint_auth_method: none`）这种组合没有实测。
 
 ## 8. 实测中碰到的问题

@@ -5,7 +5,8 @@
 **开源 · 多协议 · 企业级身份与访问管理(IAM / SSO)平台**
 
 一个登录门户、一个管理控制台、一套协议网关 —— 覆盖 **OIDC**、**SAML 2.0**、
-**CAS 3.0**,让企业内所有应用接入同一身份层。
+**CAS 3.0**,让企业内所有应用接入同一身份层;同时可作为 **MCP 网关的 OAuth 授权服务器**
+(RFC 8707 / RFC 8414)。
 
 [![License](https://img.shields.io/badge/Core-AGPL_v3.0-blue.svg)](LICENSE)
 [![Enterprise](https://img.shields.io/badge/Enterprise-Commercial-8A2BE2.svg)](docs/EDITIONS.md)
