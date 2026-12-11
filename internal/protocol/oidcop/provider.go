@@ -74,7 +74,17 @@ func NewProvider(issuer string, storage op.Storage, cryptoKey [32]byte, allowIns
 		// We terminate TLS at nginx; the internal issuer is http. Allow it.
 		opts = append(opts, op.WithAllowInsecure())
 	}
-	return op.NewProvider(config, storage, issuerOption(issuer, dynamicIssuer), opts...)
+	// RFC 9207 iss on authorization responses (issparam.go). An interceptor,
+	// not a wrapper in mountedChain: only inside op's router is the issuer on
+	// the request context.
+	issParam := &authResponseIssuer{}
+	opts = append(opts, op.WithHttpInterceptors(issParam.interceptor))
+	provider, err := op.NewProvider(config, storage, issuerOption(issuer, dynamicIssuer), opts...)
+	if err != nil {
+		return nil, err
+	}
+	issParam.provider = provider
+	return provider, nil
 }
 
 // issuerOption returns op's static issuer provider when dynamicIssuer is nil,

@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the id_token issued with it also lists the resource in `aud`; the
   gateway must tell them apart as the guide describes. Apps without an
   allowlist are unaffected. See `docs/integrations/mcp-gateway.md`.
+- OIDC authorization responses carry the issuer as `iss` (RFC 9207), on
+  success and error alike, in the query, the fragment or the form_post page,
+  and discovery advertises `authorization_response_iss_parameter_supported`.
+  A client can now verify which authorization server answered before it
+  redeems the code. Clients that do not check `iss` ignore it.
 
 ### Changed
 

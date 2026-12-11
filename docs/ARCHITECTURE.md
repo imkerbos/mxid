@@ -150,6 +150,13 @@ discovery filtering, and rate limiting. Capability posture (OAuth 2.1 alignment)
   (`oidcop.MountWellKnown`). Each is rewritten onto the mounted discovery chain, so the
   issuer still comes from settings and the implicit-flow filter still applies; the
   global CORS middleware skips these prefixes and the protocol CORS answers instead.
+- Authorization responses carry `iss` (RFC 9207) and discovery says so
+  (`authorization_response_iss_parameter_supported`). zitadel has no support, so
+  `oidcop` adds it: an op HTTP interceptor on `/authorize` and `/authorize/callback`
+  decorates the redirect (query or fragment, wherever the response parameters are) and
+  serves the form_post page itself, whose op template drops unknown fields; the login
+  bridge's declined-consent response gets it the same way. The value is the issuer op
+  put on the request context, so it equals discovery's and never follows the Host.
 - `client_secret_jwt` is unsupported by design: client secrets are stored bcrypt-hashed,
   so the raw secret needed to HMAC a JWT never exists server-side. Use `private_key_jwt`
   for asymmetric client authentication.

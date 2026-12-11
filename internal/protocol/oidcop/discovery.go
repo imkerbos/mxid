@@ -97,6 +97,11 @@ func filterDiscoveryBody(body []byte) (out []byte, ok bool) {
 	if raw, present := doc["grant_types_supported"]; present {
 		doc["grant_types_supported"] = filterJSONStringArray(raw, discoveryHiddenGrantTypes)
 	}
+	// RFC 9207 §3: every authorization response carries iss (issparam.go).
+	// Only on a real discovery document, never on an error object.
+	if _, present := doc["issuer"]; present {
+		doc["authorization_response_iss_parameter_supported"] = json.RawMessage("true")
+	}
 	filtered, err := json.Marshal(doc)
 	if err != nil {
 		return nil, false

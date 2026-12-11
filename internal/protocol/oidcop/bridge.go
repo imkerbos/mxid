@@ -253,7 +253,13 @@ func (b *LoginBridge) denyAuthRequest(c *gin.Context, ctx context.Context, authR
 		b.redirect(c, b.portalURL+"/")
 		return
 	}
-	op.AuthRequestError(c.Writer, c.Request, ar,
+	// RFC 9207 iss, as on every other authorization response (issparam.go).
+	// This route is outside op's router, so the issuer comes from the provider.
+	var w http.ResponseWriter = c.Writer
+	if ip, ok := b.authorizer.(interface{ IssuerFromRequest(*http.Request) string }); ok {
+		w = &issuerRedirectWriter{ResponseWriter: c.Writer, issuer: ip.IssuerFromRequest(c.Request)}
+	}
+	op.AuthRequestError(w, c.Request, ar,
 		oidc.ErrAccessDenied().WithDescription("user denied the login confirmation"),
 		b.authorizer)
 	c.Abort()
