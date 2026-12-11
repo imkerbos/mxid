@@ -701,7 +701,7 @@ export default {
         token_endpoint_auth_method: { label: 'Token 端点认证方式' },
         pkce_required: {
           label: '强制 PKCE',
-          hint: '拒绝不带 code_challenge 的授权请求，并拒绝 plain 方式。公开客户端（SPA / 原生）本就强制 PKCE；打开这个可以把保密客户端也约束到同一标准。',
+          hint: '拒绝不带 code_challenge 的授权请求，并拒绝 plain 方式。公开客户端（SPA / 原生）本就强制 PKCE；打开这个可以把保密客户端也约束到同一标准。配了资源服务器的应用始终强制。',
         },
         id_token_lifetime: { label: 'ID Token 有效期（秒）' },
         rate_limit_per_min: { label: '限流（次/分钟）' },
@@ -709,7 +709,7 @@ export default {
         claim_mappers: { label: 'Claim 映射（JSON）' },
         resource_server_ids: {
           label: '可访问的资源服务器',
-          hint: '填「资源服务器」页面里的 ID，多个用逗号分隔。留空表示该应用不能申请绑定资源的令牌（resource 参数会被忽略）。填了就必须同时开启「JWT 访问令牌」。',
+          hint: '填「资源服务器」页面里的 ID，多个用逗号分隔。留空表示该应用不能申请绑定资源的令牌（resource 参数会被忽略）。填了就必须同时开启「JWT 访问令牌」，并且该应用的授权请求一律强制 PKCE（S256），不看「强制 PKCE」的设置。',
         },
         jwt_access_token: {
           label: 'JWT 访问令牌',

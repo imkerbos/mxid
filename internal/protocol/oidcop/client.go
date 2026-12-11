@@ -287,8 +287,13 @@ func (c *oidcClient) IsScopeAllowed(scope string) bool {
 //
 // The `pkce_required` key was parsed into clientConfig for a long time and read
 // by nothing, so an operator who set it got no enforcement and no warning.
+//
+// A client with a resource allowlist is always held to it, whatever the key
+// says: its tokens open resource servers (MCP gateways), and both OAuth 2.1 and
+// the MCP authorization spec require PKCE with S256 there. zitadel alone
+// would let a confidential client skip PKCE and a public one use "plain".
 func (c *oidcClient) PKCERequired() bool {
-	return c.cfg.PKCERequired
+	return c.cfg.PKCERequired || c.resourcesEnabled()
 }
 
 // IDTokenUserinfoClaimsAssertion reports whether the identity claims should ride

@@ -18,8 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-checked at authorization, code exchange and every refresh; any failure is
   `invalid_target`, with the reason recorded in the audit log (refusals at the
   authorization endpoint at most once per app per minute). An app with an
-  allowlist must have JWT access tokens on, and all its access tokens — bound
-  or not — get the short lifetime. The token's `sub` is the internal user id,
+  allowlist must have JWT access tokens on, must use PKCE with S256 on every
+  authorization request (whatever its `pkce_required` says), and all its access
+  tokens — bound or not — get the short lifetime. The token's `sub` is the internal user id,
   and the id_token issued with it also lists the resource in `aud`; the
   gateway must tell them apart as the guide describes. Apps without an
   allowlist are unaffected. See `docs/integrations/mcp-gateway.md`.

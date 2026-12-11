@@ -101,6 +101,41 @@ func TestCreateAuthRequest_PKCENotRequired_LeavesRequestsAlone(t *testing.T) {
 	}
 }
 
+// A client with a resource allowlist is held to PKCE with S256 even when its
+// pkce_required key is false or absent: its tokens open resource servers, and
+// the MCP authorization spec requires PKCE there for every client type.
+func TestCreateAuthRequest_ResourceClient_RequiresPKCE(t *testing.T) {
+	for name, cfg := range map[string]string{
+		"confidential, key absent": `{"resource_server_ids":["9001"],"jwt_access_token":true,"token_endpoint_auth_method":"client_secret_basic"}`,
+		"confidential, key false":  `{"resource_server_ids":["9001"],"jwt_access_token":true,"token_endpoint_auth_method":"client_secret_basic","pkce_required":false}`,
+		"public":                   `{"resource_server_ids":["9001"],"jwt_access_token":true,"token_endpoint_auth_method":"none"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := storageWithClient(t, cfg)
+			ctx := context.Background()
+
+			_, err := s.CreateAuthRequest(ctx, authReq("", ""), "")
+			if err == nil || !strings.Contains(err.Error(), "code_challenge") {
+				t.Fatalf("missing code_challenge = %v, want a refusal naming code_challenge", err)
+			}
+			if err := s.enforcePKCE(ctx, authReq("abc", oidc.CodeChallengeMethodPlain)); err == nil || !strings.Contains(err.Error(), "S256") {
+				t.Fatalf("plain method = %v, want a refusal naming S256", err)
+			}
+			if err := s.enforcePKCE(ctx, authReq("abc", oidc.CodeChallengeMethodS256)); err != nil {
+				t.Fatalf("S256 must pass: %v", err)
+			}
+		})
+	}
+}
+
+// An empty allowlist is not a resource client: the opt-in behaviour stays.
+func TestCreateAuthRequest_EmptyAllowlist_LeavesPKCEOptional(t *testing.T) {
+	s := storageWithClient(t, `{"resource_server_ids":[]}`)
+	if err := s.enforcePKCE(context.Background(), authReq("", "")); err != nil {
+		t.Fatalf("an empty allowlist must not switch PKCE on: %v", err)
+	}
+}
+
 // TestEnforcePKCE_FailsOpenWithoutAResolver keeps the hook from becoming a
 // second, divergent client-validation gate: when the client cannot be resolved
 // the library's own validation is what rejects the request.

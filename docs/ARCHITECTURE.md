@@ -230,7 +230,8 @@ absence of `azp` are how a gateway tells it from an id_token signed by the same 
 possibly carrying the same `aud`; the id_token path therefore strips `token_use` / `jti`
 from mapper output for every app. Lifetime is `resource_access_token_lifetime` (60–600 s,
 default 300); an out-of-range stored value refuses issuance instead of being clamped, and
-the id_token lifetime is capped to it.
+the id_token lifetime is capped to it. A client with an allowlist is always held to PKCE
+with S256 (`oidcClient.PKCERequired`), whatever its `pkce_required` key says.
 
 `idp_initiated` is ignored for a resource-bound request: the portal's confirmation page
 is where the user sees which resource the app will reach on their behalf.

@@ -701,7 +701,7 @@ export default {
         token_endpoint_auth_method: { label: 'Token Endpoint Auth Method' },
         pkce_required: {
           label: 'Require PKCE',
-          hint: 'Rejects an authorization request with no code_challenge, and refuses the "plain" method. Public clients (SPA / native) already require PKCE; turn this on to hold a confidential client to the same bar.',
+          hint: 'Rejects an authorization request with no code_challenge, and refuses the "plain" method. Public clients (SPA / native) already require PKCE; turn this on to hold a confidential client to the same bar. Always on for an app with allowed resource servers.',
         },
         id_token_lifetime: { label: 'ID Token Lifetime (sec)' },
         rate_limit_per_min: { label: 'Rate Limit (req/min)' },
@@ -709,7 +709,7 @@ export default {
         claim_mappers: { label: 'Claim Mappers (JSON)' },
         resource_server_ids: {
           label: 'Allowed resource servers',
-          hint: 'IDs from the Resource servers page, comma-separated. Leave empty and this app cannot request resource-bound tokens (the resource parameter is ignored). Requires JWT access tokens to be on.',
+          hint: 'IDs from the Resource servers page, comma-separated. Leave empty and this app cannot request resource-bound tokens (the resource parameter is ignored). Requires JWT access tokens to be on. Once set, every authorization request from this app must use PKCE with S256, whatever Require PKCE says.',
         },
         jwt_access_token: {
           label: 'JWT access tokens',

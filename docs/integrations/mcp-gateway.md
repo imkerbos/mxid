@@ -43,7 +43,8 @@ Console → **资源服务器** → 登记：
 | 资源访问令牌有效期（`resource_access_token_lifetime`） | 默认 300 秒，可设 60–600 |
 | Scopes | 至少 `openid groups`；要刷新令牌再加 `offline_access` |
 
-公共客户端（本地 CLI）用 `token_endpoint_auth_method: none` + PKCE，回调用 loopback 地址。
+配了允许列表的应用，授权请求**一律强制 PKCE（S256）**，机密客户端也一样，不看「强制 PKCE」开关。
+公共客户端（本地 CLI）用 `token_endpoint_auth_method: none`，回调用 loopback 地址。
 
 开启后该应用签发的**所有**访问令牌都是 JWT、都受同一有效期上限约束（不带 `resource` 的请求拿到的令牌 `aud` 是 client_id，网关校验 `aud` 会拒掉），id_token 有效期也压到同一上限以内。
 

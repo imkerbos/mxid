@@ -486,6 +486,33 @@ func TestResource_IgnoredWithoutAllowlist(t *testing.T) {
 	}
 }
 
+// A resource client must use PKCE with S256 through the real authorize
+// endpoint: zitadel alone requires a challenge only from public clients and
+// accepts "plain" from them. Either gap is refused here, before any resource
+// check, back to the validated redirect_uri.
+func TestResource_AuthorizeRequiresS256PKCE(t *testing.T) {
+	for name, extra := range map[string]url.Values{
+		"no challenge": {"code_challenge": {""}, "code_challenge_method": {""}},
+		"plain":        {"code_challenge": {rsVerifier}, "code_challenge_method": {"plain"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRSEnv(t)
+			v := withResource(rsGateway)
+			for k, val := range extra {
+				v[k] = val
+			}
+			resp := e.authorize(rsMCPClient, v)
+			loc, _ := url.Parse(resp.Header.Get("Location"))
+			if loc == nil || loc.Query().Get("error") != "invalid_request" {
+				t.Fatalf("Location = %q, want error=invalid_request", resp.Header.Get("Location"))
+			}
+			if !strings.HasPrefix(loc.String(), "http://127.0.0.1:53111/callback") {
+				t.Errorf("error went to %q, not the validated redirect_uri", loc.String())
+			}
+		})
+	}
+}
+
 // Every refusal at authorize time redirects invalid_target to the validated
 // redirect_uri and issues nothing.
 func TestResource_AuthorizeRefusals(t *testing.T) {
