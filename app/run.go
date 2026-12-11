@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -34,6 +35,7 @@ import (
 	"github.com/imkerbos/mxid/internal/domain/permission"
 	"github.com/imkerbos/mxid/internal/domain/platformconfig"
 	"github.com/imkerbos/mxid/internal/domain/provisioning"
+	"github.com/imkerbos/mxid/internal/domain/resourceserver"
 	"github.com/imkerbos/mxid/internal/domain/setting"
 	"github.com/imkerbos/mxid/internal/domain/tenant"
 	"github.com/imkerbos/mxid/internal/domain/upload"
@@ -50,6 +52,7 @@ import (
 	"github.com/imkerbos/mxid/pkg/auditsink"
 	"github.com/imkerbos/mxid/pkg/authz"
 	"github.com/imkerbos/mxid/pkg/crypto"
+	"github.com/imkerbos/mxid/pkg/dberr"
 	"github.com/imkerbos/mxid/pkg/dlock"
 	"github.com/imkerbos/mxid/pkg/ee/license"
 	"github.com/imkerbos/mxid/pkg/ee/registry"
@@ -815,6 +818,26 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		return t.ID
 	})
 	appModule := app.Register(a)
+	// RFC 8707 resource-server registry. Registration refuses an identifier
+	// equal to any app's client_id (a token with that aud could be introspected
+	// by that app); apps' resource_server_ids are checked against it on save.
+	resourceServerModule := resourceserver.Register(a, func(ctx context.Context, s string) (bool, error) {
+		_, err := appModule.Repo.GetByClientID(tenantscope.WithCrossTenant(ctx), s)
+		if err == nil {
+			return true, nil
+		}
+		if dberr.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	})
+	appModule.Service.SetResourceAllowlistValidator(func(ctx context.Context, tenantID int64, ids []string) error {
+		err := resourceServerModule.Service.ValidateAllowlist(ctx, tenantID, ids)
+		if errors.Is(err, resourceserver.ErrUnknownInAllowlist) {
+			return app.ErrAllowlistRejected
+		}
+		return err
+	})
 	// Protocol defaults — admin can set per-protocol TTL + subject strategy
 	// via settings UI; applied at Create time when the request leaves the
 	// corresponding field blank. Zero values fall through to per-protocol
@@ -1453,7 +1476,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		return ""
 	}
 
-	oidcLogoutSvc, oidcTokenRevoker, err := wireOIDCOP(workerCtx, a, issuer, appResolver, idResolver, sessResolver, sessionMgr, accessAdapter, tenantResolver, appRolesAdapter, oidcIssuerResolver)
+	oidcLogoutSvc, oidcTokenRevoker, err := wireOIDCOP(workerCtx, a, issuer, appResolver, idResolver, sessResolver, sessionMgr, accessAdapter, tenantResolver, appRolesAdapter, oidcIssuerResolver, resourceserver.ProtocolResolver{Repo: resourceServerModule.Repo})
 	if err != nil {
 		a.Logger.Fatal("wire zitadel OIDC engine: " + err.Error())
 	}

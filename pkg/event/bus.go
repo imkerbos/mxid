@@ -210,6 +210,13 @@ const (
 	// capacity limit is not a credential-abuse signal.
 	OIDCGrantRejectedBurst = "oidc.grant_rejected_burst"
 
+	// OIDCResourceDenied records a refused RFC 8707 resource request
+	// (invalid_target). The client only ever sees one generic description, so
+	// the reason lives here — telling an unregistered resource apart from a
+	// disabled or non-allowlisted one on the wire would let a client enumerate
+	// what is registered.
+	OIDCResourceDenied = "oidc.resource_denied"
+
 	// Tenant lifecycle (super-admin operations).
 	TenantCreated = "tenant.created"
 	TenantUpdated = "tenant.updated"

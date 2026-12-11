@@ -13,6 +13,9 @@ type accessToken struct {
 	Audience       []string  `json:"audience,omitempty"`
 	Scopes         []string  `json:"scopes,omitempty"`
 	Expiration     time.Time `json:"expiration"`
+	// Resource / ResourceID: the RFC 8707 resource this token is bound to.
+	Resource   string `json:"resource,omitempty"`
+	ResourceID int64  `json:"resource_id,omitempty"`
 }
 
 // refreshToken is a persisted refresh token record. Its Token string IS its ID
@@ -28,6 +31,10 @@ type refreshToken struct {
 	ClientID      string    `json:"client_id"`
 	Scopes        []string  `json:"scopes,omitempty"`
 	AccessTokenID string    `json:"access_token_id,omitempty"`
+	// Resource / ResourceID survive rotation like SessionID does; every
+	// refresh is re-checked against them and may not name another resource.
+	Resource   string `json:"resource,omitempty"`
+	ResourceID int64  `json:"resource_id,omitempty"`
 	// SessionID is the shared protocol-namespace session id (see
 	// authRequest.SessionID), carried here so id_tokens reissued via the
 	// refresh_token grant keep the same `sid` the first login emitted. It

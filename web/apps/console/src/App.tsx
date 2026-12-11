@@ -22,6 +22,7 @@ import OrgsPage from './pages/orgs'
 import GroupsPage from './pages/groups'
 import AppsPage from './pages/apps'
 import IDPsPage from './pages/idps'
+import ResourceServersPage from './pages/resource-servers'
 import TenantsPage from './pages/tenants'
 import PermissionsPage from './pages/permissions'
 import AccessApprovalsPage from './pages/access-approvals'
@@ -196,6 +197,7 @@ export default function App() {
                   <Route path="/groups" element={<GroupsPage />} />
                   <Route path="/apps" element={<AppsPage />} />
                   <Route path="/idps" element={<IDPsPage />} />
+                  <Route path="/resource-servers" element={<ResourceServersPage />} />
                   <Route path="/tenants" element={<TenantsPage />} />
                   <Route path="/permissions" element={<PermissionsPage />} />
                   <Route path="/access-approvals" element={<AccessApprovalsPage />} />

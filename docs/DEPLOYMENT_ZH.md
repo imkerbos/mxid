@@ -19,6 +19,8 @@ https://<host>/api/v1/system/...      → 后端 REST           (公开 bootstra
 https://<host>/protocol/oidc/...      → OIDC IdP
 https://<host>/protocol/saml/...      → SAML IdP
 https://<host>/protocol/cas/...       → CAS IdP
+https://<host>/.well-known/oauth-authorization-server/protocol/oidc → OIDC 元数据(RFC 8414)
+https://<host>/.well-known/openid-configuration/protocol/oidc       → OIDC 元数据(路径插入式)
 https://<host>/static/...             → 后端静态
 https://<host>/health                 → 存活探针(进程存活)
 https://<host>/readyz                 → 就绪探针(ping DB + Redis;未就绪返 503)
@@ -51,6 +53,8 @@ dev(`http://localhost:3500/...`)和 prod(`https://id.example.com/...`)只差 hos
 ```
 
 nginx pod 持有 SPA 静态(烤进 `mxid-web` 镜像);后端 pod 是无状态 Go 二进制。两者**独立**部署、扩缩、升级。外部 URL 在**控制台 → 设置 → 外部 URL** 运行时可改,无需重启。
+
+不用自带 nginx 或 Helm 路由、自己架反向代理时,`/.well-known/oauth-authorization-server` 和 `/.well-known/openid-configuration`(前缀匹配)也要转给后端。少了它们,按 RFC 8414 发现授权服务器的 OAuth 客户端(包括 MCP 客户端)拿到的是门户页面而不是元数据。
 
 ## 需求
 
@@ -541,7 +545,8 @@ Gateway 或 Ingress controller**,需引用集群中已有的资源。
 **Istio — VirtualService**
 
 chart 渲染 `VirtualService`,按路径分流:
-`/api`、`/protocol`、`/static`、`/health` 转发到后端 `Service`,其余转到前端
+`/api`、`/protocol`、`/static`、`/health` 以及两个 OIDC 元数据前缀
+(`/.well-known/oauth-authorization-server`、`/.well-known/openid-configuration`)转发到后端 `Service`,其余转到前端
 `Service`。引用已有 `Gateway`:
 
 ```yaml

@@ -45,6 +45,25 @@ spec:
             port:
               number: 8080
 
+    # OIDC issuer metadata at the host root (RFC 8414 / OIDC Discovery path
+    # insertion). Must stay above the catch-all.
+    - match:
+        - uri:
+            prefix: /.well-known/oauth-authorization-server
+        - uri:
+            prefix: /.well-known/openid-configuration
+      {{- if .Values.routing.forwardedProtoHttps }}
+      headers:
+        request:
+          set:
+            X-Forwarded-Proto: https
+      {{- end }}
+      route:
+        - destination:
+            host: mxid
+            port:
+              number: 8080
+
     - match:
         - uri:
             prefix: /static

@@ -51,6 +51,7 @@ AGPL 授权;企业版通过签名 license 解锁外部 IdP 登录、品牌定制
 ## 功能亮点
 
 - **协议开箱即用** —— OpenID Connect 1.0(基于 OAuth 2.0;PKCE / Refresh / RP-Initiated Logout)、SAML 2.0(IdP/SP 发起、SLO)、CAS 3.0。支持按应用配置 claim / attribute 映射,SAML/CAS 组属性下发。
+- **MCP 网关授权** —— MXID 可作为 MCP(Model Context Protocol)网关的授权服务器。OAuth 2.0 资源指示符(RFC 8707)把每张访问令牌绑定到一条网关路由,签发短时 JWT(60–600 秒);提供 RFC 8414 元数据,经网关发现授权服务器的 MCP 客户端无需手工配置即可接入。客户端需预先登记(不支持动态客户端注册)。见 [docs/integrations/mcp-gateway.md](docs/integrations/mcp-gateway.md)。
 - **认证** —— 密码策略(强度 / 历史 / 锁定 / 验证码)、TOTP MFA + 恢复码、邮件魔法链接、短信 OTP、高危操作 step-up MFA(sudo 模式)、邮箱可作登录标识、外部 IdP 登录(企业版,支持 IdP / 本地密码双登录)。
 - **身份与访问** —— 用户、组织、组、RBAC;按应用的访问策略(支持批量授权)与角色,角色作为 claim 下发;应用模板市场。
 - **全局单点登出** —— 门户 / 控制台登出联动注销所有下游 SP。
@@ -157,6 +158,7 @@ MXID 采用**开源核心**。社区版免费、完整可用;企业版通过 Ed2
 | SAML 2.0(IdP/SP 发起、SLO) | ✅ | ✅ |
 | CAS 3.0 | ✅ | ✅ |
 | JWT 应用令牌签名(HS256 / RS256) | ✅ | ✅ |
+| OAuth 2.0 资源指示符(RFC 8707)—— 为 MCP 网关签发短时 JWT 访问令牌 | ✅ | ✅ |
 | **认证** | | |
 | 密码登录 + 策略(强度 / 历史 / 锁定 / 验证码) | ✅ | ✅ |
 | TOTP MFA + 恢复码 | ✅ | ✅ |
@@ -198,6 +200,7 @@ MXID 采用**开源核心**。社区版免费、完整可用;企业版通过 Ed2
 | Grafana | OIDC | ✅ `groups` claim → `role_attribute_path` |
 | JumpServer v4 | CAS 3.0 | ✅ 用户自动创建、属性同步 |
 | Harbor / Gitea / Jira / Confluence / Jenkins / AWS / Lark | OIDC / SAML / CAS | 见 `/admin/docs` |
+| MCP 网关(agentgateway)+ MCP 客户端(OAuth 2.1) | OIDC + RFC 8707 | ✅ 已端到端测试,见 [mcp-gateway.md](docs/integrations/mcp-gateway.md) |
 
 ## 表单填充 SSO(浏览器扩展)
 

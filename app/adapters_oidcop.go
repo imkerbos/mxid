@@ -41,6 +41,7 @@ func wireOIDCOP(
 	tenantResolver resolver.TenantResolver,
 	appRoles oidcop.AppRoleResolver,
 	issuerResolver func(context.Context) string,
+	resourceServers oidcop.ResourceServerResolver,
 ) (*oidclogout.Service, app.TokenRevoker, error) {
 	// Provider keyset + auto-rotation (90d default). EnsureActive mints the
 	// first signing key on startup. Rotation runs under the leader lock so
@@ -82,7 +83,8 @@ func wireOIDCOP(
 	// engine reads user.Status from. a.EventBus carries the WS3-B
 	// reuse-detection audit signal (event.OIDCTokenReuse); nil-safe if ever
 	// unwired.
-	storage := oidcop.NewStorage(a.Redis, keySvc, clients, claims, claims, a.EventBus, oidcop.DefaultConfig())
+	storage := oidcop.NewStorage(a.Redis, keySvc, clients, claims, claims, a.EventBus, oidcop.DefaultConfig()).
+		WithResourceServers(resourceServers, access, claims)
 
 	cryptoKey := a.MasterKey.Derive("oidc-op-crypto-v1")
 	// Dynamic issuer: honour a runtime external-URL override (settings) the same
@@ -115,7 +117,8 @@ func wireOIDCOP(
 	// Registered via the group so SAML and CAS inherit it too — they are
 	// browser-facing in the same way and were covered by the global middleware
 	// before it started skipping this prefix.
-	a.ProtocolGroup.Use(oidcop.CORS(appResolver, a.Logger))
+	protocolCORS := oidcop.CORS(appResolver, a.Logger)
+	a.ProtocolGroup.Use(protocolCORS)
 
 	// op endpoints under the issuer path; login bridge at the sibling path.
 	//
@@ -126,6 +129,11 @@ func wireOIDCOP(
 	// offer. See WithTokenObserver.
 	oidcop.Mount(a.ProtocolGroup, issuerPath, rateLimited,
 		oidcop.WithTokenObserver(a.Redis, a.EventBus, appResolver, issuerPath+"/token"))
+
+	// RFC 8414 / OIDC Discovery path-insertion URLs at the host root. Same
+	// CORS as the protocol subtree; the global CORS skips these paths
+	// (bootstrap) so only one allow-list answers.
+	oidcop.MountWellKnown(a.Router, issuerPath, rateLimited, protocolCORS)
 
 	// op.AuthCallbackURL returns an op-root-relative path (/authorize/callback?id=…)
 	// because op is mounted under a stripped prefix. Prepend only the issuer PATH

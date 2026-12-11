@@ -53,6 +53,7 @@ and more via a signed license.
 ## Highlights
 
 - **Protocols out of the box** — OpenID Connect 1.0 (on OAuth 2.0; PKCE, Refresh, RP-Initiated Logout), SAML 2.0 (IdP/SP-initiated, SLO), CAS 3.0. Per-app claim/attribute mappers, SAML/CAS group attribute dispatch.
+- **MCP gateway authorization** — MXID acts as the authorization server for MCP (Model Context Protocol) gateways. OAuth 2.0 resource indicators (RFC 8707) bind each access token to one gateway route as a short-lived JWT (60–600 s), and RFC 8414 metadata lets MCP clients that discover through the gateway connect without manual setup. Clients must be pre-registered (no dynamic client registration). See [docs/integrations/mcp-gateway.md](docs/integrations/mcp-gateway.md).
 - **Authentication** — password policy (strength, history, lockout, captcha), TOTP MFA + recovery codes, magic-link, SMS OTP, step-up MFA (sudo mode) for high-risk actions, email as a login identifier, external IdP login (Enterprise) with dual login (IdP or local password).
 - **Identity & access** — users, organizations, groups, RBAC; per-app access policies (batch-assignable) and per-app roles propagated as claims; app template marketplace.
 - **Global Single-Logout** — logging out of the portal or console fans out to every downstream SP.
@@ -164,6 +165,7 @@ activation and limits: **[docs/EDITIONS.md](docs/EDITIONS.md)**.
 | SAML 2.0 (IdP/SP-initiated, SLO) | ✅ | ✅ |
 | CAS 3.0 | ✅ | ✅ |
 | JWT app token signing (HS256 / RS256) | ✅ | ✅ |
+| OAuth 2.0 Resource Indicators (RFC 8707) — short-lived JWT access tokens for MCP gateways | ✅ | ✅ |
 | **Authentication** | | |
 | Password login + policy (strength / history / lockout / captcha) | ✅ | ✅ |
 | TOTP MFA + recovery codes | ✅ | ✅ |
@@ -206,6 +208,7 @@ The console ships built-in integration guides at `/admin/docs`:
 | Grafana | OIDC | ✅ `groups` claim → `role_attribute_path` |
 | JumpServer v4 | CAS 3.0 | ✅ user auto-create, attribute sync |
 | Harbor / Gitea / Jira / Confluence / Jenkins / AWS / Lark | OIDC / SAML / CAS | see `/admin/docs` |
+| MCP gateway (agentgateway) + MCP client (OAuth 2.1) | OIDC + RFC 8707 | ✅ end-to-end tested; see [mcp-gateway.md](docs/integrations/mcp-gateway.md) |
 
 ## Form-fill SSO (browser extension)
 

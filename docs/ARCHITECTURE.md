@@ -37,6 +37,7 @@ internal/
 │   ├── offboarding/         leaver workflow: L1 SSO cut / L3 review checklist / L2 deprovision seam
 │   ├── provisioning/        per-app outbound-provisioning config (SCIM connector config; connector is EE)
 │   ├── oidckey/             provider-level OIDC signing keyset with active/passive rotation
+│   ├── resourceserver/      RFC 8707 resource registry (the `aud` of resource-bound access tokens)
 │   ├── platformconfig/      pre-tenant config: license token, install fingerprint (see below)
 │   ├── dashboard/           console dashboard aggregate queries
 │   ├── apitoken/            headless API tokens
@@ -67,6 +68,8 @@ pkg/                         ~30 reusable libs; the load-bearing ones:
 ├── dlock/                   Postgres advisory-lock leader election for single-writer jobs
 ├── ratelimit/               Redis-backed brute-force limiter keyed by (purpose, identifier)
 ├── secure/                  wrapper types that suppress secrets in String()/encoding
+├── resourceid/              resource-identifier and resource-token-lifetime rules shared by the
+│                            registry, the app validator and the OIDC engine
 ├── crypto/                  AES-GCM, bcrypt, HMAC, Ed25519 helpers
 ├── errcode/                 single registry: domain sentinel → (HTTP status, stable numeric code)
 ├── dberr/                   persistence error sentinels (not-found etc.) without gorm imports
@@ -141,6 +144,12 @@ discovery filtering, and rate limiting. Capability posture (OAuth 2.1 alignment)
 - `response_type=code` only — implicit and hybrid flows are removed, and the discovery
   document is filtered so they are never advertised.
 - Refresh tokens require the `offline_access` scope.
+- Discovery is also served at the host-root path-insertion URLs of RFC 8414 and
+  OIDC Discovery (`/.well-known/{oauth-authorization-server,openid-configuration}/protocol/oidc`)
+  and at `/protocol/oidc/.well-known/oauth-authorization-server`
+  (`oidcop.MountWellKnown`). Each is rewritten onto the mounted discovery chain, so the
+  issuer still comes from settings and the implicit-flow filter still applies; the
+  global CORS middleware skips these prefixes and the protocol CORS answers instead.
 - `client_secret_jwt` is unsupported by design: client secrets are stored bcrypt-hashed,
   so the raw secret needed to HMAC a JWT never exists server-side. Use `private_key_jwt`
   for asymmetric client authentication.
@@ -191,6 +200,40 @@ write, because this is the protocol *rejection* path and the usual "audit failur
 the write" posture would turn a correct 400 into a 500; and the burst count is keyed per
 `client_id`, because the alert dispatcher suppresses by tenant + event type, so one noisy
 relying party would otherwise bury the alert for a different client being probed.
+
+### Resource indicators (RFC 8707)
+
+A client may ask for an access token bound to one registered resource server — an MCP
+gateway, typically — by sending `resource` on `/authorize`, `/token` (code) and `/token`
+(refresh). zitadel/oidc's request decoder drops unknown parameters, so
+`withResourceIndicator` (wrapping the provider inside `Mount`) reads them first — query
+plus urlencoded body, body capped at 64 KiB and restored — and puts them in the context
+for storage.
+
+Which client may target which resource is the client's `resource_server_ids` allowlist in
+its `protocol_config` (ids, not identifiers: a rename cannot re-target it). The registry
+row holds the identifier, the tenant and the enabled flag. `Storage.CreateAuthRequest`
+grants the resource onto the auth request; `CreateAccessToken` /
+`CreateAccessAndRefreshTokens` re-run every check — allowlist, row enabled, same tenant,
+identifier not equal to any client_id, user active, user still allowed on the app —
+because any of them can change between authorize and a refresh weeks later. A refresh
+cannot switch resource, and cannot add one to a grant that had none. Every refusal is
+`invalid_target` with one fixed description; the reason goes to
+`event.OIDCResourceDenied`. An app with an empty allowlist ignores `resource` entirely.
+
+With `jwt_access_token` on, the token is a JWT whose `aud` is the identifier and whose
+private claims come from `ClaimsStore.AccessTokenClaims` — strict (any lookup failure
+refuses the token rather than issuing one without `groups`), with mapper output applied
+first and every reserved key (`token_use`, `jti`, `groups`, `app_roles`, registered
+claims) deleted before MXID writes its own. `token_use: "access"` plus `jti` and the
+absence of `azp` are how a gateway tells it from an id_token signed by the same key and
+possibly carrying the same `aud`; the id_token path therefore strips `token_use` / `jti`
+from mapper output for every app. Lifetime is `resource_access_token_lifetime` (60–600 s,
+default 300); an out-of-range stored value refuses issuance instead of being clamped, and
+the id_token lifetime is capped to it.
+
+`idp_initiated` is ignored for a resource-bound request: the portal's confirmation page
+is where the user sees which resource the app will reach on their behalf.
 
 ### Emergency credential containment
 
@@ -652,6 +695,8 @@ so they are asserted by tests rather than documented and hoped for:
 | A group code is usable by the systems that receive it in a claim | `internal/domain/group/code_test.go` |
 | `errcode.Lookup` returns the most specific bound sentinel, not a random match | `pkg/errcode/lookup_specificity_test.go` |
 | Declining an SSO login confirmation ends the flow rather than reopening the confirm page | `internal/protocol/oidcop/bridge_deny_test.go` |
+| A resource-bound token is re-checked at exchange and refresh; a refresh cannot switch or add a resource; a claim mapper cannot write `token_use` / `jti` / `azp` or the identity claims of a JWT access token | `internal/protocol/oidcop/resource_test.go` |
+| An app's resource allowlist names only resource servers of its own tenant, and a shared app holds none | `internal/domain/resourceserver/service_test.go`, `internal/domain/app/oidc_resource_config_test.go` |
 
 Each guard was verified by reintroducing the defect it exists to catch. Two of them were wrong on
 the first attempt and passed against the broken code — a line-window scan that found a neighbour's

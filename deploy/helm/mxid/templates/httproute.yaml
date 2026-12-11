@@ -45,6 +45,24 @@ spec:
         - name: mxid
           port: 8080
 
+    # OIDC issuer metadata at the host root (RFC 8414 / OIDC Discovery path
+    # insertion). Only these two prefixes: the rest of /.well-known stays with
+    # the web tier.
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /.well-known/oauth-authorization-server
+        - path:
+            type: PathPrefix
+            value: /.well-known/openid-configuration
+      {{- if .Values.routing.forwardedProtoHttps }}
+      filters:
+        {{- include "mxid.gatewayapiProtoFilter" . | nindent 8 }}
+      {{- end }}
+      backendRefs:
+        - name: mxid
+          port: 8080
+
     # Static files served directly by the backend
     - matches:
         - path:

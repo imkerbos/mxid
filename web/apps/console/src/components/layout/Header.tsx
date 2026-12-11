@@ -12,6 +12,7 @@ const TITLE_KEY: Record<string, string> = {
   groups: 'nav.groups',
   apps: 'nav.apps',
   idps: 'nav.idps',
+  'resource-servers': 'nav.resourceServers',
   permissions: 'nav.permissions',
   'access-approvals': 'nav.accessApprovals',
   audit: 'nav.audit',

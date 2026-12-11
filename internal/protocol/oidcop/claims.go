@@ -40,6 +40,26 @@ type ClaimsStore struct {
 
 var _ ClaimsResolver = (*ClaimsStore)(nil)
 var _ UserStatusResolver = (*ClaimsStore)(nil)
+var _ ResourceUserResolver = (*ClaimsStore)(nil)
+
+// accessTokenReservedClaims may only be set by MXID itself in a JWT access
+// token. A resource server authorizes on token_use / groups / app_roles, and
+// claim mappers are admin-configured with arbitrary names and partly
+// user-editable sources (display name, phone), so a mapper must never be able
+// to write them.
+var accessTokenReservedClaims = []string{
+	"token_use", "jti", "groups", "app_roles", "tenant_code", "preferred_username",
+	"iss", "sub", "aud", "exp", "iat", "nbf", "azp", "client_id", "scope", "sid",
+	// Registered claims zitadel leaves empty in an access token. omitempty
+	// drops the registered field, so a mapper value would survive the merge —
+	// and a gateway gating on amr/acr would trust a forged MFA assertion.
+	"acr", "amr", "auth_time", "nonce", "act",
+}
+
+// idTokenForbiddenClaims never appear in an id_token or userinfo. They are
+// what a resource server uses to tell an access token from an id_token, so a
+// mapper writing them would let an id_token pass for an access token.
+var idTokenForbiddenClaims = []string{"token_use", "jti"}
 
 // userStatusActive mirrors user.StatusActive (1). Duplicated locally — same
 // pattern as internal/protocol/oidc/handler.go's own local const — to avoid
@@ -110,10 +130,89 @@ func (s *ClaimsStore) SetUserinfo(ctx context.Context, info *oidc.UserInfo, user
 	// defaults above — e.g. preferred_username set by the profile scope).
 	identity, app, mappers := s.identityAppAndMappers(ctx, uid, clientID)
 	for k, v := range applyClaimMappers(nil, mappers, identity, scopes) {
+		if slices.Contains(idTokenForbiddenClaims, k) {
+			continue
+		}
 		info.AppendClaims(k, v)
 	}
 	s.applySubjectAndRoles(ctx, info, uid, app, identity)
 	return nil
+}
+
+// ResolveUserTenant implements ResourceUserResolver. Cross-tenant for the same
+// reason as IsUserActive; an unresolvable user is an error (fail closed).
+func (s *ClaimsStore) ResolveUserTenant(ctx context.Context, userID string) (int64, bool, error) {
+	uid, err := strconv.ParseInt(userID, 10, 64)
+	if err != nil {
+		return 0, false, fmt.Errorf("invalid subject %q: %w", userID, err)
+	}
+	info, err := s.identity.ResolveUser(tenantscope.WithCrossTenant(ctx), uid)
+	if err != nil {
+		return 0, false, err
+	}
+	if info == nil {
+		return 0, false, fmt.Errorf("user %d not found", uid)
+	}
+	return info.TenantID, info.Status == userStatusActive, nil
+}
+
+// AccessTokenClaims builds the private claims of a JWT access token. Unlike
+// PrivateClaims it fails instead of degrading: a token missing its groups
+// would be authorized as a user with no groups, which is a quiet wrong answer
+// rather than a refusal. Mapper output is applied first and the reserved
+// claims are then removed and written by MXID, so no mapper can forge them.
+func (s *ClaimsStore) AccessTokenClaims(ctx context.Context, userID, clientID string, scopes []string) (map[string]any, error) {
+	uid, err := strconv.ParseInt(userID, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("invalid subject %q: %w", userID, err)
+	}
+	ctx = tenantscope.WithCrossTenant(ctx)
+	info, err := s.identity.ResolveUser(ctx, uid)
+	if err != nil {
+		return nil, fmt.Errorf("resolve user: %w", err)
+	}
+	if info == nil {
+		return nil, fmt.Errorf("user %d not found", uid)
+	}
+	app, err := s.apps.GetAppByClientID(ctx, clientID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve app: %w", err)
+	}
+	if app == nil {
+		return nil, fmt.Errorf("app %s not found", clientID)
+	}
+	mappers := parseClientConfig(app.ProtocolConfig).ClaimMappers
+	s.loadIdentityBindings(ctx, info, mappers)
+
+	out := applyClaimMappers(nil, mappers, info, scopes)
+	for _, k := range accessTokenReservedClaims {
+		delete(out, k)
+	}
+	if slices.Contains(scopes, "groups") {
+		groups := info.Groups
+		if groups == nil {
+			groups = []string{}
+		}
+		out["groups"] = groups
+	}
+	subj := s.resolveSubject(ctx, app, info)
+	if subj.TenantCode != "" {
+		out["tenant_code"] = subj.TenantCode
+	}
+	if subj.DisplayUsername != "" {
+		out["preferred_username"] = subj.DisplayUsername
+	}
+	if s.appRoles != nil {
+		roles, err := s.appRoles.ResolveAppRoles(ctx, uid, app.ID, info.TenantID)
+		if err != nil {
+			return nil, fmt.Errorf("resolve app roles: %w", err)
+		}
+		if len(roles) > 0 {
+			out["app_roles"] = roles
+		}
+	}
+	out["token_use"] = "access"
+	return out, nil
 }
 
 // PrivateClaims returns the non-standard claims to embed in the id_token (and a
@@ -422,4 +521,29 @@ func zeroToNil(s string) (any, bool) {
 		return nil, false
 	}
 	return s, true
+}
+
+// accessTokenClaimer is the ClaimsResolver capability that builds strict
+// access-token claims. Optional so minimal test harnesses need not stub it; a
+// JWT access token is refused when it is missing.
+type accessTokenClaimer interface {
+	AccessTokenClaims(ctx context.Context, userID, clientID string, scopes []string) (map[string]any, error)
+}
+
+var _ op.CanGetPrivateClaimsFromRequest = (*Storage)(nil)
+
+// GetPrivateClaimsFromRequest implements op.CanGetPrivateClaimsFromRequest.
+// zitadel calls it only when signing a JWT access token, never for an
+// id_token — which is what makes token_use=access a reliable marker.
+func (s *Storage) GetPrivateClaimsFromRequest(ctx context.Context, request op.TokenRequest, scopes []string) (map[string]any, error) {
+	if _, ok := request.(*clientCredentialsRequest); ok {
+		// No user behind it: nothing but the marker.
+		return map[string]any{"token_use": "access"}, nil
+	}
+	claimer, ok := s.claims.(accessTokenClaimer)
+	if !ok {
+		return nil, fmt.Errorf("access token claims unavailable")
+	}
+	clientID, _, _, _ := getInfoFromRequest(request)
+	return claimer.AccessTokenClaims(ctx, request.GetSubject(), clientID, scopes)
 }

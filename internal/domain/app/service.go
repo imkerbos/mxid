@@ -77,6 +77,8 @@ type Service struct {
 	keyService     *KeyService
 	protoDefaultsP ProtocolDefaultsProvider
 	tokenRevoker   TokenRevoker
+	// allowlistValidator checks resource_server_ids (oidc_resource_config.go).
+	allowlistValidator AllowlistValidator
 }
 
 // TokenRevoker drops every token the IdP holds for one OIDC client, returning
@@ -187,6 +189,13 @@ func (s *Service) Create(ctx context.Context, tenantID int64, req *CreateAppRequ
 
 	var protocolConfig json.RawMessage
 	if req.ProtocolConfig != nil {
+		createTenant := tenantID
+		if req.Scope != nil && *req.Scope == ScopeShared {
+			createTenant = 0
+		}
+		if err := s.validateOIDCResourceConfig(ctx, req.Protocol, createTenant, req.ProtocolConfig); err != nil {
+			return nil, err
+		}
 		protocolConfig, err = json.Marshal(req.ProtocolConfig)
 		if err != nil {
 			return nil, fmt.Errorf("marshal protocol config: %w", err)
@@ -620,6 +629,9 @@ func (s *Service) Update(ctx context.Context, id int64, req *UpdateAppRequest) (
 	}
 
 	if req.ProtocolConfig != nil {
+		if err := s.validateOIDCResourceConfig(ctx, application.Protocol, tenantOf(application), req.ProtocolConfig); err != nil {
+			return nil, err
+		}
 		pc, err := json.Marshal(req.ProtocolConfig)
 		if err != nil {
 			return nil, fmt.Errorf("marshal protocol config: %w", err)
@@ -778,6 +790,17 @@ func (s *Service) writeProtocolConfig(ctx context.Context, id int64, config map[
 			}
 			after[k] = v
 		}
+	}
+
+	application, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		if dberr.IsNotFound(err) {
+			return ErrAppNotFound
+		}
+		return fmt.Errorf("get app: %w", err)
+	}
+	if err := s.validateOIDCResourceConfig(ctx, application.Protocol, tenantOf(application), after); err != nil {
+		return err
 	}
 
 	data, err := json.Marshal(after)

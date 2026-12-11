@@ -59,6 +59,15 @@ type authRequest struct {
 	// launches seamless (no SSO login-confirmation), mirroring the hand-rolled
 	// engine (internal/protocol/oidc/handler.go:397).
 	IdpInitiated bool `json:"idp_initiated,omitempty"`
+
+	// Resource is the RFC 8707 resource this request was authorized for (also
+	// its sole Audience). ResourceID pins the registry row, so a resource
+	// deleted and re-registered under the same identifier between authorize
+	// and code exchange is not mistaken for the one the user approved.
+	// ResourceName is shown on the SSO confirmation page.
+	Resource     string `json:"resource,omitempty"`
+	ResourceID   int64  `json:"resource_id,omitempty"`
+	ResourceName string `json:"resource_name,omitempty"`
 }
 
 type codeChallenge struct {

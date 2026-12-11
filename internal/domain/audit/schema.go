@@ -210,8 +210,9 @@ var detailSchemas = map[string]detailSchema{
 	event.AppCredentialRevealed:     {allow: []string{"app_id", "user_id", "tenant_id", "mode"}},
 	event.AppCredentialRevealDenied: {allow: []string{"app_id", "user_id", "tenant_id", "mode"}},
 
-	event.OIDCTokenIssued:       {allow: []string{"user_id", "tenant_id", "client_id", "app_id", "scope"}},
-	event.OIDCTokenRefreshed:    {allow: []string{"user_id", "tenant_id", "client_id", "app_id"}},
+	// "resource" is the RFC 8707 resource a token is bound to (its aud).
+	event.OIDCTokenIssued:       {allow: []string{"user_id", "tenant_id", "client_id", "app_id", "scope", "resource"}},
+	event.OIDCTokenRefreshed:    {allow: []string{"user_id", "tenant_id", "client_id", "app_id", "scope", "resource"}},
 	event.OIDCTokenRevoked:      {allow: []string{"user_id", "tenant_id", "client_id", "app_id"}},
 	event.OIDCTokenReuse:        {allow: []string{"user_id", "tenant_id", "client_id", "app_id"}},
 	event.OIDCConsentGranted:    {allow: []string{"user_id", "tenant_id", "client_id", "app_id", "scope"}},
@@ -226,6 +227,9 @@ var detailSchemas = map[string]detailSchema{
 	event.OIDCGrantRejected: {allow: []string{"tenant_id", "client_id", "app_id", "error", "ip"}},
 	// "count" and "window_seconds" say how bad it is; without them the row
 	// cannot be told apart from a single rejection.
+	// "reason" says which check refused; the client only ever sees a generic
+	// invalid_target, so this row is the only place it is recorded.
+	event.OIDCResourceDenied:     {allow: []string{"tenant_id", "client_id", "app_id", "user_id", "resource", "reason"}},
 	event.OIDCGrantRejectedBurst: {allow: []string{"tenant_id", "client_id", "app_id", "error", "ip", "count", "window_seconds"}},
 
 	// JIT privileged-access (temporary elevation) lifecycle. Literal event_type

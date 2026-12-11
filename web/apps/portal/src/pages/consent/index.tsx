@@ -69,6 +69,9 @@ export default function ConsentPage() {
   const [params] = useSearchParams()
   const appId = params.get('app_id') || ''
   const scopeQ = params.get('scope') || ''
+  // Set by the OIDC bridge for a resource-bound (RFC 8707) request. Display
+  // only — the resource is pinned server-side on the auth request.
+  const resourceLabel = (params.get('resource') || '').slice(0, 200)
   const returnTo = safeReturnTo(params.get('return_to') || '')
   const scopes = scopeQ.split(/[\s+]+/).filter(Boolean)
 
@@ -174,6 +177,12 @@ export default function ConsentPage() {
           </ul>
         )}
         {scopeItems.length === 0 && <div className="mb-8" />}
+        {resourceLabel && (
+          <div className="-mt-5 mb-8 rounded-lg border border-border bg-surface-muted px-3 py-2.5">
+            <p className="text-xs text-muted">{t('portal.consent.resourcePrompt')}</p>
+            <p className="mt-0.5 break-all text-sm font-medium text-ink">{resourceLabel}</p>
+          </div>
+        )}
 
         <div className="flex gap-3">
           <Button type="button" variant="secondary" className="flex-1" onClick={handleDeny} disabled={!!submitting}>

@@ -19,6 +19,8 @@ https://<host>/api/v1/system/...      → backend REST        (public bootstrap 
 https://<host>/protocol/oidc/...      → OIDC IdP
 https://<host>/protocol/saml/...      → SAML IdP
 https://<host>/protocol/cas/...       → CAS IdP
+https://<host>/.well-known/oauth-authorization-server/protocol/oidc → OIDC metadata (RFC 8414)
+https://<host>/.well-known/openid-configuration/protocol/oidc       → OIDC metadata (path insertion)
 https://<host>/static/...             → backend static
 https://<host>/health                 → liveness probe (process alive)
 https://<host>/readyz                 → readiness probe (pings DB + Redis; 503 when not ready)
@@ -51,6 +53,8 @@ dev (`http://localhost:3500/...`) and prod (`https://id.example.com/...`) only d
 ```
 
 The nginx pod holds the SPA dist directories (mounted as volumes or baked into a custom image); the backend pod is a stateless Go binary. The two are deployable, scalable, and updatable **independently** — push a new frontend by replacing the dist mount; push a new backend by rolling the Go binary.
+
+If you put your own reverse proxy in front instead of the bundled nginx or the Helm routes, send `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration` (prefix match) to the backend as well. Without them OAuth clients that discover by RFC 8414, MCP clients among them, get the portal page instead of the metadata.
 
 External URLs are admin-editable at **Console → Settings → External URLs**, so you can swap the canonical hostname at runtime without restarting. The handlers also auto-swap `localhost` for the inbound request host in dev / LAN-IP scenarios.
 
@@ -632,8 +636,9 @@ not provision a Gateway or Ingress controller — point it at one you already ha
 **Istio — VirtualService**
 
 The chart renders a `VirtualService` that splits traffic by path: `/api`,
-`/protocol`, `/static`, and `/health` go to the backend `Service`; everything
-else goes to the web `Service`. Reference your existing `Gateway`:
+`/protocol`, `/static`, `/health` and the two OIDC metadata prefixes
+(`/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`)
+go to the backend `Service`; everything else goes to the web `Service`. Reference your existing `Gateway`:
 
 ```yaml
 routing:

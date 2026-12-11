@@ -2,6 +2,7 @@ package oidcop
 
 import (
 	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +39,13 @@ type UserStatusResolver interface {
 	IsUserActive(ctx context.Context, userID string) (bool, error)
 }
 
+// KeySource is the provider keyset: the active signing key and every key
+// still published for verification. *oidckey.Service implements it.
+type KeySource interface {
+	LoadActiveSigningKey(ctx context.Context) (*rsa.PrivateKey, string, string, error)
+	ListVerificationKeys(ctx context.Context) ([]oidckey.VerificationKey, error)
+}
+
 // ClaimsResolver fills id_token/userinfo claims from MXID identity, driven by
 // scopes. Implemented in claims.go (P4).
 type ClaimsResolver interface {
@@ -67,7 +75,7 @@ func DefaultConfig() Config {
 // the provider keyset (oidckey), and MXID resolvers for clients + claims.
 type Storage struct {
 	rdb     *redis.Client
-	keys    *oidckey.Service
+	keys    KeySource
 	clients ClientResolver
 	claims  ClaimsResolver
 	// users resolves account active-status for the refresh-token
@@ -79,10 +87,16 @@ type Storage struct {
 	// no-ops — so callers that don't wire audit aren't forced to stub it.
 	events *event.Bus
 	cfg    Config
+
+	// RFC 8707 resource indicators (resource.go), wired by
+	// WithResourceServers. All nil means every resource is refused.
+	resources     ResourceServerResolver
+	access        AccessChecker
+	resourceUsers ResourceUserResolver
 }
 
 // NewStorage wires a Storage.
-func NewStorage(rdb *redis.Client, keys *oidckey.Service, clients ClientResolver, claims ClaimsResolver, users UserStatusResolver, events *event.Bus, cfg Config) *Storage {
+func NewStorage(rdb *redis.Client, keys KeySource, clients ClientResolver, claims ClaimsResolver, users UserStatusResolver, events *event.Bus, cfg Config) *Storage {
 	return &Storage{rdb: rdb, keys: keys, clients: clients, claims: claims, users: users, events: events, cfg: cfg}
 }
 
@@ -183,6 +197,10 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, req *oidc.AuthRequest, 
 	if err := s.enforcePKCE(ctx, req); err != nil {
 		return nil, err
 	}
+	granted, err := s.resourceForAuthorize(ctx, req.ClientID)
+	if err != nil {
+		return nil, err
+	}
 	id, err := crypto.GenerateBase62(24)
 	if err != nil {
 		return nil, err
@@ -192,6 +210,16 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, req *oidc.AuthRequest, 
 	// withIdpInitiated wrapper (provider.go). The login bridge reads it to keep
 	// portal-launched logins seamless (no SSO login-confirmation).
 	ar.IdpInitiated = idpInitiatedFromContext(ctx)
+	if granted != nil {
+		ar.Audience = []string{granted.Identifier}
+		ar.Resource = granted.Identifier
+		ar.ResourceID = granted.ID
+		ar.ResourceName = granted.Name
+		// idp_initiated skips the SSO confirmation, and any caller can add it
+		// to an authorize URL. For a token that opens a resource server, the
+		// user must always see — and approve — what is being requested.
+		ar.IdpInitiated = false
+	}
 	if err := s.setJSON(ctx, kAuthReq(id), ar, s.cfg.AuthRequestLifetime); err != nil {
 		return nil, err
 	}
@@ -258,15 +286,24 @@ func (s *Storage) AuthRequestDone(ctx context.Context, id, userID string, authTi
 
 func (s *Storage) CreateAccessToken(ctx context.Context, request op.TokenRequest) (string, time.Time, error) {
 	clientID, _, _, _ := getInfoFromRequest(request)
-	tok, err := s.storeAccessToken(ctx, clientID, "", request.GetSubject(), request.GetAudience(), request.GetScopes())
+	res, lifetime, err := s.resourceForToken(ctx, request)
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	tok, err := s.storeAccessToken(ctx, clientID, "", request.GetSubject(), request.GetAudience(), request.GetScopes(), res, lifetime)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	s.publishTokenEvent(ctx, event.OIDCTokenIssued, tok)
 	return tok.ID, tok.Expiration, nil
 }
 
 func (s *Storage) CreateAccessAndRefreshTokens(ctx context.Context, request op.TokenRequest, currentRefreshToken string) (string, string, time.Time, error) {
 	clientID, authTime, amr, sessionID := getInfoFromRequest(request)
+	res, lifetime, err := s.resourceForToken(ctx, request)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
 
 	// Code flow: no current refresh token → mint a fresh access + refresh pair.
 	if currentRefreshToken == "" {
@@ -274,7 +311,7 @@ func (s *Storage) CreateAccessAndRefreshTokens(ctx context.Context, request op.T
 		if err != nil {
 			return "", "", time.Time{}, err
 		}
-		access, err := s.storeAccessToken(ctx, clientID, refreshID, request.GetSubject(), request.GetAudience(), request.GetScopes())
+		access, err := s.storeAccessToken(ctx, clientID, refreshID, request.GetSubject(), request.GetAudience(), request.GetScopes(), res, lifetime)
 		if err != nil {
 			return "", "", time.Time{}, err
 		}
@@ -282,6 +319,7 @@ func (s *Storage) CreateAccessAndRefreshTokens(ctx context.Context, request op.T
 		if err != nil {
 			return "", "", time.Time{}, err
 		}
+		s.publishTokenEvent(ctx, event.OIDCTokenIssued, access)
 		return access.ID, refresh.Token, access.Expiration, nil
 	}
 
@@ -290,13 +328,14 @@ func (s *Storage) CreateAccessAndRefreshTokens(ctx context.Context, request op.T
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
-	access, err := s.storeAccessToken(ctx, clientID, newRefresh, request.GetSubject(), request.GetAudience(), request.GetScopes())
+	access, err := s.storeAccessToken(ctx, clientID, newRefresh, request.GetSubject(), request.GetAudience(), request.GetScopes(), res, lifetime)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
 	if err := s.renewRefreshToken(ctx, currentRefreshToken, newRefresh, access); err != nil {
 		return "", "", time.Time{}, err
 	}
+	s.publishTokenEvent(ctx, event.OIDCTokenRefreshed, access)
 	return access.ID, newRefresh, access.Expiration, nil
 }
 
@@ -504,10 +543,16 @@ func (s *Storage) Health(ctx context.Context) error {
 
 // --- token helpers -----------------------------------------------------------
 
-func (s *Storage) storeAccessToken(ctx context.Context, clientID, refreshID, subject string, audience, scopes []string) (*accessToken, error) {
+// storeAccessToken persists an access token. res is the resource it is bound
+// to (nil for none); lifetime is the token's validity, which the caller takes
+// from resourceForToken so the resource and its lifetime are decided together.
+func (s *Storage) storeAccessToken(ctx context.Context, clientID, refreshID, subject string, audience, scopes []string, res *grantedResource, lifetime time.Duration) (*accessToken, error) {
 	id, err := crypto.GenerateBase62(32)
 	if err != nil {
 		return nil, err
+	}
+	if lifetime <= 0 {
+		lifetime = s.cfg.AccessTokenLifetime
 	}
 	at := &accessToken{
 		ID:             id,
@@ -516,9 +561,16 @@ func (s *Storage) storeAccessToken(ctx context.Context, clientID, refreshID, sub
 		RefreshTokenID: refreshID,
 		Audience:       audience,
 		Scopes:         scopes,
-		Expiration:     time.Now().Add(s.cfg.AccessTokenLifetime),
+		Expiration:     time.Now().Add(lifetime),
 	}
-	if err := s.setJSON(ctx, kToken(id), at, s.cfg.AccessTokenLifetime); err != nil {
+	if res != nil {
+		// Belt and braces: whatever the request object carried, a
+		// resource-bound token's audience is exactly the resource.
+		at.Audience = []string{res.Identifier}
+		at.Resource = res.Identifier
+		at.ResourceID = res.ID
+	}
+	if err := s.setJSON(ctx, kToken(id), at, lifetime); err != nil {
 		return nil, err
 	}
 	s.indexAdd(ctx, subject, clientID, kToken(id))
@@ -537,6 +589,8 @@ func (s *Storage) storeRefreshToken(ctx context.Context, refreshID string, acces
 		AuthTime:      authTime,
 		AMR:           amr,
 		Audience:      access.Audience,
+		Resource:      access.Resource,
+		ResourceID:    access.ResourceID,
 		UserID:        access.Subject,
 		ClientID:      access.ClientID,
 		Scopes:        access.Scopes,
@@ -829,4 +883,36 @@ func getInfoFromRequest(req op.TokenRequest) (clientID string, authTime time.Tim
 		return r.clientID, time.Time{}, nil, ""
 	}
 	return "", time.Time{}, nil, ""
+}
+
+// publishTokenEvent audits a token issuance or refresh. These events were
+// subscribed to by the audit service from the start but never published, so
+// no issuance was on record at all.
+//
+// It fires when the token is stored, before zitadel signs a JWT access token
+// and before the id_token is built — storage sees nothing later. If either
+// step then fails, the record says "issued" for a token the client never
+// received (it expires unused in Redis). Accepted: an extra entry is safer
+// than a missing one, and moving this behind the response needs a new seam.
+func (s *Storage) publishTokenEvent(ctx context.Context, eventType string, at *accessToken) {
+	if s.events == nil || at == nil {
+		return
+	}
+	payload := map[string]any{
+		"client_id": at.ClientID,
+		"scope":     strings.Join(at.Scopes, " "),
+	}
+	if at.Subject != "" && at.Subject != at.ClientID {
+		payload["user_id"] = at.Subject
+	}
+	if at.Resource != "" {
+		payload["resource"] = at.Resource
+	}
+	if client := s.resourceClient(ctx, at.ClientID); client != nil {
+		payload["app_id"] = client.app.ID
+		if client.app.TenantID != 0 {
+			payload["tenant_id"] = client.app.TenantID
+		}
+	}
+	s.events.Publish(ctx, event.Event{Type: eventType, Payload: payload})
 }

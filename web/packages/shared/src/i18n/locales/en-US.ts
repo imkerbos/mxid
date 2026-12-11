@@ -136,6 +136,7 @@ export default {
     groups: 'Groups',
     apps: 'Applications',
     idps: 'Identity Providers',
+    resourceServers: 'Resource servers',
     permissions: 'Permissions',
     tenants: 'Tenants',
     audit: 'Audit Log',
@@ -706,6 +707,18 @@ export default {
         rate_limit_per_min: { label: 'Rate Limit (req/min)' },
         backchannel_logout_uri: { label: 'Back-Channel Logout URI' },
         claim_mappers: { label: 'Claim Mappers (JSON)' },
+        resource_server_ids: {
+          label: 'Allowed resource servers',
+          hint: 'IDs from the Resource servers page, comma-separated. Leave empty and this app cannot request resource-bound tokens (the resource parameter is ignored). Requires JWT access tokens to be on.',
+        },
+        jwt_access_token: {
+          label: 'JWT access tokens',
+          hint: 'Only applies when resource servers are set: all of this app\'s access tokens become short-lived JWTs (aud = the resource identifier when bound) so a gateway can verify them locally.',
+        },
+        resource_access_token_lifetime: {
+          label: 'Resource access token lifetime (seconds)',
+          hint: '0 or empty means the 300-second default; 60–600 allowed. The id_token lifetime is capped to the same value.',
+        },
         id_token_userinfo_claims: {
           label: 'Identity claims in ID Token',
           hint: 'true puts email / name / phone into the id_token as well as the userinfo endpoint. Leave false unless this app never calls userinfo — Confluence is one that does not, and its user provisioning fails without it.',
@@ -1091,6 +1104,28 @@ export default {
         role: 'Role',
       },
     },
+  },
+  resourceServers: {
+    title: 'Resource servers',
+    subtitle: 'Register protected resources such as an MCP gateway. A client sends the resource parameter when requesting a token, and the token\'s aud is the identifier registered here.',
+    addBtn: 'Register resource server',
+    empty: 'No resource servers yet',
+    createTitle: 'Register resource server',
+    editTitle: 'Edit resource server',
+    fields: {
+      identifier: 'Resource identifier (URI)',
+      identifierHint: 'Absolute http(s) URI (https in production) with no fragment or user info. It cannot be changed after registration: it is the token\'s aud.',
+      identifierImmutable: 'Resource identifier (immutable)',
+      name: 'Name',
+      description: 'Description',
+      id: 'ID',
+      idHint: 'Enter this ID in an app\'s "Allowed resource servers".',
+    },
+    disableConfirm: 'Disable "{{name}}"?',
+    disableConfirmDesc: 'No new tokens are issued for it from now on. Tokens already issued stay valid until they expire.',
+    confirmDelete: 'Delete "{{name}}"?',
+    deleteDesc: 'It cannot be deleted while an app still allows it; remove it from those allowlists first. This cannot be undone.',
+    saveFailed: 'Save failed',
   },
   idps: {
     disableConfirm: 'Disable external identity provider "{{name}}"?',
@@ -1583,6 +1618,7 @@ export default {
     consent: {
       subtitle: 'Please confirm the permissions this app is requesting',
       loginPrompt: 'Confirm sign-in to this application',
+      resourcePrompt: 'This app will access the following on your behalf',
       grantBtn: 'Authorize',
       denyBtn: 'Deny',
     },

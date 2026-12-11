@@ -191,8 +191,20 @@ func (b *LoginBridge) Handle(c *gin.Context) {
 		}
 		if !b.confirm.Consume(ctx, c.Query("sso_confirm"), sess.UserID, app.ID) {
 			scope := joinScopes(ar.GetScopes())
+			// A resource-bound request names what the token will open, so the
+			// user approves the resource and not only the app. Display only:
+			// the grant itself is pinned on the stored auth request.
+			resourceParam := ""
+			if a, ok := ar.(*authRequest); ok && a.Resource != "" {
+				label := a.ResourceName
+				if label == "" {
+					label = a.Resource
+				}
+				resourceParam = "&resource=" + url.QueryEscape(label)
+			}
 			b.redirect(c, b.portalURL+"/consent?app_id="+itoa(app.ID)+
 				"&scope="+url.QueryEscape(scope)+
+				resourceParam+
 				"&return_to="+url.QueryEscape(b.loginURL(authReqID)))
 			return
 		}

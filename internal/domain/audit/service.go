@@ -211,6 +211,7 @@ func (s *Service) SubscribeEvents() {
 	s.eventBus.Subscribe(event.OIDCConsentRevoked, s.handleGenericEvent(event.OIDCConsentRevoked))
 	s.eventBus.Subscribe(event.OIDCBackchannelLogout, s.handleGenericEvent(event.OIDCBackchannelLogout))
 	s.eventBus.Subscribe(event.OIDCGrantRejected, s.handleGenericEvent(event.OIDCGrantRejected))
+	s.eventBus.Subscribe(event.OIDCResourceDenied, s.handleGenericEvent(event.OIDCResourceDenied))
 	s.eventBus.Subscribe(event.OIDCGrantRejectedBurst, s.handleGenericEvent(event.OIDCGrantRejectedBurst))
 }
 

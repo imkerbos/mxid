@@ -16,6 +16,7 @@ MXID is and a quickstart.
 |---|---|
 | [integrations/README.md](integrations/README.md) | OIDC overview: endpoints, claim mappers, the `X-Forwarded-Proto` trap behind a TLS-terminating proxy |
 | [integrations/jenkins-oidc.md](integrations/jenkins-oidc.md) | Jenkins, end to end |
+| [integrations/mcp-gateway.md](integrations/mcp-gateway.md) | MCP gateway: resource-bound JWT access tokens and the checks the gateway must make |
 
 More per-app playbooks (Grafana, JumpServer, Harbor, Gitea, Jira, Confluence,
 AWS, Lark, …) ship inside the product: sign in to the console and open

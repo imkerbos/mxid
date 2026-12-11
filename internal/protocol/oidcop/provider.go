@@ -127,8 +127,15 @@ func Mount(group *gin.RouterGroup, stripPrefix string, provider http.Handler, mw
 	// see withIdpInitiated. It stashes the flag on the request context, which
 	// op propagates into Storage.CreateAuthRequest (pkg/op's Authorize derives
 	// its ctx from r.Context()), where it is persisted onto the auth request.
-	wrapped := gin.WrapH(http.StripPrefix(stripPrefix, withIdpInitiated(filterDiscoveryResponse(provider))))
+	// withResourceIndicator does the same for RFC 8707 `resource` (resource.go).
+	wrapped := gin.WrapH(mountedChain(stripPrefix, provider))
 	group.Any("/oidc/*any", append(mw, wrapped)...)
+}
+
+// mountedChain is the handler stack under the issuer path, shared by Mount and
+// MountWellKnown so the well-known aliases cannot drift from the real route.
+func mountedChain(stripPrefix string, provider http.Handler) http.Handler {
+	return http.StripPrefix(stripPrefix, withAuthServerMetadataAlias(withIdpInitiated(withResourceIndicator(filterDiscoveryResponse(provider)))))
 }
 
 // idpInitiatedCtxKey keys the idp_initiated flag on the request context.

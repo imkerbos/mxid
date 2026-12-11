@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
+	"github.com/imkerbos/mxid/pkg/resourceid"
 )
 
 // clientConfig is the OIDC slice of an app's protocol_config JSONB. Kept local
@@ -60,7 +62,32 @@ type clientConfig struct {
 	// field name/shape as the hand-rolled engine's oidc.Config.RateLimitPerMin
 	// so a client's configured limit carries over unchanged across engines.
 	RateLimitPerMin int `json:"rate_limit_per_min"`
+
+	// RFC 8707 resource indicators. All three are read only when a request
+	// actually names a resource this client is allowed (see resource.go), so an
+	// app that never configures them cannot change behaviour because of them.
+	//
+	// ResourceServerIDs are decimal strings, not JSON numbers: snowflake ids
+	// exceed 2^53 and the console would round them in JavaScript. Ids, not
+	// identifiers, so a resource deleted and re-registered under the same URI
+	// does not silently inherit the old grants.
+	ResourceServerIDs []string `json:"resource_server_ids"`
+	// JWTAccessToken issues self-contained JWT access tokens. Only honoured
+	// together with ResourceServerIDs: a JWT access token cannot be revoked at
+	// the resource server, so it is reserved for the short-lived,
+	// resource-bound case.
+	JWTAccessToken bool `json:"jwt_access_token"`
+	// ResourceAccessTokenLifetime (seconds) applies to resource-bound tokens
+	// only. Deliberately not access_token_lifetime: the console has written
+	// that key (3600) into every app it ever created while the engine ignored
+	// it, so reading it now would quietly stretch every existing app's tokens.
+	ResourceAccessTokenLifetime int `json:"resource_access_token_lifetime"`
 }
+
+const (
+	resourceTokenLifetimeMin     = resourceid.TokenLifetimeMin
+	resourceTokenLifetimeDefault = resourceid.TokenLifetimeDefault
+)
 
 // claimMapper is one declarative per-app claim projection (Keycloak "mapper" /
 // Auth0 "rule" equivalent): emit Claim from the dotted identity Source, gated by
@@ -167,16 +194,68 @@ func (c *oidcClient) GrantTypes() []oidc.GrantType {
 	return out
 }
 
-// AccessTokenTypeBearer (opaque) — revocable and introspectable via our Redis
-// store, the correct choice for an SSO IdP (vs self-contained JWT access tokens
-// that resource servers accept without a revocation check).
-func (c *oidcClient) AccessTokenType() op.AccessTokenType { return op.AccessTokenTypeBearer }
-
-func (c *oidcClient) IDTokenLifetime() time.Duration {
-	if c.cfg.IDTokenTTL > 0 {
-		return time.Duration(c.cfg.IDTokenTTL) * time.Second
+// AccessTokenType is opaque (revocable and introspectable via our Redis store)
+// unless the client is configured for resource-bound JWT access tokens.
+func (c *oidcClient) AccessTokenType() op.AccessTokenType {
+	if c.cfg.JWTAccessToken && c.resourcesEnabled() {
+		return op.AccessTokenTypeJWT
 	}
-	return time.Hour
+	return op.AccessTokenTypeBearer
+}
+
+// IDTokenLifetime is capped at the resource token lifetime for a client that
+// can obtain resource-bound tokens. zitadel signs the id_token from the same
+// request as the access token, so its aud also carries the resource; a gateway
+// that confused the two would otherwise accept an id_token living far longer
+// than the access token it was meant to be.
+func (c *oidcClient) IDTokenLifetime() time.Duration {
+	d := time.Hour
+	if c.cfg.IDTokenTTL > 0 {
+		d = time.Duration(c.cfg.IDTokenTTL) * time.Second
+	}
+	if c.resourcesEnabled() {
+		limit, err := c.resourceTokenLifetime()
+		if err != nil {
+			limit = resourceTokenLifetimeMin * time.Second
+		}
+		d = min(d, limit)
+	}
+	return d
+}
+
+// resourcesEnabled reports whether this client may request any resource.
+func (c *oidcClient) resourcesEnabled() bool { return len(c.cfg.ResourceServerIDs) > 0 }
+
+// resourceServerIDs parses the allowlist. Any malformed entry fails the whole
+// list rather than being skipped: a typo must not narrow the list into
+// something the operator did not write.
+func (c *oidcClient) resourceServerIDs() ([]int64, error) {
+	out := make([]int64, 0, len(c.cfg.ResourceServerIDs))
+	for _, s := range c.cfg.ResourceServerIDs {
+		id, err := strconv.ParseInt(s, 10, 64)
+		// Canonical form only: "09001" parses to the same id, but the
+		// registry's delete guard matches the stored string.
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != s {
+			return nil, fmt.Errorf("invalid resource_server_ids entry %q", s)
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// resourceTokenLifetime returns the lifetime of a resource-bound access token.
+// An out-of-range stored value is an error, not clamped: it can only get there
+// by bypassing the console's validation, and guessing what was meant is worse
+// than refusing to issue.
+func (c *oidcClient) resourceTokenLifetime() (time.Duration, error) {
+	s := c.cfg.ResourceAccessTokenLifetime
+	if !resourceid.ValidTokenLifetime(s) {
+		return 0, fmt.Errorf("resource_access_token_lifetime %d out of range", s)
+	}
+	if s == 0 {
+		s = resourceTokenLifetimeDefault
+	}
+	return time.Duration(s) * time.Second, nil
 }
 
 func (c *oidcClient) RestrictAdditionalIdTokenScopes() func(scopes []string) []string {

@@ -136,6 +136,7 @@ export default {
     groups: '用户组',
     apps: '应用管理',
     idps: '身份源',
+    resourceServers: '资源服务器',
     permissions: '权限管理',
     tenants: '租户',
     audit: '审计日志',
@@ -706,6 +707,18 @@ export default {
         rate_limit_per_min: { label: '限流（次/分钟）' },
         backchannel_logout_uri: { label: '后台通道登出地址' },
         claim_mappers: { label: 'Claim 映射（JSON）' },
+        resource_server_ids: {
+          label: '可访问的资源服务器',
+          hint: '填「资源服务器」页面里的 ID，多个用逗号分隔。留空表示该应用不能申请绑定资源的令牌（resource 参数会被忽略）。填了就必须同时开启「JWT 访问令牌」。',
+        },
+        jwt_access_token: {
+          label: 'JWT 访问令牌',
+          hint: '仅在配置了资源服务器时生效：该应用的访问令牌全部签发为短时 JWT（绑定资源时 aud 为资源标识），供网关本地验签。',
+        },
+        resource_access_token_lifetime: {
+          label: '资源访问令牌有效期（秒）',
+          hint: '0 或留空为默认 300 秒；可设 60–600。同时会把 id_token 有效期压到同一值以内。',
+        },
         id_token_userinfo_claims: {
           label: 'ID Token 携带身份声明',
           hint: 'true 表示除 userinfo 端点外，也把 email / name / phone 放进 id_token。除非该应用从不调用 userinfo，否则保持 false —— Confluence 就属于不调用的，不开这个它无法自动创建用户。',
@@ -1091,6 +1104,28 @@ export default {
         role: '角色',
       },
     },
+  },
+  resourceServers: {
+    title: '资源服务器',
+    subtitle: '登记受保护的资源（如 MCP 网关）。应用申请令牌时带 resource 参数，令牌的 aud 即为这里的标识。',
+    addBtn: '登记资源服务器',
+    empty: '还没有资源服务器',
+    createTitle: '登记资源服务器',
+    editTitle: '编辑资源服务器',
+    fields: {
+      identifier: '资源标识（URI）',
+      identifierHint: '绝对 http(s) 地址（生产环境用 https），不带 # 片段和用户信息。登记后不可修改，它就是令牌的 aud。',
+      identifierImmutable: '资源标识（不可修改）',
+      name: '名称',
+      description: '描述',
+      id: 'ID',
+      idHint: '在应用的「可访问的资源服务器」里填这个 ID。',
+    },
+    disableConfirm: '停用「{{name}}」？',
+    disableConfirmDesc: '停用后立即拒绝为它签发新令牌，已签发的令牌在过期前仍有效。',
+    confirmDelete: '删除「{{name}}」？',
+    deleteDesc: '仍被应用引用时无法删除，请先从应用的允许列表中移除。此操作不可撤销。',
+    saveFailed: '保存失败',
   },
   idps: {
     disableConfirm: '确定停用外部身份源「{{name}}」？',
@@ -1583,6 +1618,7 @@ export default {
     consent: {
       subtitle: '请确认下方应用申请的权限',
       loginPrompt: '确认登录到此应用',
+      resourcePrompt: '该应用将以你的身份访问',
       grantBtn: '同意授权',
       denyBtn: '拒绝',
     },

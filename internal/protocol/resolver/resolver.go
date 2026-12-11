@@ -142,6 +142,16 @@ type TenantResolver interface {
 	GetTenantCode(ctx context.Context, id int64) (string, error)
 }
 
+// ResourceServer is a registered OAuth 2.0 protected resource: a valid RFC 8707
+// `resource` target, and the `aud` of tokens issued for it.
+type ResourceServer struct {
+	ID         int64
+	TenantID   int64
+	Identifier string
+	Name       string
+	Enabled    bool
+}
+
 // AppResolver loads application configuration for protocol handlers.
 type AppResolver interface {
 	GetApp(ctx context.Context, identifier string) (*AppConfig, error)

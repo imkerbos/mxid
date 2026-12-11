@@ -17,6 +17,7 @@ import {
   ExternalLink,
   CheckSquare,
   Puzzle,
+  Server,
 } from 'lucide-react'
 import logo from '../../assets/logo.png'
 import TenantSwitcher from './TenantSwitcher'
@@ -31,6 +32,7 @@ const navItemsBuild = (t: (k: string) => string, hasConditionalAccess: boolean, 
   { to: '/orgs', icon: Building2, label: t('nav.orgs') },
   { to: '/groups', icon: UsersRound, label: t('nav.groups') },
   { to: '/apps', icon: AppWindow, label: t('nav.apps') },
+  { to: '/resource-servers', icon: Server, label: t('nav.resourceServers') },
   // External IdP is an EE code-separated feature — its routes are absent from
   // the CE binary, so only surface the nav item when the license enables it.
   ...(hasExternalIdp

@@ -1,0 +1,211 @@
+# MCP 网关接入 MXID（OIDC 资源指示符）
+
+MCP 客户端以用户身份登录 MXID，拿一张**只对某个网关有效**的短时 JWT 访问令牌，
+网关本地验签后按用户的组授权工具调用。MXID 侧用的是 RFC 8707 资源指示符（`resource` 参数）。
+
+MXID 在这里只当**授权服务器**：登录、签令牌、发元数据。MCP 服务器本身跑在网关后面，MXID 不托管它们。
+
+```
+MCP 客户端 ──(OAuth 2.1 + PKCE + resource)──▶ MXID
+     │
+     └──(Bearer JWT)──▶ MCP 网关 ──(网关自己的凭据)──▶ 上游 MCP 服务器
+```
+
+MXID **不支持动态客户端注册（DCR）**，客户端必须先在 MXID 里登记成应用（见第 2 步），再把 client_id 配给客户端。
+只会走 DCR 的客户端接不上。
+
+下面 `<HOST>` 是 MXID 的外部地址，`<GATEWAY>` 是网关的资源标识（如 `https://mcp.example.com/`）。
+示例里 `<HOST>` 写作 `https://id.example.com`。
+
+## 1. 登记资源服务器
+
+Console → **资源服务器** → 登记：
+
+- **资源标识**：`<GATEWAY>`。绝对 https 地址，不带 `#` 片段和用户信息。**登记后不可修改**——它就是令牌的 `aud`。
+  不能与任何应用的 client_id 相同。
+- 记下列表里显示的 **ID**（下一步要填）。
+
+**每个上游 MCP 服务器单独登记一个资源服务器**，资源标识就用网关上对应路由的地址
+（如 `https://mcp.example.com/grafana/mcp`）。一条路由一个 `aud`，发给甲路由的令牌在乙路由上会被拒。
+
+停用即刻生效：之后不再为它签发令牌（已签发的在过期前仍有效，最长 10 分钟）。
+仍被应用引用时不能删除。
+
+## 2. 配置客户端应用
+
+为 MCP 客户端建（或选）一个 OIDC 应用，**必须是租户内应用，共享应用不能绑定资源**。
+协议配置里设：
+
+| 字段 | 值 |
+|---|---|
+| 可访问的资源服务器（`resource_server_ids`） | 第 1 步的 ID，多个用逗号分隔 |
+| JWT 访问令牌（`jwt_access_token`） | `true`（配了允许列表就必须开，否则保存被拒） |
+| 资源访问令牌有效期（`resource_access_token_lifetime`） | 默认 300 秒，可设 60–600 |
+| Scopes | 至少 `openid groups`；要刷新令牌再加 `offline_access` |
+
+公共客户端（本地 CLI）用 `token_endpoint_auth_method: none` + PKCE，回调用 loopback 地址。
+
+开启后该应用签发的**所有**访问令牌都是 JWT、都受同一有效期上限约束（不带 `resource` 的请求拿到的令牌 `aud` 是 client_id，网关校验 `aud` 会拒掉），id_token 有效期也压到同一上限以内。
+
+## 3. 客户端如何请求
+
+MCP 客户端从网关的受保护资源元数据（RFC 9728）拿到 issuer `<HOST>/protocol/oidc`，再按 RFC 8414
+到 `<HOST>/.well-known/oauth-authorization-server/protocol/oidc` 取授权服务器元数据，不需要手工配置元数据地址。
+MXID 前面若是自己的反向代理，要把这条路径转给后端（见 DEPLOYMENT）。
+
+授权、换码、刷新三步都带同一个 `resource=<GATEWAY>`。每个请求只能带一个 `resource`。
+
+- 授权时请求的资源不在应用的允许列表里、资源已停用、或用户无权访问该应用 → `invalid_target`。
+- 换码和刷新时会重新检查上面所有条件：期间被移出允许列表、资源被停用、用户被禁用，都会拒绝。
+- 刷新时**不能**换成别的资源，也不能给原本没绑定资源的授权追加资源。
+- 允许列表为空的应用，`resource` 参数被忽略，行为与以前完全一样。
+
+所有拒绝对外只返回同一句描述，具体原因写入审计（事件 `oidc.resource_denied`，带 `reason`）。
+授权端点不需要客户端认证，那里的拒绝每个应用每分钟只记一条，避免被刷；换码和刷新阶段的拒绝逐条记录。
+
+## 4. 网关必须做的校验
+
+令牌示例（RS256，`typ: JWT`）：
+
+```json
+{
+  "iss": "<HOST>/protocol/oidc",
+  "aud": ["<GATEWAY>"],
+  "sub": "1234567890123456789",
+  "client_id": "…",
+  "exp": 1700000300, "iat": 1700000000, "nbf": 1700000000,
+  "jti": "…",
+  "token_use": "access",
+  "groups": ["sre"],
+  "app_roles": ["viewer"],
+  "preferred_username": "alice"
+}
+```
+
+两点要知道：
+
+- `sub` 是 MXID 内部用户 ID（稳定、不复用），**不**跟随应用的 subject 策略，可能与该应用 id_token 里的 `sub` 不同。
+  网关拿它做标识没问题；要给人看用 `preferred_username`。
+- 令牌里没有 `scope` 声明，不要按 scope 授权。
+
+**写死在网关配置里，不从令牌读：**
+
+- `iss` 精确等于 `<HOST>/protocol/oidc`；JWKS 取 `<HOST>/protocol/oidc/jwks`。
+- `aud` 包含 `<GATEWAY>`。
+- 算法白名单只有 `RS256`，拒绝 `none` 和任何 HS*。
+- 校验 `exp` / `nbf`，时钟偏差不超过 60 秒。
+
+**区分访问令牌和 id_token。** 同一次登录签出的 id_token 用同一把钥匙签名，`aud` 是 `[<GATEWAY>, client_id]`——
+**也包含网关**，只校验 iss/aud/exp/签名的网关会把它当访问令牌收下。以 CEL 为例，三条都要：
+
+```
+default(jwt.token_use, '') == 'access'
+has(jwt.jti)
+!has(jwt.azp)
+```
+
+id_token 总带 `azp`，从不带 `token_use` / `jti`；管理员配置的 claim mapper 也写不进这几个键。
+
+**授权：**
+
+- 工具授权**只看 `groups`**。`app_roles` 来自应用角色绑定，语义是「在这个客户端应用里的角色」，
+  不是对网关的授权，不要用来放行工具。
+- 没有 `groups` 声明时按无权限处理（客户端没请求 `groups` scope 时不会下发）。
+
+**不要把 `Authorization` 头透传给上游 MCP 服务器。** 令牌是给网关的，上游需要身份就由网关另行注入。
+
+## 5. 撤销与有效期
+
+令牌是自包含 JWT，MXID 无法在过期前让它失效；有效期上限 600 秒就是为此设的。
+要立即切断：停用资源服务器或禁用用户——下一次换码 / 刷新即被拒，已发出的令牌最多再活一个有效期。
+从组里移除用户同理：令牌里的 `groups` 是签发时的快照，下一次刷新才会反映，最长滞后一个有效期。
+
+## 6. 网关示例：agentgateway
+
+以下配置在 agentgateway 1.8（standalone 配置文件）上实测通过，换成你的地址即可。
+每个上游一条路由：一条路由挂多个 target 时，任一 target 不可用整条路由的 `initialize` 都会失败，
+工具白名单也是按路由写的。
+
+```yaml
+binds:
+- port: 3000
+  listeners:
+  - routes:
+    - matches:
+      - path:
+          exact: /grafana/mcp
+      # 受保护资源元数据（RFC 9728），由 mcpAuthentication 自动提供
+      - path:
+          exact: /.well-known/oauth-protected-resource/grafana/mcp
+      policies:
+        mcpAuthentication:
+          mode: strict
+          issuer: https://id.example.com/protocol/oidc
+          audiences:
+          - https://mcp.example.com/grafana/mcp      # 第 1 步登记的资源标识
+          jwks:
+            url: https://id.example.com/protocol/oidc/jwks
+          resourceMetadata:
+            resource: https://mcp.example.com/grafana/mcp
+            scopesSupported:
+            - openid
+            - groups
+            - offline_access
+            bearerMethodsSupported:
+            - header
+        authorization:
+          rules:
+          # 每条都必须成立；缺声明时 has() 为假 → 拒绝
+          - require: 'has(jwt.token_use) && jwt.token_use == "access"'
+          - require: 'has(jwt.jti)'
+          - require: '!has(jwt.azp)'
+          - require: 'has(jwt.groups) && "<允许使用的组>" in jwt.groups'
+        mcpAuthorization:
+          rules:                                      # 工具白名单，没列出的工具对客户端不可见、调用被拒
+          - 'mcp.tool.name == "search_dashboards"'
+          - 'mcp.tool.name == "get_dashboard_summary"'
+      backends:
+      - mcp:
+          targets:
+          - name: grafana
+            mcp:
+              host: http://mcp-grafana:8000/mcp
+            policies:
+              # 网关自己访问上游的凭据；客户端的 MXID 令牌不会转发给上游
+              backendAuth:
+                key:
+                  file: /run/secrets/grafana-mcp-token
+```
+
+要点：
+
+- `mcpAuthentication` 做的 JWT 校验和 `jwtAuth` 相同，另外会提供 RFC 9728 元数据，并在 401 里带
+  `WWW-Authenticate: Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/grafana/mcp"`，
+  客户端据此找到 MXID。只用 `jwtAuth` 时 401 里只有 `Bearer`，客户端得手工配置授权服务器。
+- 元数据里的 `authorization_servers` 由网关按 `issuer` 自动填，不用写。
+- `scopesSupported` 就是客户端会申请的 scope，列 `openid groups offline_access` 即可。
+- `authorization` 的前三条就是第 4 步要求的「区分访问令牌和 id_token」，`groups` 那条是工具授权。
+
+## 7. 客户端要求
+
+MCP 客户端要满足下面几点才能接入：
+
+- **按标准发现授权服务器。** 能读网关 401 里的 `resource_metadata`（RFC 9728），再按第 3 步的 RFC 8414 地址取 MXID 的元数据。
+  不支持自动发现的客户端，要手工配置授权服务器元数据地址 `<HOST>/protocol/oidc/.well-known/openid-configuration`。
+- **带 `resource` 参数。** 授权和换码都要带，值是网关路由的资源标识。不带的话拿到的令牌 `aud` 是 client_id，网关会拒。
+- **能手工配置 client_id（机密客户端再加 client_secret）。** MXID 不支持动态客户端注册。
+  客户端用本机回调时，把它的回调地址（如 `http://localhost:<端口>/callback`）登记到第 2 步的应用里。
+- **首次登录要在交互环境完成。** 授权码流程需要浏览器；非交互运行的客户端一般做不了，先交互登录一次，之后靠刷新令牌续期。
+
+实测中，支持上述标准的客户端无需额外配置：申请的 scope 就是网关 `scopesSupported` 列的那几个，授权和换码都带了 `resource`。
+公共客户端（`token_endpoint_auth_method: none`）这种组合没有实测。
+
+## 8. 实测中碰到的问题
+
+- **上游只看得到网关的身份。** 上游 MCP 服务器收到的是网关注入的凭据（如 Grafana 服务账号），
+  它自己的审计里看不到真实用户。按人的授权只能在网关按 `groups` 做，用户是谁要查 MXID 和网关的日志。
+- **上游也要收紧。** 网关的工具白名单之外，上游自己也开只读（如 mcp-grafana 的 `--disable-write`、
+  mcp-for-argocd 的 `MCP_READ_ONLY=true`），给上游的凭据只给只读权限。
+- **agentgateway 发给上游的 Host 不带端口。** 上游若校验 Host（如 mcp-grafana 的 `--allowed-hosts`），白名单里写不带端口的主机名。
+- **mcp-grafana 默认上报使用统计。** 加 `--usage-stats=disabled`。
+- **无状态的 MCP 服务器对 GET 返回 405。** 例如 mcp-for-argocd 的 `--stateless` 模式。常见客户端能处理，不影响使用。

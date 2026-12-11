@@ -5,6 +5,49 @@ All notable changes to MXID are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- OIDC resource indicators (RFC 8707) for gateways such as an MCP gateway.
+  Register a resource server under Console → Resource servers, list it in an
+  OIDC app's allowed resource servers, and that app can request an access token
+  bound to it: a short-lived JWT (60–600 s, default 300) whose `aud` is the
+  resource identifier and which carries `token_use: "access"`. The resource,
+  the app's allowlist, the user's access to the app and the account's status are
+  re-checked at authorization, code exchange and every refresh; any failure is
+  `invalid_target`, with the reason recorded in the audit log (refusals at the
+  authorization endpoint at most once per app per minute). An app with an
+  allowlist must have JWT access tokens on, and all its access tokens — bound
+  or not — get the short lifetime. The token's `sub` is the internal user id,
+  and the id_token issued with it also lists the resource in `aud`; the
+  gateway must tell them apart as the guide describes. Apps without an
+  allowlist are unaffected. See `docs/integrations/mcp-gateway.md`.
+
+### Changed
+
+- Successful OIDC token issuance and refresh are now recorded in the audit log
+  for every app, with the client, scope and (when bound) resource. Expect more
+  audit volume on busy relying parties. The entry is written when the token is
+  stored, just before it is signed, so a signing failure still leaves one.
+- A claim mapper can no longer put `token_use` or `jti` into an id_token or the
+  userinfo response, and saving an OIDC app refuses a mapper that emits
+  `token_use`, `jti`, `azp`, `iss`, `sub`, `aud`, `exp`, `iat`, `nbf` or
+  `client_id`. An app that already has such a mapper must remove it before its
+  protocol config can be saved again.
+
+### Fixed
+
+- OIDC issuer metadata is now served at the RFC 8414 and OpenID Connect
+  Discovery path-insertion URLs, `/.well-known/oauth-authorization-server/protocol/oidc`
+  and `/.well-known/openid-configuration/protocol/oidc`, and at
+  `/protocol/oidc/.well-known/oauth-authorization-server`. Those URLs used to
+  return the portal's HTML page with status 200, so clients that look there
+  first, MCP clients among them, failed discovery unless the metadata URL
+  was configured by hand. The Helm chart and the production nginx config route
+  both prefixes to the backend; a reverse proxy of your own needs the same two
+  routes (see `docs/DEPLOYMENT.md`).
+
 ## [1.16.0] — 2026-11-12
 
 ### Security

@@ -13,6 +13,7 @@ OIDC 引擎基于 [`zitadel/oidc`](https://github.com/zitadel/oidc) v3，是标�
 | 名称 | 地址 |
 |------|------|
 | **Discovery** | `<HOST>/protocol/oidc/.well-known/openid-configuration` |
+| Discovery（RFC 8414） | `<HOST>/.well-known/oauth-authorization-server/protocol/oidc`（内容同上） |
 | **issuer (`iss`)** | `<HOST>/protocol/oidc` ← 注意带 `/protocol/oidc` 后缀 |
 | authorization | `<HOST>/protocol/oidc/authorize` |
 | token | `<HOST>/protocol/oidc/token` |
@@ -94,6 +95,7 @@ MXID 后端在 TLS 边缘（GKE Gateway / nginx / LB）后面时，有两个坑�
 
 - [Jenkins（OIDC）](jenkins-oidc.md)
 - [Confluence（OIDC）](confluence-oidc.md) — 需开 `id_token_userinfo_claims`，它只读 id_token 不调 userinfo
+- [MCP 网关（OIDC 资源指示符）](mcp-gateway.md) — 为单个网关签发短时 JWT 访问令牌，含网关侧必须的校验
 - Grafana（OIDC）：demo 见 `~/Workspaces/Docker/demo`（generic_oauth）
 - JumpServer：仅社区版 **CAS**（见 [[reference_app_protocol_support]] 备注）
 

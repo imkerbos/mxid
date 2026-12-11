@@ -179,7 +179,13 @@ func NewApp(configPath string) (*App, error) {
 			AllowOrigins: origins,
 			// /protocol/ answers for itself: its allow-list comes from the
 			// registered applications, not from this deployment's origins.
-			SkipPrefixes: []string{"/protocol/"},
+			// The two well-known prefixes are the OIDC issuer's root discovery
+			// aliases (oidcop.MountWellKnown), which carry the same CORS.
+			SkipPrefixes: []string{
+				"/protocol/",
+				"/.well-known/oauth-authorization-server/",
+				"/.well-known/openid-configuration/",
+			},
 		}),
 		middleware.CSRF(middleware.CSRFConfig{
 			TrustedOrigins: origins,

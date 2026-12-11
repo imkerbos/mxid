@@ -80,6 +80,11 @@ function encodeFieldValue(raw: string, coerce: Coerce | undefined): unknown {
   }
 }
 
+// Protocol-config keys whose emptied input is sent as null so the merging
+// endpoint deletes them. Other keys keep the historical omit-when-empty
+// behaviour.
+const CLEARABLE_PROTOCOL_KEYS = new Set(['resource_server_ids', 'resource_access_token_lifetime'])
+
 // decodeFieldValue flattens a backend value back into the text the form
 // renders. Mirrors encodeFieldValue exactly.
 function decodeFieldValue(v: unknown, coerce: Coerce | undefined): string {
@@ -149,6 +154,21 @@ function buildProtocolConfigFields(t: (k: string) => string): Record<string, Con
       { key: 'rate_limit_per_min', label: p('oidc', 'rate_limit_per_min', 'label'), type: 'text', coerce: 'int', placeholder: '0 = unlimited' },
       { key: 'backchannel_logout_uri', label: p('oidc', 'backchannel_logout_uri', 'label'), type: 'text', placeholder: 'https://app.example.com/backchannel-logout' },
       { key: 'claim_mappers', label: p('oidc', 'claim_mappers', 'label'), type: 'textarea', coerce: 'json', placeholder: '[{"claim":"dept","source":"user.detail.department"}]' },
+      // RFC 8707 resource binding. The server validates the ids against the
+      // registry and the lifetime range; these are only the inputs.
+      { key: 'resource_server_ids', label: p('oidc', 'resource_server_ids', 'label'), type: 'text', coerce: 'string_array_csv', placeholder: '1234567890123456789', hint: p('oidc', 'resource_server_ids', 'hint') },
+      {
+        key: 'jwt_access_token',
+        label: p('oidc', 'jwt_access_token', 'label'),
+        type: 'select',
+        coerce: 'bool',
+        options: [
+          { value: 'false', label: 'false' },
+          { value: 'true', label: 'true' },
+        ],
+        hint: p('oidc', 'jwt_access_token', 'hint'),
+      },
+      { key: 'resource_access_token_lifetime', label: p('oidc', 'resource_access_token_lifetime', 'label'), type: 'text', coerce: 'int', placeholder: '300', hint: p('oidc', 'resource_access_token_lifetime', 'hint') },
       {
         key: 'id_token_userinfo_claims',
         label: p('oidc', 'id_token_userinfo_claims', 'label'),
@@ -725,6 +745,12 @@ export default function AppsPage() {
         const v = encodeFieldValue(raw, f.coerce)
         if (v !== undefined) {
           payload[f.key] = v
+        } else if (CLEARABLE_PROTOCOL_KEYS.has(f.key)) {
+          // The endpoint merges, so an omitted key keeps its old value. For
+          // these, an emptied box must reach the server as null (= delete):
+          // otherwise "remove this app's access to the gateway" saves
+          // successfully and changes nothing.
+          payload[f.key] = null
         }
       }
       await appApi.updateProtocolConfig(detailApp.id, payload)
