@@ -9,7 +9,7 @@ with a signed license.
 | Capability | CE | EE |
 |------------|:--:|:--:|
 | Password login, sessions, TOTP MFA | ✅ | ✅ |
-| OIDC / SAML / CAS / JWT protocols | ✅ | ✅ |
+| OIDC / SAML / CAS protocols | ✅ | ✅ |
 | Users / orgs / groups, RBAC | ✅ | ✅ |
 | SMTP email, basic audit | ✅ | ✅ |
 | SMS OTP login | ✅ | ✅ |
@@ -17,7 +17,7 @@ with a signed license.
 | **Single-tenant** (one identity domain per deployment) | ✅ | ✅ |
 | **External IdP login** (social / enterprise SSO) | ❌ | ✅ |
 | **Branding / white-label** (logo, colors, login page) | ❌ | ✅ |
-| **Conditional access** (risk signals: new country, impossible travel, unseen device — recorded and audited for local and federated sign-ins alike; **not yet used to force a second factor**) | ❌ | ✅ |
+| **Conditional access** (risk signals: new country, impossible travel, unseen device — recorded and audited for password sign-ins that complete without a second factor and for federated sign-ins; **not yet used to force a second factor**) | ❌ | ✅ |
 | **JIT privileged access** (eligibility → request → approval → time-boxed elevation; gated via `conditional_access`) | ❌ | ✅ |
 | **SCIM outbound deprovisioning** (offboarding L2 connector) | ❌ | ✅ |
 | **Form-fill SSO (SWA)** — browser-extension auto-login for password-only web apps | ❌ | ✅ |
@@ -75,8 +75,7 @@ Two layers of EE gating:
    `license.Current().Has()` returns 403 / locks the UI unless the license grants
    the feature. Expiry reverts to CE limits; existing data is grandfathered (see
    §Expiry below).
-2. **Code-separated** (`external_idp`, `webauthn`, `scim`, `advanced_stepup`,
-   `sms`, `form_fill`, and other high-value features): the implementation lives ONLY in the
+2. **Code-separated** (`external_idp`, `scim`, `form_fill`): the implementation lives ONLY in the
    private `mxid-ee` repo. EE feature packages register into `pkg/ee/registry`
    from their `init()`; the CE binary imports none, so the code is *physically
    absent* from it — there is nothing to patch out. Verified: the CE binary
@@ -126,7 +125,7 @@ license unlocks them at runtime.
 
 > **CE image + EE license** unlocks the *runtime-gated* features
 > (`branding` / `conditional_access`), but NOT the
-> code-separated ones (`external_idp`, `webauthn`, `scim`, …) — those code paths
+> code-separated ones (`external_idp`, `scim`, `form_fill`) — those code paths
 > do not exist in the CE binary at all; accessing them returns 404.
 > EE customers run `mxid-ee`.
 
@@ -154,7 +153,7 @@ the verified signature.
 
 `GET /api/v1/system/info` exposes `edition` + `features`. The `features` list
 reflects only what the running binary actually contains: code-separated features
-(`external_idp`, `webauthn`, `scim`, …) appear only when the **EE binary** is
+(`external_idp`, `scim`, `form_fill`) appear only when the **EE binary** is
 running, because their registration happens in `pkg/ee/registry` at `init()` time
 — if the code is absent, the feature is never registered and never listed.
 Activating an EE license on the CE image does *not* cause `external_idp` to

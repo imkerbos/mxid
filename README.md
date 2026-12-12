@@ -63,7 +63,7 @@ and more via a signed license.
 - **Form-fill SSO (SWA)** — onboard legacy web apps that only have a username/password form. MXID vaults the downstream credential and a hardened MV3 browser extension auto-fills + submits the app's own login. Per-user or shared credentials, capture-to-configure, step-up-gated + token-bound reveal (Enterprise).
 - **Runtime, not rebuild** — SMTP, security policy, branding, login methods, protocol defaults and URLs are all admin-editable at runtime through the console.
 - **Tamper-proof audit** — HMAC hash-chain + Merkle roots + Ed25519 anchors; offline third-party verification via the `verify-audit` / `audit-export` / `verify-export` CLI.
-- **Operations** — audit log with retention + alert webhook, API tokens (OpenAPI), Prometheus `/metrics`, admin-configurable per-user rate limits, GeoIP, transactional outbox for durable webhook/provisioning delivery, i18n (Chinese + English), dark mode, brand asset upload (Enterprise branding).
+- **Operations** — audit log with retention + alert webhook, API tokens for `/openapi/v1` (currently `GET /me` only), Prometheus `/metrics`, admin-configurable per-user rate limits, GeoIP, transactional outbox for durable webhook/provisioning delivery, i18n (Chinese + English), dark mode, brand asset upload (Enterprise branding).
 - **Production-ready delivery** — single-binary backend + containerized edge; tag-driven multi-arch images; Ed25519-signed offline licensing.
 - **Stateless backend / Kubernetes-ready** — icons and brand logos are stored as `bytea` in PostgreSQL (≤ 2 MB, strong ETag cache); no local disk state, no PVC required. Every replica serves the same assets immediately after startup. HA multi-replica: leader election, cross-pod cache sync, `/readyz`, graceful shutdown.
 - **Honest capability advertisement** — `/system/info` reports only the features present in the running binary: runtime-gated features (`branding`, `conditional_access` — code ships in CE, unlocked by license) are distinguished from code-separated EE-only features (`external_idp`, etc., absent from the CE binary).
@@ -165,7 +165,6 @@ activation and limits: **[docs/EDITIONS.md](docs/EDITIONS.md)**.
 | OpenID Connect 1.0 / OAuth 2.0 (PKCE / Refresh / RP-Initiated Logout) | ✅ | ✅ |
 | SAML 2.0 (IdP/SP-initiated, SLO) | ✅ | ✅ |
 | CAS 3.0 | ✅ | ✅ |
-| JWT app token signing (HS256 / RS256) | ✅ | ✅ |
 | OAuth 2.0 Resource Indicators (RFC 8707) — short-lived JWT access tokens for MCP gateways | ✅ | ✅ |
 | **Authentication** | | |
 | Password login + policy (strength / history / lockout / captcha) | ✅ | ✅ |
@@ -174,9 +173,8 @@ activation and limits: **[docs/EDITIONS.md](docs/EDITIONS.md)**.
 | External IdP login (Lark / Feishu / Teams) | ❌ | ✅ |
 | SMS OTP login | ✅ | ✅ |
 | Step-up MFA (sudo mode) | ✅ | ✅ |
-| Conditional / risk-based access — risk signals (new country, impossible travel, unseen device) recorded for every sign-in, local and federated; gates JIT privileged access (self-service time-bound elevation with approvals). Signals are recorded and audited, **not yet used to force a second factor** | ❌ | ✅ |
+| Conditional / risk-based access — risk signals (new country, impossible travel, unseen device) recorded for password sign-ins that complete without a second factor and for federated sign-ins; gates JIT privileged access (self-service time-bound elevation with approvals). Signals are recorded and audited, **not yet used to force a second factor** | ❌ | ✅ |
 | Login history — every sign-in recorded with its method, including federated ones, filed under the provider rather than a generic "external" | ✅ | ✅ |
-| WebAuthn / Passkeys | ❌ | ✅ ¹ |
 | **Identity & Access** | | |
 | Users | ✅ up to 100 | ✅ unlimited |
 | Organizations / Groups | ✅ | ✅ |
@@ -186,15 +184,13 @@ activation and limits: **[docs/EDITIONS.md](docs/EDITIONS.md)**.
 | App registration (OIDC / SAML / CAS) | ✅ unlimited | ✅ unlimited |
 | Per-app access policy (user / group / org / role) | ✅ | ✅ |
 | Per-app roles → claims | ✅ | ✅ |
-| API tokens (OpenAPI) | ✅ | ✅ |
+| API tokens — bearer auth for `/openapi/v1` (currently `GET /me` only) | ✅ | ✅ |
 | Form-fill SSO (SWA) — browser-extension auto-login for password-only web apps | ❌ | ✅ |
 | **Operations** | | |
 | Audit log + retention + alert webhook | ✅ | ✅ |
 | SMTP email + templates | ✅ | ✅ |
 | i18n (Chinese / English) | ✅ | ✅ |
 | Branding / white-label (logo, colors, login page) | ❌ | ✅ |
-
-¹ On the roadmap.
 
 > On license expiry the instance gracefully reverts to Community limits — logins
 > keep working and existing data is grandfathered; only new creation past the CE
