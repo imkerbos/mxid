@@ -48,6 +48,7 @@ export default {
     appCIMDDisabled: '未启用客户端元数据文档。',
     appClientIDTaken: '已有应用使用这个 client_id。',
     appCIMDRejected: '客户端元数据文档地址被拒绝:{{detail}}',
+    appSAMLRelayState: '默认 RelayState 必须是完整的 https 地址,且不超过 2048 个字符。',
     totpCodeReused: '该验证码刚使用过,请等待认证器刷新出新的 6 位验证码再试。',
     appNoLoginURL: '该应用还没有配置登录地址,无法启动。请先用浏览器扩展在其登录页录制一次登录来完成配置。',
     passwordReused: '该密码最近使用过,请换一个未用过的新密码。',
@@ -753,6 +754,10 @@ export default {
         sp_entity_id: { label: 'SP Entity ID', hint: 'SP metadata 中声明的 EntityID。必填。' },
         acs_url: { label: 'ACS URL（断言消费服务）', hint: 'IdP 投递已签名 SAML Response 的地址。必填。' },
         slo_url: { label: 'SLO URL（单点登出）', hint: '可选。SP 接收 LogoutRequest / LogoutResponse 的端点。' },
+        default_relay_state: {
+          label: '默认 RelayState',
+          hint: '可选。从门户「我的应用」点开时，随断言带给 SP 的落地地址，必须是 https 完整地址。SP 发起的登录不受影响。例如 AWS IAM Identity Center 的快捷链接，可直达指定账号和权限集。',
+        },
         name_id_format: {
           label: 'NameID 格式',
           opt: {

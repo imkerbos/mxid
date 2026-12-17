@@ -1204,6 +1204,18 @@ Set the app's subject strategy to \`email\` or \`persistent_id\` — whichever m
 
 You must still create (or SCIM-provision) the users inside Identity Center and assign them to accounts and permission sets; SAML authenticates the user, it does not authorize them.`,
       },
+      {
+        title: '4. Optional: open one account and role from the portal',
+        body: `By default the AWS tile in the MXID portal lands on the AWS access portal, which lists every account and permission set assigned to the user. To open one account and permission set directly, set \`default_relay_state\` in the app's SAML settings to an Identity Center shortcut link:
+
+\`\`\`
+https://<subdomain>.awsapps.com/start/#/console?account_id=<account_id>&role_name=<permission_set_name>
+\`\`\`
+
+URL-encode every parameter value. MXID sends this value as the RelayState only when the app is opened from the portal; a sign-in that starts at AWS keeps the RelayState AWS sent. A shortcut link only opens a permission set already assigned to the user, and one app holds one link.
+
+AWS does not document whether Identity Center follows a shortcut link that arrives as the RelayState from an external IdP. If the tile still lands on the access portal, clear the field.`,
+      },
     ],
     notes: [
       'Use IAM Identity Center. Direct IAM console federation needs a static Role attribute (<role_arn>,<idp_arn>) that MXID cannot emit — there is no constant attribute mapper, and role/group codes are limited to 64 characters.',

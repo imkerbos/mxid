@@ -281,6 +281,13 @@ func (h *Handler) processSSO(c *gin.Context, appCode, requestID, relayState stri
 
 	samlCfg := h.parseSAMLConfig(app.ProtocolConfig)
 
+	// Applied before the login bounce so a portal launch that has to sign in
+	// first still lands on the configured deep link after /resume.
+	var relayOK bool
+	if relayState, relayOK = effectiveRelayState(samlCfg, requestID, relayState); !relayOK {
+		h.logger.Warn("saml sso: ignoring invalid default_relay_state", zap.String("app_code", appCode))
+	}
+
 	// Session lookup: try the dedicated protocol cookie first, fall back
 	// to the portal cookie. IdP-initiated SSO from the portal "我的应用"
 	// page lands here with only the portal session present — bouncing
@@ -906,8 +913,11 @@ func (h *Handler) redirectToLogin(c *gin.Context, appCode, requestID, relayState
 	if base == "" {
 		base = urls.Issuer
 	}
+	// Escaped: a RelayState is often a URL with its own '&' and '#' (an AWS
+	// shortcut link has both), and unescaped those split the login URL's query
+	// or start its fragment, so /resume got a truncated RelayState back.
 	loginURL := fmt.Sprintf("%s/login?protocol=saml&app_code=%s&request_id=%s&relay_state=%s",
-		base, appCode, requestID, relayState)
+		base, url.QueryEscape(appCode), url.QueryEscape(requestID), url.QueryEscape(relayState))
 	c.Redirect(http.StatusFound, loginURL)
 }
 

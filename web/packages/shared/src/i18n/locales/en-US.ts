@@ -45,6 +45,7 @@ export default {
     appCIMDDisabled: 'Client metadata documents are not enabled.',
     appClientIDTaken: 'An app with this client_id already exists.',
     appCIMDRejected: 'Client metadata document URL refused: {{detail}}',
+    appSAMLRelayState: 'Default RelayState must be an absolute https URL of at most 2048 characters.',
     totpCodeReused: 'That code was just used. Wait for your authenticator to show the next 6-digit code and try again.',
     appNoLoginURL: 'This app has no login URL configured yet, so it cannot be launched. Record a login on its sign-in page with the browser extension to set it up first.',
     passwordReused: 'This password was used recently. Please choose a new one you haven\'t used before.',
@@ -753,6 +754,10 @@ export default {
         sp_entity_id: { label: 'SP Entity ID', hint: 'EntityID declared in the SP metadata. Required.' },
         acs_url: { label: 'ACS URL (Assertion Consumer Service)', hint: 'Where the IdP POSTs the signed SAML Response. Required.' },
         slo_url: { label: 'SLO URL (Single Logout)', hint: 'Optional. SP endpoint that receives LogoutRequest / LogoutResponse.' },
+        default_relay_state: {
+          label: 'Default RelayState',
+          hint: 'Optional. Landing URL sent to the SP with the assertion when the app is opened from the portal. Must be an absolute https URL. SP-initiated logins are unaffected. Example: an AWS IAM Identity Center shortcut link, which opens a specific account and permission set.',
+        },
         name_id_format: {
           label: 'NameID Format',
           opt: {

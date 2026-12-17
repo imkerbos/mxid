@@ -1044,6 +1044,18 @@ subject_strategy 设 \`email\` 或 \`persistent_id\` —— 跟 Identity Center 
 
 SAML 只解决"认证"，用户在 Identity Center 里的账号/权限集分配仍需手工创建或 SCIM 下发。`,
       },
+      {
+        title: '4. 可选：从门户直达指定账号和角色',
+        body: `默认情况下，MXID 门户里的 AWS 图标会落在 AWS 访问门户，列出分配给该用户的所有账号和权限集。要直接打开某个账号的某个权限集，在应用的 SAML 设置里把 \`default_relay_state\` 填成 Identity Center 的快捷链接：
+
+\`\`\`
+https://<子域>.awsapps.com/start/#/console?account_id=<账号 ID>&role_name=<权限集名>
+\`\`\`
+
+参数值都要 URL 编码。只有从门户点开时 MXID 才会把它作为 RelayState 发出；从 AWS 发起的登录仍回传 AWS 自己带来的 RelayState。快捷链接只能打开已分配给该用户的权限集，一个应用只能配一个链接。
+
+AWS 没有说明外部 IdP 以 RelayState 送来的快捷链接是否会被 Identity Center 采纳。如果点开后仍停在访问门户，清空这个字段即可。`,
+      },
     ],
     notes: [
       '用 IAM Identity Center。直连 IAM 控制台联邦需要静态 Role 属性（<role_arn>,<idp_arn>），MXID 发不出来 —— 没有常量属性映射器，且角色/组 code 上限 64 字符',

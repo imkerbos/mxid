@@ -7,8 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- SAML apps take an optional default RelayState (app SAML settings → Default
+  RelayState). When the app is opened from the portal, it is sent to the
+  service provider with the assertion, so the launch can land on a specific
+  page instead of the SP's home page — for example an AWS IAM Identity Center
+  shortcut link that opens one account and permission set. Sign-ins started at
+  the service provider keep the RelayState it sent. The value must be an
+  absolute https URL of at most 2048 characters; saving anything else is
+  refused.
+
 ### Fixed
 
+- A SAML RelayState containing `&` or `#` is no longer cut short when the user
+  has to sign in first. It was copied into the portal login address unescaped,
+  so the part after the first `&` or `#` was lost on the way back.
 - "Remember me" now keeps you signed in. It used to lengthen only the
   browser cookie, while the session behind it still ended at the ordinary
   absolute timeout (24 h by default), so ticking the box changed nothing. A

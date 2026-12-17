@@ -117,6 +117,8 @@ const LOCALIZED_CODES: Record<number, string> = {
   40051: 'errors.appCIMDDisabled',
   40052: 'errors.appClientIDTaken',
   40053: 'errors.appCIMDRejected',
+  // SAML app settings.
+  40054: 'errors.appSAMLRelayState',
 }
 
 // extractMessage pulls a human-readable error message from an axios / ApiError

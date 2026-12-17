@@ -214,6 +214,9 @@ func (s *Service) Create(ctx context.Context, tenantID int64, req *CreateAppRequ
 		if err := s.validateOIDCResourceConfig(ctx, req.Protocol, createTenant, req.ProtocolConfig); err != nil {
 			return nil, err
 		}
+		if err := validateSAMLConfig(req.Protocol, req.ProtocolConfig); err != nil {
+			return nil, err
+		}
 		protocolConfig, err = json.Marshal(req.ProtocolConfig)
 		if err != nil {
 			return nil, fmt.Errorf("marshal protocol config: %w", err)
@@ -650,6 +653,9 @@ func (s *Service) Update(ctx context.Context, id int64, req *UpdateAppRequest) (
 		if err := s.validateOIDCResourceConfig(ctx, application.Protocol, tenantOf(application), req.ProtocolConfig); err != nil {
 			return nil, err
 		}
+		if err := validateSAMLConfig(application.Protocol, req.ProtocolConfig); err != nil {
+			return nil, err
+		}
 		pc, err := json.Marshal(req.ProtocolConfig)
 		if err != nil {
 			return nil, fmt.Errorf("marshal protocol config: %w", err)
@@ -818,6 +824,9 @@ func (s *Service) writeProtocolConfig(ctx context.Context, id int64, config map[
 		return fmt.Errorf("get app: %w", err)
 	}
 	if err := s.validateOIDCResourceConfig(ctx, application.Protocol, tenantOf(application), after); err != nil {
+		return err
+	}
+	if err := validateSAMLConfig(application.Protocol, after); err != nil {
 		return err
 	}
 

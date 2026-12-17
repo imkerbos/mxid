@@ -201,6 +201,7 @@ function buildProtocolConfigFields(t: (k: string) => string): Record<string, Con
       { key: 'sp_entity_id', label: p('saml', 'sp_entity_id', 'label'), type: 'text', placeholder: 'https://app.example.com/saml/metadata', hint: p('saml', 'sp_entity_id', 'hint') },
       { key: 'acs_url', label: p('saml', 'acs_url', 'label'), type: 'text', placeholder: 'https://app.example.com/saml/acs', hint: p('saml', 'acs_url', 'hint') },
       { key: 'slo_url', label: p('saml', 'slo_url', 'label'), type: 'text', placeholder: 'https://app.example.com/saml/sls', hint: p('saml', 'slo_url', 'hint') },
+      { key: 'default_relay_state', label: p('saml', 'default_relay_state', 'label'), type: 'text', placeholder: 'https://app.example.com/landing', hint: p('saml', 'default_relay_state', 'hint') },
       {
         key: 'name_id_format',
         label: p('saml', 'name_id_format', 'label'),

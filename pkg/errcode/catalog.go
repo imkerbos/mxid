@@ -144,6 +144,9 @@ const (
 	NumClientIDTaken             = 40052 // errors.appClientIDTaken
 	NumClientMetadataRejected    = 40053 // errors.appCIMDRejected — detail carries the verifier's reason
 
+	// SAML app settings. Localized for the same reason as the OIDC block above.
+	NumSAMLRelayStateInvalid = 40054 // errors.appSAMLRelayState
+
 	// Identity-rebind conflicts (40907-40909 were the next free numbers in the
 	// 409xx family; 40902-40906 were already taken — see the Generic Catalog
 	// entries around 40902 for what those mean). These three ARE localized:
@@ -222,6 +225,7 @@ var Catalog = map[int]struct {
 	NumClientMetadataDisabled:    {Localized, "client metadata documents are not enabled"},
 	NumClientIDTaken:             {Localized, "an app with this client_id already exists"},
 	NumClientMetadataRejected:    {Localized, "client_id_metadata_url refused by the verifier"},
+	NumSAMLRelayStateInvalid:     {Localized, "default_relay_state is not an absolute https URL"},
 	NumBadGroupRule:        {Generic, "dynamic-group rule expression is invalid"},
 	NumInvalidClientType:   {Generic, "app client type is not valid for this operation"},
 	NumCaptchaRequired:     {Generic, "captcha required before this attempt"},
