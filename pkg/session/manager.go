@@ -193,9 +193,67 @@ func (m *Manager) Create(ctx context.Context, namespace string, userID, tenantID
 	// Add to user's session set for listing
 	userKey := fmt.Sprintf("%s:user:%d", namespace, userID)
 	m.redis.SAdd(ctx, userKey, sess.ID)
-	m.redis.Expire(ctx, userKey, absolute)
+	m.extendUserIndex(ctx, userKey, absolute)
 
 	return sess, nil
+}
+
+// ExtendAbsolute moves the session's absolute expiry to CreatedAt+d, for a
+// login that opted into "remember me". It only ever lengthens: a d that would
+// end the session sooner than it already ends is a no-op. The idle timeout is
+// untouched and still applies, so an extended session that goes unused still
+// dies at the idle limit.
+//
+// Called once, during the login request that minted the session, before the
+// session ID has reached the client — so no concurrent Touch can race the
+// read-modify-write here. No-op if the session is already gone.
+func (m *Manager) ExtendAbsolute(ctx context.Context, namespace, sessionID string, d time.Duration) error {
+	key := fmt.Sprintf("%s:%s", namespace, sessionID)
+	data, err := m.redis.Get(ctx, key).Bytes()
+	if err != nil {
+		if err == redis.Nil {
+			return nil
+		}
+		return fmt.Errorf("extend get: %w", err)
+	}
+	var sess Session
+	if err := json.Unmarshal(data, &sess); err != nil {
+		return fmt.Errorf("extend unmarshal: %w", err)
+	}
+	exp := sess.CreatedAt.Add(d)
+	if !exp.After(sess.ExpiresAt) {
+		return nil
+	}
+	sess.ExpiresAt = exp
+	if err := m.save(ctx, &sess); err != nil {
+		return err
+	}
+	userKey := fmt.Sprintf("%s:user:%d", sess.Namespace, sess.UserID)
+	m.extendUserIndex(ctx, userKey, time.Until(exp))
+	return nil
+}
+
+// extendUserIndexScript sets the index TTL to ARGV[1] ms unless the key
+// already outlives it. A key with no TTL yet (PTTL -1, fresh from SADD) gets
+// one.
+var extendUserIndexScript = redis.NewScript(`
+local cur = redis.call('PTTL', KEYS[1])
+local want = tonumber(ARGV[1])
+if cur < 0 or cur < want then
+  return redis.call('PEXPIRE', KEYS[1], want)
+end
+return 0`)
+
+// extendUserIndex lengthens, never shortens, the TTL of a user's session
+// index. The index is how DeleteAllByUser finds every session to revoke on
+// disable / lock / delete; if a short login reset it below the lifetime of a
+// longer "remember me" session, the index would expire first and that session
+// would survive the revocation. Atomic, so two logins at once cannot shrink it.
+func (m *Manager) extendUserIndex(ctx context.Context, userKey string, ttl time.Duration) {
+	if ttl <= 0 {
+		return
+	}
+	_ = extendUserIndexScript.Run(ctx, m.redis, []string{userKey}, ttl.Milliseconds()).Err()
 }
 
 // Get retrieves a session by ID. READ-ONLY: this method does NOT refresh

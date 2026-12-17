@@ -260,9 +260,23 @@ func (h *Handler) getSecurity(c *gin.Context) {
 	v := setting.DefaultSecurityPolicy()
 	h.genericGet(c, setting.KeySecurityPolicy, &v)
 }
+// putSecurity validates before saving: the remember-me duration sets how long
+// a remembered session lives server-side, so it is bounded.
 func (h *Handler) putSecurity(c *gin.Context) {
 	var v setting.SecurityPolicy
-	h.genericPut(c, setting.KeySecurityPolicy, &v)
+	if err := c.ShouldBindJSON(&v); err != nil {
+		response.BadRequest(c, errcode.NumBadRequest, "invalid request body")
+		return
+	}
+	if err := h.service.ValidateSecurityPolicy(v); err != nil {
+		response.BadRequest(c, errcode.NumInvalidInput, err.Error())
+		return
+	}
+	if err := h.service.Set(c.Request.Context(), setting.KeySecurityPolicy, h.tenantID(c), &v, h.userID(c)); err != nil {
+		response.InternalError(c, "", err)
+		return
+	}
+	response.OK(c, gin.H{"saved": true})
 }
 
 func (h *Handler) getBranding(c *gin.Context) {

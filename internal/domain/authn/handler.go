@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/imkerbos/mxid/internal/domain/conditionalaccess"
@@ -68,7 +69,8 @@ type LoginRequest struct {
 }
 
 // rememberMeMaxAge is how long persistent session cookies survive when the
-// caller opted into Remember Me. Matches the Auth0 / Okta 30-day default.
+// caller opted into Remember Me, and the ceiling on the configured value (it
+// matches setting.MaxRememberMeHours). Matches the Auth0 / Okta 30-day default.
 const rememberMeMaxAge = 30 * 24 * 60 * 60
 
 // CurrentUserResponse is returned by the /auth/me endpoint.
@@ -452,9 +454,19 @@ func (h *Handler) verifyMFAHandler(namespace, cookieName string) gin.HandlerFunc
 // cookie semantics — including the "proto-session bridge failure is non-fatal"
 // rule below.
 func (h *Handler) finalizeLoginCookies(c *gin.Context, namespace, cookieName string, loginResp *LoginResponse, authType string, remember bool) {
-	// Set SPA-scope session cookie (portal / console). Remember Me upgrades
-	// to a persistent cookie instead of a session cookie.
+	// Set SPA-scope session cookie (portal / console). Remember Me lengthens
+	// the cookie AND the server-side session's absolute expiry to the same
+	// remember-me TTL — extending only the cookie left it pointing at a session
+	// the server had already dropped at the ordinary absolute timeout. The idle
+	// timeout still applies to a remembered session.
 	h.setSessionCookieWithRemember(c, cookieName, loginResp.SessionID, remember)
+	var rememberTTL time.Duration
+	if remember {
+		rememberTTL = time.Duration(h.rememberMaxAge(c.Request.Context())) * time.Second
+		// A failure leaves the session at the ordinary absolute timeout:
+		// shorter than asked for, never longer, so it must not fail the login.
+		_ = h.engine.SessionManager().ExtendAbsolute(c.Request.Context(), namespace, loginResp.SessionID, rememberTTL)
+	}
 
 	// Sessions owing a password change or MFA enrolment ARE bridged: the
 	// protocol resolver treats any session with an open obligation as no
@@ -489,6 +501,9 @@ func (h *Handler) finalizeLoginCookies(c *gin.Context, namespace, cookieName str
 		c.Request.UserAgent(),
 		authType,
 	); err == nil {
+		if remember {
+			_ = h.engine.SessionManager().ExtendAbsolute(c.Request.Context(), session.NamespaceProtocol, protoSess.ID, rememberTTL)
+		}
 		h.setProtoSessionCookieWithRemember(c, protoSess.ID, remember)
 	}
 }
@@ -826,9 +841,9 @@ func (h *Handler) writeStepUpFailure(c *gin.Context, err error) {
 	h.handleAuthError(c, err)
 }
 
-// setSessionCookieWithRemember writes the SPA session cookie, switching to
-// a 30-day persistent cookie when the user opted into Remember Me.
-// Browser-session cookie (no MaxAge) is the default — vanishes on close.
+// setSessionCookieWithRemember writes the SPA session cookie: 24h without
+// Remember Me, the configured remember-me TTL with it. Both are persistent
+// cookies; what bounds the login is the server-side session they point at.
 //
 // SameSite=Lax is the CSRF baseline: top-level GET navigations still carry
 // the cookie (so SSO bounces work) but cross-site form POSTs / fetches do
@@ -872,10 +887,13 @@ func (h *Handler) setProtoSessionCookieWithRemember(c *gin.Context, value string
 // rememberMaxAge returns the runtime-configured remember-me cookie TTL in
 // seconds. Falls back to the static rememberMeMaxAge constant when no
 // provider is wired or the provider returns a non-positive value.
+//
+// Capped at rememberMeMaxAge: saving the setting is bounded, but a value stored
+// before that bound existed would otherwise extend server sessions past it.
 func (h *Handler) rememberMaxAge(ctx context.Context) int {
 	if h.rememberMe != nil {
 		if v := h.rememberMe(ctx); v > 0 {
-			return v
+			return min(v, rememberMeMaxAge)
 		}
 	}
 	return rememberMeMaxAge

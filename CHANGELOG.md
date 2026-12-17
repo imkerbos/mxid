@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- "Remember me" now keeps you signed in. It used to lengthen only the
+  browser cookie, while the session behind it still ended at the ordinary
+  absolute timeout (24 h by default), so ticking the box changed nothing. A
+  remembered password or TOTP sign-in now lasts for the configured remember-me
+  duration (Settings → Security, default 168 h), for the portal or console
+  session and for the SSO session alike. The idle timeout still applies: a
+  remembered session left unused for longer than it signs out as before.
+  Sessions created before the upgrade are not extended.
+- Disabling, locking or deleting a user now reaches every one of their
+  sessions. Each sign-in reset the per-user session index to the current
+  absolute timeout, so after an administrator shortened that timeout the index
+  could expire before older, longer sessions it listed, leaving them outside
+  the revocation. The index now only ever lengthens.
+
+### Changed
+
+- The remember-me duration must be between 1 and 720 hours; saving the
+  security settings with a value outside that range is refused. A value stored
+  earlier above 720 hours is treated as 720.
+
 ## [1.17.0] — 2026-12-12
 
 ### Added

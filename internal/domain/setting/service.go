@@ -498,6 +498,28 @@ func (e ErrRetentionBelowFloor) Error() string {
 // entirely, and the purge loop already reads it that way. Turning retention off
 // keeps every record for ever, so it can never be the thing a floor guards
 // against.
+// MaxRememberMeHours caps how long a "remember me" login may last. Since the
+// setting also sets the server-side session's absolute expiry (not just the
+// cookie), it bounds how long a stolen session cookie stays usable.
+const MaxRememberMeHours = 720
+
+// ErrRememberMeHoursOutOfRange rejects a remember-me duration outside
+// 1..MaxRememberMeHours.
+type ErrRememberMeHoursOutOfRange struct{ Requested int }
+
+func (e ErrRememberMeHoursOutOfRange) Error() string {
+	return fmt.Sprintf("remember_me_hours must be between 1 and %d, got %d", MaxRememberMeHours, e.Requested)
+}
+
+// ValidateSecurityPolicy refuses a security policy whose remember-me duration
+// is out of range.
+func (s *Service) ValidateSecurityPolicy(p SecurityPolicy) error {
+	if h := p.Session.RememberMeHours; h < 1 || h > MaxRememberMeHours {
+		return ErrRememberMeHoursOutOfRange{Requested: h}
+	}
+	return nil
+}
+
 func (s *Service) ValidateAuditPolicy(p AuditPolicy) error {
 	floor := s.AuditRetentionFloor()
 	if floor > 0 && p.RetentionDays > 0 && p.RetentionDays < floor {
