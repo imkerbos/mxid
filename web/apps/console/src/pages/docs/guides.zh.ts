@@ -1042,7 +1042,7 @@ https://<confluence-domain>/plugins/servlet/samlconsumer
 
 subject_strategy 设 \`email\` 或 \`persistent_id\` —— 跟 Identity Center 里配的用户匹配规则对齐。Identity Center 按 NameID 匹配用户，所以必须稳定，绝不要指向可变的用户名。
 
-SAML 只解决"认证"，用户在 Identity Center 里的账号/权限集分配仍需手工创建或 SCIM 下发。`,
+SAML 只解决"认证"，不负责授权。MXID 不会向 Identity Center 同步用户和组（EE 的 SCIM 只做离职停用）：需要在 Identity Center 手工创建用户（用户名与 MXID 发出的 NameID 一致）和组，再分配账号和权限集。按 AWS 的说明，手工维护时组也要手工管理；如果改用别的工具开启 SCIM 自动同步，就不能再在 Identity Center 控制台里手工增改用户。`,
       },
       {
         title: '4. 可选：从门户直达指定账号和角色',
@@ -1061,7 +1061,7 @@ AWS 没有说明外部 IdP 以 RelayState 送来的快捷链接是否会被 Iden
       '用 IAM Identity Center。直连 IAM 控制台联邦需要静态 Role 属性（<role_arn>,<idp_arn>），MXID 发不出来 —— 没有常量属性映射器，且角色/组 code 上限 64 字符',
       'AWS 要求 NameID 稳定：subject_strategy 用 email 或 persistent_id，别用可变用户名',
       'acs_url / sp_entity_id 从 AWS 给的 SP metadata 里抄，别手敲 —— 它们跟 region 和实例绑定',
-      '联邦控制台会话时长由 AWS 侧 assume 的角色决定（默认 1h），跟 session_ttl 无关',
+      '会话时长由 AWS 决定：进入账号控制台后的会话按权限集的「会话时长」（默认 1 小时，可设 1–12 小时）；AWS 访问门户的会话在 Identity Center 的 Settings → Authentication 设置（默认 8 小时）。MXID 目前不在断言里写 SessionNotOnOrAfter，所以 session_ttl 对这两者都不起作用',
     ],
   },
 

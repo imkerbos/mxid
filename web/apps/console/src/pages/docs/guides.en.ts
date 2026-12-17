@@ -1202,7 +1202,7 @@ Many on-prem estates instead front both products with Atlassian Crowd and integr
 
 Set the app's subject strategy to \`email\` or \`persistent_id\` — whichever matches the user matching rule you configured in Identity Center. Identity Center matches on the NameID, so it must be stable: never point it at a mutable username.
 
-You must still create (or SCIM-provision) the users inside Identity Center and assign them to accounts and permission sets; SAML authenticates the user, it does not authorize them.`,
+SAML authenticates the user; it does not authorize them. MXID does not sync users or groups into Identity Center (the EE SCIM connector only deactivates offboarded users): create the users (username equal to the NameID MXID sends) and the groups in Identity Center by hand, then assign them to accounts and permission sets. Per AWS, groups must then be managed by hand too, and once another tool turns on SCIM automatic provisioning, users can no longer be added or edited in the Identity Center console.`,
       },
       {
         title: '4. Optional: open one account and role from the portal',
@@ -1221,7 +1221,7 @@ AWS does not document whether Identity Center follows a shortcut link that arriv
       'Use IAM Identity Center. Direct IAM console federation needs a static Role attribute (<role_arn>,<idp_arn>) that MXID cannot emit — there is no constant attribute mapper, and role/group codes are limited to 64 characters.',
       'AWS requires a stable NameID: subject_strategy=email or persistent_id, never a mutable username.',
       'Copy acs_url and sp_entity_id out of the AWS-provided SP metadata rather than hand-typing them — they are region- and instance-specific.',
-      'Federated console session duration is governed by the assumed role in AWS (1h default), not by session_ttl.',
+      'Session lengths are set in AWS: a console session in an account lasts the permission set\'s session duration (default 1 hour, 1–12 hours); the AWS access portal session is set under Identity Center Settings → Authentication (default 8 hours). MXID does not currently write SessionNotOnOrAfter into the assertion, so session_ttl affects neither.',
     ],
   },
 

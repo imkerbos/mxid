@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The AWS guide in the console no longer says users can be SCIM-provisioned
+  into IAM Identity Center or that the console session follows the assumed
+  role. MXID does not sync users or groups there; they are created by hand. A
+  console session lasts the permission set's session duration and the access
+  portal session follows the Identity Center setting.
 - A SAML RelayState containing `&` or `#` is no longer cut short when the user
   has to sign in first. It was copied into the portal login address unescaped,
   so the part after the first `&` or `#` was lost on the way back.
