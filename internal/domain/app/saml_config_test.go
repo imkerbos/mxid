@@ -124,3 +124,37 @@ func TestSAMLRelayState_RefusedOnCreate(t *testing.T) {
 		t.Fatalf("valid Create: %v", err)
 	}
 }
+
+func TestValidateSAMLConfig_SessionTTL(t *testing.T) {
+	ok := []any{0.0, 300.0, 28800.0, 7776000.0, nil}
+	for _, v := range ok {
+		if err := validateSAMLConfig(ProtocolSAML, map[string]any{"session_ttl": v}); err != nil {
+			t.Errorf("%v: want valid, got %v", v, err)
+		}
+	}
+	bad := []any{-1.0, 1.0, 299.0, 7776001.0, 1e18, 300.5, "28800", true}
+	for _, v := range bad {
+		err := validateSAMLConfig(ProtocolSAML, map[string]any{"session_ttl": v})
+		if !errors.Is(err, ErrBadSAMLSessionTTL) {
+			t.Errorf("%v: err = %v, want ErrBadSAMLSessionTTL", v, err)
+		}
+	}
+	if err := validateSAMLConfig(ProtocolOIDC, map[string]any{"session_ttl": -1.0}); err != nil {
+		t.Errorf("non-SAML app checked: %v", err)
+	}
+	code, found := errcode.Lookup(ErrBadSAMLSessionTTL)
+	if !found || code.HTTP != 400 || code.Num != errcode.NumSAMLSessionTTLInvalid {
+		t.Fatalf("mapped to %+v (found=%v)", code, found)
+	}
+}
+
+func TestSAMLSessionTTL_RefusedOnPatch(t *testing.T) {
+	repo := &samlConfigRepo{stored: []byte(`{"acs_url":"https://sp.example/acs"}`)}
+	svc := NewService(repo, nil, event.NewBus(zap.NewNop()))
+	if err := svc.PatchProtocolConfig(context.Background(), 1, map[string]any{"session_ttl": 60.0}); !errors.Is(err, ErrBadSAMLSessionTTL) {
+		t.Fatalf("err = %v, want ErrBadSAMLSessionTTL", err)
+	}
+	if repo.writes != 0 {
+		t.Fatal("refused session_ttl reached storage")
+	}
+}

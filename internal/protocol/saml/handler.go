@@ -407,7 +407,7 @@ func (h *Handler) processSSO(c *gin.Context, appCode, requestID, relayState stri
 		groupCodes = user.Groups
 	}
 
-	h.emitCrewjamResponse(c, appCode, app.ID, ssoSess.UserID, samlCfg, requestID, relayState, nameIDValue, attrs, roleCodes, groupCodes)
+	h.emitCrewjamResponse(c, appCode, app.ID, ssoSess.UserID, ssoSess.ExpiresAt, samlCfg, requestID, relayState, nameIDValue, attrs, roleCodes, groupCodes)
 }
 
 // multiValueAttr builds one SAML multi-value Attribute from a set of string
@@ -449,7 +449,7 @@ func buildResponseAttributes(samlCfg *SAMLConfig, attrs map[string]string, roleC
 // which signs the assertion (and response), handles NameID / Conditions /
 // element ordering / canonicalisation, and renders the auto-submit POST form.
 // Handles both SP-initiated (requestID set) and IdP-initiated (empty) flows.
-func (h *Handler) emitCrewjamResponse(c *gin.Context, appCode string, appID, userID int64, samlCfg *SAMLConfig, requestID, relayState, nameIDValue string, attrs map[string]string, roleCodes, groupCodes []string) {
+func (h *Handler) emitCrewjamResponse(c *gin.Context, appCode string, appID, userID int64, loginExpiresAt time.Time, samlCfg *SAMLConfig, requestID, relayState, nameIDValue string, attrs map[string]string, roleCodes, groupCodes []string) {
 	key, cert, err := h.loadKeyAndCert(c.Request.Context(), appID)
 	if err != nil {
 		h.logger.Error("saml sso: load signing key failed", zap.Int64("app_id", appID), zap.Error(err))
@@ -552,6 +552,15 @@ func (h *Handler) emitCrewjamResponse(c *gin.Context, appCode string, appID, use
 			zap.String("app_code", appCode), zap.Int64("app_id", appID), zap.Error(err))
 		response.InternalError(c, "failed to build SAML assertion", err)
 		return
+	}
+
+	// crewjam 0.5.x never writes SessionNotOnOrAfter (Session.ExpireTime is
+	// unused), so session_ttl reached no SP. Set it here, after the assertion
+	// is built and before WriteResponse signs it, so the signature covers it.
+	if exp, ok := sessionNotOnOrAfter(samlCfg.SessionTTL, now, loginExpiresAt); ok {
+		for i := range req.Assertion.AuthnStatements {
+			req.Assertion.AuthnStatements[i].SessionNotOnOrAfter = &exp
+		}
 	}
 
 	// Record the session index for IdP-initiated SLO (Task L3).

@@ -46,6 +46,7 @@ export default {
     appClientIDTaken: 'An app with this client_id already exists.',
     appCIMDRejected: 'Client metadata document URL refused: {{detail}}',
     appSAMLRelayState: 'Default RelayState must be an absolute https URL of at most 2048 characters.',
+    appSAMLSessionTTL: 'Session TTL must be 0 (not sent) or between 300 and 7776000 seconds (5 minutes to 90 days).',
     totpCodeReused: 'That code was just used. Wait for your authenticator to show the next 6-digit code and try again.',
     appNoLoginURL: 'This app has no login URL configured yet, so it cannot be launched. Record a login on its sign-in page with the browser extension to set it up first.',
     passwordReused: 'This password was used recently. Please choose a new one you haven\'t used before.',
@@ -787,7 +788,10 @@ export default {
         attribute_mapping: { label: 'Attribute Mapping (JSON)', hint: 'User profile field → SAML attribute name. Empty = built-in defaults.' },
         role_attribute: { label: 'Role Attribute', hint: 'Multi-value attribute carrying the user app roles (app_roles). Default roles; rename to memberOf/Role to match the SP.' },
         group_attribute: { label: 'Group Attribute', hint: 'Multi-value attribute carrying the user group codes. Empty = groups NOT sent (opt-in per app); set groups/memberOf to send them.' },
-        session_ttl: { label: 'Session TTL (seconds)', hint: 'SessionNotOnOrAfter window in the SAML assertion. Default: 28800 (8h).' },
+        session_ttl: {
+          label: 'Session TTL (seconds)',
+          hint: 'Written into the assertion as SessionNotOnOrAfter: the latest time the SP session may last, never later than the MXID sign-in. 0 = not sent. 300–7776000. Default: 28800 (8h).',
+        },
       },
       cas: {
         service_urls: { label: 'Service URL Allow-list (CSV)' },

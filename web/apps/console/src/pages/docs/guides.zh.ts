@@ -385,7 +385,9 @@ console 端 app.\`protocol_config\` 填：
   },
   "session_ttl": 28800
 }
-\`\`\``,
+\`\`\`
+
+\`session_ttl\`（秒，默认 28800 即 8 小时）会作为 SessionNotOnOrAfter 写进断言，且不晚于用户在 MXID 的登录到期时间；设为 0 则不写。取值：0，或 300–7776000。`,
       },
       {
         title: '4. Attribute 默认输出',
@@ -1061,7 +1063,7 @@ AWS 没有说明外部 IdP 以 RelayState 送来的快捷链接是否会被 Iden
       '用 IAM Identity Center。直连 IAM 控制台联邦需要静态 Role 属性（<role_arn>,<idp_arn>），MXID 发不出来 —— 没有常量属性映射器，且角色/组 code 上限 64 字符',
       'AWS 要求 NameID 稳定：subject_strategy 用 email 或 persistent_id，别用可变用户名',
       'acs_url / sp_entity_id 从 AWS 给的 SP metadata 里抄，别手敲 —— 它们跟 region 和实例绑定',
-      '会话时长由 AWS 决定：进入账号控制台后的会话按权限集的「会话时长」（默认 1 小时，可设 1–12 小时）；AWS 访问门户的会话在 Identity Center 的 Settings → Authentication 设置（默认 8 小时）。MXID 目前不在断言里写 SessionNotOnOrAfter，所以 session_ttl 对这两者都不起作用',
+      '会话时长由 AWS 决定：进入账号控制台后的会话按权限集的「会话时长」（默认 1 小时，可设 1–12 小时）；AWS 访问门户的会话在 Identity Center 的 Settings → Authentication 设置（默认 8 小时）。MXID 会把 session_ttl 作为 SessionNotOnOrAfter 写进断言，Identity Center 取它和门户设置中较短的一个；账号控制台的会话不受影响。设为 0 则门户会话只看 AWS 的设置',
     ],
   },
 

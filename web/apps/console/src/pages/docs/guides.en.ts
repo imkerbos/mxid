@@ -463,7 +463,7 @@ On the MXID side, fill in the app's \`protocol_config\`:
 }
 \`\`\`
 
-\`acs_url\` and \`sp_entity_id\` are mandatory — they come from the SP's own metadata. \`session_ttl\` (seconds, default 28800 = 8h) is the SessionNotOnOrAfter written into the assertion.`,
+\`acs_url\` and \`sp_entity_id\` are mandatory — they come from the SP's own metadata. \`session_ttl\` (seconds, default 28800 = 8h) is written into the assertion as SessionNotOnOrAfter, capped at the end of the user's MXID sign-in; 0 omits it. Allowed: 0 or 300–7776000.`,
       },
       {
         title: '4. Default attribute output',
@@ -1221,7 +1221,7 @@ AWS does not document whether Identity Center follows a shortcut link that arriv
       'Use IAM Identity Center. Direct IAM console federation needs a static Role attribute (<role_arn>,<idp_arn>) that MXID cannot emit — there is no constant attribute mapper, and role/group codes are limited to 64 characters.',
       'AWS requires a stable NameID: subject_strategy=email or persistent_id, never a mutable username.',
       'Copy acs_url and sp_entity_id out of the AWS-provided SP metadata rather than hand-typing them — they are region- and instance-specific.',
-      'Session lengths are set in AWS: a console session in an account lasts the permission set\'s session duration (default 1 hour, 1–12 hours); the AWS access portal session is set under Identity Center Settings → Authentication (default 8 hours). MXID does not currently write SessionNotOnOrAfter into the assertion, so session_ttl affects neither.',
+      'Session lengths are set in AWS: a console session in an account lasts the permission set\'s session duration (default 1 hour, 1–12 hours); the AWS access portal session is set under Identity Center Settings → Authentication (default 8 hours). MXID writes session_ttl into the assertion as SessionNotOnOrAfter, and Identity Center keeps the shorter of that and its own access portal setting; the console session in an account is not affected. Set session_ttl to 0 to leave the portal session to AWS alone.',
     ],
   },
 

@@ -146,6 +146,7 @@ const (
 
 	// SAML app settings. Localized for the same reason as the OIDC block above.
 	NumSAMLRelayStateInvalid = 40054 // errors.appSAMLRelayState
+	NumSAMLSessionTTLInvalid = 40055 // errors.appSAMLSessionTTL
 
 	// Identity-rebind conflicts (40907-40909 were the next free numbers in the
 	// 409xx family; 40902-40906 were already taken — see the Generic Catalog
@@ -226,6 +227,7 @@ var Catalog = map[int]struct {
 	NumClientIDTaken:             {Localized, "an app with this client_id already exists"},
 	NumClientMetadataRejected:    {Localized, "client_id_metadata_url refused by the verifier"},
 	NumSAMLRelayStateInvalid:     {Localized, "default_relay_state is not an absolute https URL"},
+	NumSAMLSessionTTLInvalid:     {Localized, "session_ttl is not 0 or 300-7776000 seconds"},
 	NumBadGroupRule:        {Generic, "dynamic-group rule expression is invalid"},
 	NumInvalidClientType:   {Generic, "app client type is not valid for this operation"},
 	NumCaptchaRequired:     {Generic, "captcha required before this attempt"},

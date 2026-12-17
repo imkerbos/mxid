@@ -44,6 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- SAML assertions now carry `SessionNotOnOrAfter`, taken from the app's
+  session TTL (default 8 h) and never later than the user's MXID sign-in. The
+  setting existed before but never reached the service provider. **After
+  upgrading**, a service provider that honours the attribute ends its session
+  at that time: one that used to keep users signed in for longer now asks them
+  to go through SSO again after 8 hours, and AWS IAM Identity Center keeps the
+  shorter of this and its own access portal setting. Set an app's session TTL
+  higher to lengthen it, or to 0 to stop sending the attribute. The value must
+  be 0 or 300–7776000 seconds; saving anything else is refused.
 - The remember-me duration must be between 1 and 720 hours; saving the
   security settings with a value outside that range is refused. A value stored
   earlier above 720 hours is treated as 720.

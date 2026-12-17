@@ -49,6 +49,7 @@ export default {
     appClientIDTaken: '已有应用使用这个 client_id。',
     appCIMDRejected: '客户端元数据文档地址被拒绝:{{detail}}',
     appSAMLRelayState: '默认 RelayState 必须是完整的 https 地址,且不超过 2048 个字符。',
+    appSAMLSessionTTL: '会话 TTL 必须为 0(不发送),或 300 到 7776000 秒之间(5 分钟到 90 天)。',
     totpCodeReused: '该验证码刚使用过,请等待认证器刷新出新的 6 位验证码再试。',
     appNoLoginURL: '该应用还没有配置登录地址,无法启动。请先用浏览器扩展在其登录页录制一次登录来完成配置。',
     passwordReused: '该密码最近使用过,请换一个未用过的新密码。',
@@ -787,7 +788,10 @@ export default {
         attribute_mapping: { label: '属性映射（JSON）', hint: '用户资料字段 → SAML 属性名。留空使用内置默认。' },
         role_attribute: { label: '角色属性名', hint: '承载用户应用角色（app_roles）的多值属性名。默认 roles；按 SP 需要改为 memberOf/Role 等。' },
         group_attribute: { label: '用户组属性名', hint: '承载用户组 code 的多值属性名。留空则不发送用户组（按应用选择开启）；填 groups/memberOf 等即向该应用发送。' },
-        session_ttl: { label: '会话 TTL（秒）', hint: 'SAML 断言中的 SessionNotOnOrAfter 窗口。默认：28800（8 小时）。' },
+        session_ttl: {
+          label: '会话 TTL（秒）',
+          hint: '写入断言的 SessionNotOnOrAfter：SP 会话最晚到期时间，且不晚于 MXID 登录本身。0 表示不发送。范围 300–7776000。默认：28800（8 小时）。',
+        },
       },
       cas: {
         service_urls: { label: 'Service URL 白名单（CSV）' },
