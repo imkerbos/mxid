@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The captcha on the portal and console sign-in pages can be answered again.
+  Since 1.16.0 the captcha has 6 characters, but both input boxes still
+  stopped at 5, so every answer was rejected; users who kept refreshing then
+  hit the captcha rate limit and saw only "could not load the captcha". The
+  inputs now take 6 characters, and when the limit is hit the box says how
+  many minutes to wait.
 - The AWS guide in the console no longer says users can be SCIM-provisioned
   into IAM Identity Center or that the console session follows the assumed
   role. MXID does not sync users or groups there; they are created by hand. A

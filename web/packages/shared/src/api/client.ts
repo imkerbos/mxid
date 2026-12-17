@@ -206,7 +206,9 @@ export function createApiClient(baseURL: string): AxiosInstance {
       // body is absent (network error, non-JSON gateway page).
       const data = error.response?.data
       if (data && typeof data.code === 'number' && data.code !== 0) {
-        return Promise.reject(new ApiError(data.code, data.message, data.detail, data.traceId))
+        const apiErr = new ApiError(data.code, data.message, data.detail, data.traceId)
+        apiErr.retryAfterSeconds = parseRetryAfter(error.response?.headers?.['retry-after'])
+        return Promise.reject(apiErr)
       }
 
       // No parseable body — a gateway error page, a dropped connection, or a
@@ -244,9 +246,25 @@ export function apiErrorCode(err: unknown): number | undefined {
   return e?.response?.data?.code
 }
 
+// apiRetryAfter reads how long the server asked the caller to wait (seconds)
+// off a rejected request, or undefined when it did not say. A rate-limited
+// captcha load showed only "could not load, tap to retry", so users kept
+// tapping into a lockout they could not see the end of.
+export function apiRetryAfter(err: unknown): number | undefined {
+  return err instanceof ApiError ? err.retryAfterSeconds : undefined
+}
+
+// Only the delta-seconds form: the server never sends an HTTP-date, and a
+// value we cannot read is better shown as "later" than as a wrong number.
+function parseRetryAfter(raw: unknown): number | undefined {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) return undefined
+  return Number(raw.trim())
+}
+
 export class ApiError extends Error {
   code: number
   detail?: string
+  retryAfterSeconds?: number
   // The server stamps every response with a request id. On a 500 the message is
   // deliberately generic — the real cause is only in the server log — so this is
   // the one thing that lets an operator find it. Dropping it left the user with

@@ -233,6 +233,8 @@ export default {
     refreshCaptcha: 'Refresh captcha',
     captchaLoading: 'Loading…',
     captchaLoadFailed: 'Could not load the captcha. Tap to retry.',
+    captchaTooMany: 'Too many requests. Retry in {{minutes}} min.',
+    captchaTooManyLater: 'Too many requests. Retry later.',
     captchaClickRefresh: 'Click to refresh captcha',
     enterUserPwd: 'Please enter username and password',
     enterCaptcha: 'Please enter the captcha',

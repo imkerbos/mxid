@@ -17,6 +17,12 @@ export interface StepUpMethodInfo {
 // session whose account has a factor enrolled.
 export type StepUpProof = { code: string } | { password: string }
 
+// CAPTCHA_LENGTH must equal captchaLength in internal/domain/authn/captcha.go;
+// a Go test there reads this line and fails when they differ. The server went
+// to 6 characters while both login inputs stayed capped at 5, so the last
+// character could not be typed and every captcha answer was rejected.
+export const CAPTCHA_LENGTH = 6
+
 export const authApi = {
   // Console auth
   captcha: () =>

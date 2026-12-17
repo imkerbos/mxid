@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { authApi, externalIdpApi, ExternalIdpButtons, useAuthStore, useBootstrap, useTranslation, safeReturnPath, apiErrorCode, CODE_CAPTCHA_REQUIRED, CODE_CAPTCHA_INVALID, CODE_UNAUTHENTICATED, CODE_INVALID_MFA_CODE, CODE_ACCOUNT_LOCKED, CODE_ACCOUNT_DISABLED, CODE_ACCESS_DENIED, CODE_TOO_MANY_ATTEMPTS } from '@mxid/shared'
+import { authApi, externalIdpApi, ExternalIdpButtons, useAuthStore, useBootstrap, useTranslation, safeReturnPath, apiErrorCode, apiRetryAfter, CAPTCHA_LENGTH, CODE_CAPTCHA_REQUIRED, CODE_CAPTCHA_INVALID, CODE_UNAUTHENTICATED, CODE_INVALID_MFA_CODE, CODE_ACCOUNT_LOCKED, CODE_ACCOUNT_DISABLED, CODE_ACCESS_DENIED, CODE_TOO_MANY_ATTEMPTS } from '@mxid/shared'
 import { Checkbox } from '@mxid/shared/ui'
 import { extractMessage } from '@mxid/shared/ui/toast'
 import type { PublicIDP } from '@mxid/shared'
@@ -62,7 +62,8 @@ export default function LoginPage() {
   const [remember, setRemember] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [captchaFailed, setCaptchaFailed] = useState(false)
+  // The failure sentence to show in place of the image; '' while none.
+  const [captchaFailed, setCaptchaFailed] = useState('')
 
   // MFA challenge state — set when /auth/login returns mfa_required.
   const [mfaChallenge, setMfaChallenge] = useState('')
@@ -102,21 +103,30 @@ export default function LoginPage() {
   }, [t])
 
   const loadCaptcha = useCallback(async () => {
-    setCaptchaFailed(false)
+    setCaptchaFailed('')
     try {
       const data = await authApi.captcha()
       setCaptchaId(data.captcha_id)
       setCaptchaImage(data.captcha_image)
       setCaptchaCode('')
-    } catch {
+    } catch (err) {
       // Swallowing this left the box reading "loading…" forever. The captcha is
       // only ever fetched because the backend has made it mandatory, so a
       // failure here means the user cannot log in at all — and had no way to
       // tell that from a slow network.
       setCaptchaImage('')
-      setCaptchaFailed(true)
+      // 429 is the per-IP issuance limit. Say when it lifts: "tap to retry"
+      // only invited more taps that could not succeed before then.
+      if (apiErrorCode(err) === CODE_TOO_MANY_ATTEMPTS) {
+        const secs = apiRetryAfter(err)
+        setCaptchaFailed(secs
+          ? t('login.captchaTooMany', { minutes: Math.max(1, Math.ceil(secs / 60)) })
+          : t('login.captchaTooManyLater'))
+      } else {
+        setCaptchaFailed(t('login.captchaLoadFailed'))
+      }
     }
-  }, [])
+  }, [t])
 
   // No captcha on mount — progressive: it loads only when the backend says it's
   // required (see handleSubmit's captcha-code handling below).
@@ -326,7 +336,7 @@ export default function LoginPage() {
                   onChange={(e) => setCaptchaCode(e.target.value)}
                   className="flex-1 rounded-lg border border-white/25 bg-surface/[0.08] px-4 py-2.5 text-sm text-white placeholder:text-white/50 outline-none transition-colors focus:border-white/60 focus:bg-surface/[0.12]"
                   placeholder={t('login.captchaPlaceholder')}
-                  maxLength={5}
+                  maxLength={CAPTCHA_LENGTH}
                   autoComplete="off"
                 />
                 <div className="flex items-center gap-1.5">
@@ -344,7 +354,7 @@ export default function LoginPage() {
                       onClick={loadCaptcha}
                       className="flex h-[42px] w-[120px] cursor-pointer items-center justify-center rounded-lg border border-white/25 bg-surface/[0.08] px-1 text-center text-[10px] leading-tight text-white/60"
                     >
-                      {captchaFailed ? t('login.captchaLoadFailed') : t('login.captchaLoading')}
+                      {captchaFailed || t('login.captchaLoading')}
                     </button>
                   )}
                   <button

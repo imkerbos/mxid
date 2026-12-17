@@ -233,6 +233,8 @@ export default {
     refreshCaptcha: '刷新验证码',
     captchaLoading: '加载中...',
     captchaLoadFailed: '验证码加载失败,点击重试。',
+    captchaTooMany: '请求过于频繁,请 {{minutes}} 分钟后重试。',
+    captchaTooManyLater: '请求过于频繁,请稍后重试。',
     captchaClickRefresh: '点击刷新验证码',
     enterUserPwd: '请输入用户名和密码',
     enterCaptcha: '请输入验证码',
