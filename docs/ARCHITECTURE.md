@@ -796,6 +796,20 @@ and that default is per protocol because the value lands somewhere with a differ
 A shared app (`tenant_id IS NULL`) may not use bare `username`: two tenants' `alice` would
 collide downstream, so `Create` upgrades it to `username_suffixed`.
 
+## App roles in protocol responses
+
+`approle` resolves a user's effective roles for an app once, two ways. OIDC (`app_roles`) and CAS
+emit role **codes** (`ResolveCodes`). SAML emits `ResolveSAMLValues`: a role's optional
+`saml_value` where set, its code otherwise. The split exists because some SPs need a structured
+value the 64-character code cannot hold — AWS IAM reads `<role ARN>,<provider ARN>` pairs — and
+that value must not leak into OIDC claims. Both lists share one query (`resolveForUser`), so
+binding rules, JIT ordering and the default-role fallback cannot drift between protocols.
+
+A SAML app can also add fixed attributes (`static_attributes`). Their names may not repeat an
+attribute the app already sends; the rule is checked on save against the effective config and
+re-applied when the assertion is built, so a later mapping change drops a colliding entry instead
+of sending two attributes of one name.
+
 ## Form-fill SSO (SWA) seam
 
 CE ships the `form` application protocol type and its descriptor schema (login URL + field

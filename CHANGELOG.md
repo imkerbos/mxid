@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- SAML apps can sign users straight into AWS IAM roles, for AWS accounts where
+  IAM Identity Center is not an option. Each app role takes an optional SAML
+  value (app → Roles), sent in the SAML role attribute instead of the role
+  code — for AWS, a `<role ARN>,<provider ARN>` pair of up to 1024 characters.
+  OIDC and CAS still send the code. A user bound to roles in several accounts
+  gets AWS's role picker. The AWS guide in the console covers the setup.
+- SAML apps can add fixed attributes to every assertion (SAML settings →
+  Static Attributes), for service provider settings that are constants, such
+  as AWS's console session length. At most 20; a name may not repeat one the
+  app already sends. Saving anything else is refused with a message saying why.
+
 ## [1.17.1] — 2026-12-18
 
 ### Added

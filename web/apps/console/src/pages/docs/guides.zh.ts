@@ -428,7 +428,10 @@ console 端 app.\`protocol_config\` 填：
 
 - **JIT 临时提权的角色排在最前**（第一个 \`AttributeValue\`）。
 - 到期后该角色自动消失。SP 端按属性做权限映射（如 Jenkins SAML plugin 的 Group Attribute）。
-- 在应用的 SAML 协议配置里设 \`"role_attribute": "memberOf"\` 即可对齐目标 SP。`,
+- 在应用的 SAML 协议配置里设 \`"role_attribute": "memberOf"\` 即可对齐目标 SP。
+- 角色填了 **SAML 取值**（应用的角色页签里设置）时，发出的是这个值而不是 code，供需要结构化值的 SP 使用，例如 AWS IAM 的 \`<角色 ARN>,<提供商 ARN>\`。OIDC 和 CAS 仍发 code。
+
+**固定属性。** \`static_attributes\` 给每次断言加上固定的「属性名 → 值」，用于 SP 要求的常量设置（如 AWS 的 \`SessionDuration\`）。最多 20 条，名称不能与应用已发送的属性重名。`,
       },
       {
         title: '6. SLO（Single Logout）',
@@ -1006,15 +1009,15 @@ https://<confluence-domain>/plugins/servlet/samlconsumer
     protocol: 'saml',
     difficulty: 3,
     tags: ['AWS', 'Cloud', 'SAML'],
-    summary: '通过 SAML 联邦进 AWS。走 IAM Identity Center 是当前支持的路径。',
+    summary: '通过 SAML 联邦进 AWS：走 IAM Identity Center，或直接进各账号的 IAM 角色。',
     steps: [
       {
         title: '1. 先选对 AWS 集成模式',
-        body: `AWS 有两种 SAML 联邦模式，对 MXID 来说差别很关键：
+        body: `AWS 有两种 SAML 联邦模式，MXID 都支持，按 AWS 组织归谁管来选：
 
-**① IAM Identity Center（原 AWS SSO）—— 推荐。** 把 MXID 注册成整个 AWS Organization 的外部身份源，账号/权限集的分配由 Identity Center 自己管，SAML 断言只需标识用户是谁。MXID 现在就能直接用。
+**① IAM Identity Center（原 AWS SSO）—— 组织归你管时推荐。** 把 MXID 注册成整个组织的外部身份源，账号/权限集的分配由 Identity Center 自己管，断言只需标识用户是谁。见第 2–4 步。
 
-**② 直接 IAM SAML 联邦进控制台。** IAM 要求断言里带 \`https://aws.amazon.com/SAML/Attributes/Role\` 属性，值是字面量 \`<role_arn>,<provider_arn>\`。MXID **没有静态/常量属性映射器** —— \`attribute_mapping\` 只能投影五个用户字段（username / email / display_name / phone / avatar），而角色 / 组的 code 上限 64 字符，一对 ARN（约 85 字符）放不下。**模式 ② 当前不支持**，请用 Identity Center。`,
+**② 直接 IAM 联邦 —— 用不了 Identity Center 时**，例如账号挂在别人管理的组织下、你没有管理账号。每个账号建自己的 IAM SAML 提供商信任 MXID，断言里写明用户可以扮演哪些 IAM 角色：\`https://aws.amazon.com/SAML/Attributes/Role\` 属性，每个角色一个 \`<角色 ARN>,<提供商 ARN>\` 值。MXID 从应用角色发出这些值：每个角色把这对 ARN 填在 **SAML 取值** 里。见第 5–7 步。`,
       },
       {
         title: '2. 在 AWS 侧注册身份提供商',
@@ -1023,7 +1026,7 @@ https://<confluence-domain>/plugins/servlet/samlconsumer
 - 下载 AWS 的 *service provider metadata*（里面有 ACS URL 和 SP Entity ID，形如 \`https://<region>.signin.aws.amazon.com/platform/saml/acs/<id>\`）。
 - 上传 MXID 的 IdP metadata \`{{ISSUER}}/protocol/saml/aws/metadata\`，或直接填 metadata URL。
 
-（若确实要建裸 IAM identity provider：IAM → Identity providers → Add provider → SAML → 上传同一份 MXID metadata。但角色映射为什么走不通见第 1 步 ②。）`,
+（直接 IAM 联邦请看第 5 步。）`,
       },
       {
         title: '3. MXID 应用配置',
@@ -1058,12 +1061,69 @@ https://<子域>.awsapps.com/start/#/console?account_id=<账号 ID>&role_name=<�
 
 AWS 没有说明外部 IdP 以 RelayState 送来的快捷链接是否会被 Identity Center 采纳。如果点开后仍停在访问门户，清空这个字段即可。`,
       },
+      {
+        title: '5. 直接 IAM：在每个账号注册 MXID',
+        body: `在**每个** AWS 账号里：IAM → Identity providers → Add provider → **SAML**，起个名字（如 \`mxid\`），上传 MXID 的 metadata \`{{ISSUER}}/protocol/saml/aws-iam/metadata\`。提供商 ARN 是 \`arn:aws:iam::<账号 ID>:saml-provider/mxid\`。一个 MXID 应用可以服务所有账号：每个账号上传同一份 metadata。
+
+再建用户可以扮演的 IAM 角色（IAM → Roles → Create role → **SAML 2.0 federation**，选上面的提供商，选 *Allow programmatic and AWS Management Console access*）。生成的信任策略是：
+
+\`\`\`json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "Federated": "arn:aws:iam::<账号 ID>:saml-provider/mxid" },
+    "Action": "sts:AssumeRoleWithSAML",
+    "Condition": { "StringEquals": { "SAML:aud": "https://signin.aws.amazon.com/saml" } }
+  }]
+}
+\`\`\`
+
+metadata 里的签名证书有效期一年。在 MXID 里轮换后，要把新 metadata 重新上传到每个账号的提供商。`,
+      },
+      {
+        title: '6. 直接 IAM：MXID 应用配置',
+        body: `单独建一个 SAML 应用（如编码 \`aws-iam\`），\`protocol_config\` 如下：
+
+\`\`\`json
+{
+  "acs_url": "https://signin.aws.amazon.com/saml",
+  "sp_entity_id": "urn:amazon:webservices",
+  "role_attribute": "https://aws.amazon.com/SAML/Attributes/Role",
+  "attribute_mapping": {
+    "email": "https://aws.amazon.com/SAML/Attributes/RoleSessionName"
+  },
+  "static_attributes": {
+    "https://aws.amazon.com/SAML/Attributes/SessionDuration": "28800"
+  }
+}
+\`\`\`
+
+- \`role_attribute\` 把角色属性改成 IAM 读取的名字。
+- RoleSessionName 用用户邮箱，会作为会话名出现在 CloudTrail 里，所以每个用户都要有邮箱。
+- SessionDuration 是控制台会话时长（秒），900–43200，且不能超过角色的「最长会话时长」（默认 1 小时，要先在角色上调大）。不填则 AWS 按 1 小时。
+- AWS 取 SessionDuration 和断言里 SessionNotOnOrAfter 中较早的那个结束控制台会话。后者由 MXID 按 \`session_ttl\`（默认 8 小时）设置，且不晚于用户在 MXID 的登录到期。\`session_ttl\` 不要短于 SessionDuration。
+
+登录从 MXID 发起：在门户点开应用。`,
+      },
+      {
+        title: '7. 直接 IAM：角色和授权',
+        body: `在应用的 **角色** 页签里，每个账号的每个可扮演 IAM 角色建一个应用角色。编码起短而可读的（如 \`prod-admin\`），把 ARN 对填进 **SAML 取值**：
+
+\`\`\`
+arn:aws:iam::<账号 ID>:role/<角色名>,arn:aws:iam::<账号 ID>:saml-provider/mxid
+\`\`\`
+
+把角色绑定给用户、用户组或组织。用户绑了多个角色（同一账号或跨账号）时，登录后会看到 AWS 的角色选择页；只有一个角色就直接进。
+
+这个应用的每个角色都要填 SAML 取值：没填的角色会以编码发出，AWS 无法把它当作角色使用。OIDC 和 CAS 应用照旧发编码，SAML 取值只有 SAML 会读。`,
+      },
     ],
     notes: [
-      '用 IAM Identity Center。直连 IAM 控制台联邦需要静态 Role 属性（<role_arn>,<idp_arn>），MXID 发不出来 —— 没有常量属性映射器，且角色/组 code 上限 64 字符',
-      'AWS 要求 NameID 稳定：subject_strategy 用 email 或 persistent_id，别用可变用户名',
+      '组织归你管用 Identity Center，不归你管用直接 IAM 联邦（第 5–7 步）。两种不要混在一个 MXID 应用里：它们的 ACS 地址和 entity ID 不同',
+      'Identity Center 要求 NameID 稳定：subject_strategy 用 email 或 persistent_id，别用可变用户名',
       'acs_url / sp_entity_id 从 AWS 给的 SP metadata 里抄，别手敲 —— 它们跟 region 和实例绑定',
-      '会话时长由 AWS 决定：进入账号控制台后的会话按权限集的「会话时长」（默认 1 小时，可设 1–12 小时）；AWS 访问门户的会话在 Identity Center 的 Settings → Authentication 设置（默认 8 小时）。MXID 会把 session_ttl 作为 SessionNotOnOrAfter 写进断言，Identity Center 取它和门户设置中较短的一个；账号控制台的会话不受影响。设为 0 则门户会话只看 AWS 的设置',
+      'Identity Center 的会话时长由 AWS 决定：进入账号控制台后的会话按权限集的「会话时长」（默认 1 小时，可设 1–12 小时）；AWS 访问门户的会话在 Identity Center 的 Settings → Authentication 设置（默认 8 小时）。MXID 会把 session_ttl 作为 SessionNotOnOrAfter 写进断言，Identity Center 取它和门户设置中较短的一个；账号控制台的会话不受影响。设为 0 则门户会话只看 AWS 的设置',
     ],
   },
 

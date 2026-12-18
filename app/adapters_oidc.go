@@ -98,6 +98,12 @@ func (a *oidcAppRolesAdapter) ResolveAppRoles(ctx context.Context, userID, appID
 	return a.svc.ResolveCodes(ctx, userID, appID, tenantID)
 }
 
+// ResolveAppRoleSAMLValues serves the SAML bridge, which emits a role's
+// saml_value in place of its code where one is set.
+func (a *oidcAppRolesAdapter) ResolveAppRoleSAMLValues(ctx context.Context, userID, appID, tenantID int64) ([]string, error) {
+	return a.svc.ResolveSAMLValues(ctx, userID, appID, tenantID)
+}
+
 type accessMatcher struct{ app *bootstrap.App }
 
 func newAccessMatcher(app *bootstrap.App) *accessMatcher { return &accessMatcher{app: app} }

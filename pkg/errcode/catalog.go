@@ -145,8 +145,9 @@ const (
 	NumClientMetadataRejected    = 40053 // errors.appCIMDRejected — detail carries the verifier's reason
 
 	// SAML app settings. Localized for the same reason as the OIDC block above.
-	NumSAMLRelayStateInvalid = 40054 // errors.appSAMLRelayState
-	NumSAMLSessionTTLInvalid = 40055 // errors.appSAMLSessionTTL
+	NumSAMLRelayStateInvalid       = 40054 // errors.appSAMLRelayState
+	NumSAMLSessionTTLInvalid       = 40055 // errors.appSAMLSessionTTL
+	NumSAMLStaticAttributesInvalid = 40056 // errors.appSAMLStaticAttributes
 
 	// Identity-rebind conflicts (40907-40909 were the next free numbers in the
 	// 409xx family; 40902-40906 were already taken — see the Generic Catalog
@@ -213,24 +214,25 @@ var Catalog = map[int]struct {
 	NumPasswordNeedDigit:   {Localized, "new password needs a digit"},
 	NumPasswordNeedSpecial: {Localized, "new password needs a special character"},
 
-	NumResourceAllowlistInvalid:  {Localized, "resource_server_ids names resource servers the app may not hold"},
-	NumResourceLifetimeInvalid:   {Localized, "resource_access_token_lifetime out of range"},
-	NumJWTAccessTokenInvalid:     {Localized, "jwt_access_token is not a boolean"},
-	NumReservedClaimName:         {Localized, "a claim mapper emits a reserved claim"},
-	NumResourceNeedsJWT:          {Localized, "resource_server_ids requires jwt_access_token"},
-	NumExchangeSubjectsInvalid:   {Localized, "exchange_subject_resource_ids names resource servers the app may not hold"},
-	NumTokenExchangeInvalid:      {Localized, "token_exchange_enabled is not a boolean"},
-	NumTokenExchangeNeeds:        {Localized, "token exchange needs client_secret_basic and both resource lists"},
-	NumExchangeScopeMapInvalid:   {Localized, "exchange_scope_map malformed or names undeclared scopes"},
-	NumClientMetadataNeedsNative: {Localized, "client_id_metadata_url needs an OIDC native client"},
-	NumClientMetadataDisabled:    {Localized, "client metadata documents are not enabled"},
-	NumClientIDTaken:             {Localized, "an app with this client_id already exists"},
-	NumClientMetadataRejected:    {Localized, "client_id_metadata_url refused by the verifier"},
-	NumSAMLRelayStateInvalid:     {Localized, "default_relay_state is not an absolute https URL"},
-	NumSAMLSessionTTLInvalid:     {Localized, "session_ttl is not 0 or 300-7776000 seconds"},
-	NumBadGroupRule:        {Generic, "dynamic-group rule expression is invalid"},
-	NumInvalidClientType:   {Generic, "app client type is not valid for this operation"},
-	NumCaptchaRequired:     {Generic, "captcha required before this attempt"},
+	NumResourceAllowlistInvalid:    {Localized, "resource_server_ids names resource servers the app may not hold"},
+	NumResourceLifetimeInvalid:     {Localized, "resource_access_token_lifetime out of range"},
+	NumJWTAccessTokenInvalid:       {Localized, "jwt_access_token is not a boolean"},
+	NumReservedClaimName:           {Localized, "a claim mapper emits a reserved claim"},
+	NumResourceNeedsJWT:            {Localized, "resource_server_ids requires jwt_access_token"},
+	NumExchangeSubjectsInvalid:     {Localized, "exchange_subject_resource_ids names resource servers the app may not hold"},
+	NumTokenExchangeInvalid:        {Localized, "token_exchange_enabled is not a boolean"},
+	NumTokenExchangeNeeds:          {Localized, "token exchange needs client_secret_basic and both resource lists"},
+	NumExchangeScopeMapInvalid:     {Localized, "exchange_scope_map malformed or names undeclared scopes"},
+	NumClientMetadataNeedsNative:   {Localized, "client_id_metadata_url needs an OIDC native client"},
+	NumClientMetadataDisabled:      {Localized, "client metadata documents are not enabled"},
+	NumClientIDTaken:               {Localized, "an app with this client_id already exists"},
+	NumClientMetadataRejected:      {Localized, "client_id_metadata_url refused by the verifier"},
+	NumSAMLRelayStateInvalid:       {Localized, "default_relay_state is not an absolute https URL"},
+	NumSAMLSessionTTLInvalid:       {Localized, "session_ttl is not 0 or 300-7776000 seconds"},
+	NumSAMLStaticAttributesInvalid: {Localized, "static_attributes has an invalid or colliding entry"},
+	NumBadGroupRule:                {Generic, "dynamic-group rule expression is invalid"},
+	NumInvalidClientType:           {Generic, "app client type is not valid for this operation"},
+	NumCaptchaRequired:             {Generic, "captcha required before this attempt"},
 
 	40020: {Generic, "access: eligibility definition invalid"},
 	40021: {Generic, "access: request not allowed by eligibility"},

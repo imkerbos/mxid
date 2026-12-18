@@ -17,6 +17,7 @@ type SAMLConfig struct {
 	AttributeMapping   map[string]string `json:"attribute_mapping"`   // user attr -> SAML attribute name
 	RoleAttribute      string            `json:"role_attribute"`      // multi-value attribute name carrying the user's app roles (JIT-first). Default "roles"; set "groups"/"memberOf"/"Role" to match the SP.
 	GroupAttribute     string            `json:"group_attribute"`     // multi-value attribute name carrying the user's group codes. Empty (default) = groups NOT emitted (opt-in per app); set e.g. "groups"/"memberOf" to send them.
+	StaticAttributes   map[string]string `json:"static_attributes"`   // fixed attribute name -> value added to every assertion (e.g. an SP's session length). See ValidateStaticAttributes.
 	DefaultRelayState  string            `json:"default_relay_state"` // RelayState sent on an IdP-initiated launch that carries none (e.g. a deep link into the SP). Empty = none. See ValidateDefaultRelayState.
 	SessionTTL         int               `json:"session_ttl"`         // seconds, default 28800 (8h)
 	DigestAlgorithm    string            `json:"digest_algorithm"`    // sha256

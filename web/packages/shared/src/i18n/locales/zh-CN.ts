@@ -50,6 +50,7 @@ export default {
     appCIMDRejected: '客户端元数据文档地址被拒绝:{{detail}}',
     appSAMLRelayState: '默认 RelayState 必须是完整的 https 地址,且不超过 2048 个字符。',
     appSAMLSessionTTL: '会话 TTL 必须为 0(不发送),或 300 到 7776000 秒之间(5 分钟到 90 天)。',
+    appSAMLStaticAttributes: '固定属性:最多 20 条;名称不超过 256、值不超过 1024 个字符,不能为空,不能有控制字符或首尾空格;名称不能与应用已发送的属性重名(属性映射、角色属性、用户组属性、tenant_code、username)。',
     totpCodeReused: '该验证码刚使用过,请等待认证器刷新出新的 6 位验证码再试。',
     appNoLoginURL: '该应用还没有配置登录地址,无法启动。请先用浏览器扩展在其登录页录制一次登录来完成配置。',
     passwordReused: '该密码最近使用过,请换一个未用过的新密码。',
@@ -790,6 +791,10 @@ export default {
         attribute_mapping: { label: '属性映射（JSON）', hint: '用户资料字段 → SAML 属性名。留空使用内置默认。' },
         role_attribute: { label: '角色属性名', hint: '承载用户应用角色（app_roles）的多值属性名。默认 roles；按 SP 需要改为 memberOf/Role 等。' },
         group_attribute: { label: '用户组属性名', hint: '承载用户组 code 的多值属性名。留空则不发送用户组（按应用选择开启）；填 groups/memberOf 等即向该应用发送。' },
+        static_attributes: {
+          label: '固定属性（JSON）',
+          hint: '属性名 → 固定值，每次断言都带上，用于 SP 要求的常量设置，例如 {"https://aws.amazon.com/SAML/Attributes/SessionDuration":"28800"}。最多 20 条。',
+        },
         session_ttl: {
           label: '会话 TTL（秒）',
           hint: '写入断言的 SessionNotOnOrAfter：SP 会话最晚到期时间，且不晚于 MXID 登录本身。0 表示不发送。范围 300–7776000。默认：28800（8 小时）。',
@@ -896,6 +901,8 @@ export default {
       editRole: '编辑角色',
       codeLabel: '编码 (code) *',
       codeHint: 'SP 端 role_attribute_path 读取的值，例如 admin / editor / viewer',
+      samlValueLabel: 'SAML 取值',
+      samlValueHint: '可选。SAML 角色属性里用它代替编码，例如 AWS IAM 的「角色 ARN,提供商 ARN」。OIDC 和 CAS 仍发送编码。留空则发送编码。',
       nameLabel: '名称 (name) *',
       namePlaceholder: '管理员',
       descLabel: '描述',

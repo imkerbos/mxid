@@ -30,17 +30,21 @@ const (
 // AppRole is one role within an app OR app-group. CHECK constraint
 // guarantees exactly one of AppID / AppGroupID is set.
 type AppRole struct {
-	ID          int64     `gorm:"column:id;primaryKey" json:"id,string"`
-	AppID       *int64    `gorm:"column:app_id" json:"app_id,omitempty,string"`
-	AppGroupID  *int64    `gorm:"column:app_group_id" json:"app_group_id,omitempty,string"`
-	TenantID    int64     `gorm:"column:tenant_id;not null;default:0" json:"tenant_id,string"`
-	Code        string    `gorm:"column:code;size:64;not null" json:"code"`
-	Name        string    `gorm:"column:name;size:128;not null" json:"name"`
-	Description *string   `gorm:"column:description" json:"description,omitempty"`
-	IsDefault   bool      `gorm:"column:is_default;not null;default:false" json:"is_default"`
-	SortOrder   int       `gorm:"column:sort_order;not null;default:0" json:"sort_order"`
-	CreatedAt   time.Time `gorm:"column:created_at;not null" json:"created_at"`
-	CreatedBy   *int64    `gorm:"column:created_by" json:"created_by,string,omitempty"`
+	ID          int64   `gorm:"column:id;primaryKey" json:"id,string"`
+	AppID       *int64  `gorm:"column:app_id" json:"app_id,omitempty,string"`
+	AppGroupID  *int64  `gorm:"column:app_group_id" json:"app_group_id,omitempty,string"`
+	TenantID    int64   `gorm:"column:tenant_id;not null;default:0" json:"tenant_id,string"`
+	Code        string  `gorm:"column:code;size:64;not null" json:"code"`
+	Name        string  `gorm:"column:name;size:128;not null" json:"name"`
+	Description *string `gorm:"column:description" json:"description,omitempty"`
+	// SAMLValue replaces Code in a SAML assertion's role attribute when set.
+	// AWS IAM federation needs "<role ARN>,<provider ARN>" there, which the
+	// 64-character code cannot hold. OIDC and CAS keep emitting the code.
+	SAMLValue *string   `gorm:"column:saml_value;size:1024" json:"saml_value,omitempty"`
+	IsDefault bool      `gorm:"column:is_default;not null;default:false" json:"is_default"`
+	SortOrder int       `gorm:"column:sort_order;not null;default:0" json:"sort_order"`
+	CreatedAt time.Time `gorm:"column:created_at;not null" json:"created_at"`
+	CreatedBy *int64    `gorm:"column:created_by" json:"created_by,string,omitempty"`
 }
 
 func (AppRole) TableName() string { return "mxid_app_role" }

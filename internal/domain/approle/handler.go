@@ -120,6 +120,7 @@ type createRoleBody struct {
 	Code        string `json:"code" binding:"required"`
 	Name        string `json:"name" binding:"required"`
 	Description string `json:"description"`
+	SAMLValue   string `json:"saml_value"`
 	IsDefault   bool   `json:"is_default"`
 	SortOrder   int    `json:"sort_order"`
 }
@@ -140,6 +141,7 @@ func (h *Handler) createRoleForApp(c *gin.Context) {
 		Code:        body.Code,
 		Name:        body.Name,
 		Description: body.Description,
+		SAMLValue:   body.SAMLValue,
 		IsDefault:   body.IsDefault,
 		SortOrder:   body.SortOrder,
 		CreatedBy:   h.userID(c),
@@ -167,6 +169,7 @@ func (h *Handler) createRoleForAppGroup(c *gin.Context) {
 		Code:        body.Code,
 		Name:        body.Name,
 		Description: body.Description,
+		SAMLValue:   body.SAMLValue,
 		IsDefault:   body.IsDefault,
 		SortOrder:   body.SortOrder,
 		CreatedBy:   h.userID(c),
@@ -181,6 +184,7 @@ func (h *Handler) createRoleForAppGroup(c *gin.Context) {
 type updateRoleBody struct {
 	Name        *string `json:"name"`
 	Description *string `json:"description"`
+	SAMLValue   *string `json:"saml_value"`
 	IsDefault   *bool   `json:"is_default"`
 	SortOrder   *int    `json:"sort_order"`
 }
@@ -200,6 +204,7 @@ func (h *Handler) updateRole(c *gin.Context) {
 		TenantID:    h.tenantID(c),
 		Name:        body.Name,
 		Description: body.Description,
+		SAMLValue:   body.SAMLValue,
 		IsDefault:   body.IsDefault,
 		SortOrder:   body.SortOrder,
 	})

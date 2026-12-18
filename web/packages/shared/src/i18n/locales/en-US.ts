@@ -47,6 +47,7 @@ export default {
     appCIMDRejected: 'Client metadata document URL refused: {{detail}}',
     appSAMLRelayState: 'Default RelayState must be an absolute https URL of at most 2048 characters.',
     appSAMLSessionTTL: 'Session TTL must be 0 (not sent) or between 300 and 7776000 seconds (5 minutes to 90 days).',
+    appSAMLStaticAttributes: 'Static attributes: at most 20 entries; names up to 256 and values up to 1024 characters, not empty, no control characters or leading/trailing spaces; a name may not repeat one the app already sends (mapped attributes, role or group attribute, tenant_code, username).',
     totpCodeReused: 'That code was just used. Wait for your authenticator to show the next 6-digit code and try again.',
     appNoLoginURL: 'This app has no login URL configured yet, so it cannot be launched. Record a login on its sign-in page with the browser extension to set it up first.',
     passwordReused: 'This password was used recently. Please choose a new one you haven\'t used before.',
@@ -790,6 +791,10 @@ export default {
         attribute_mapping: { label: 'Attribute Mapping (JSON)', hint: 'User profile field → SAML attribute name. Empty = built-in defaults.' },
         role_attribute: { label: 'Role Attribute', hint: 'Multi-value attribute carrying the user app roles (app_roles). Default roles; rename to memberOf/Role to match the SP.' },
         group_attribute: { label: 'Group Attribute', hint: 'Multi-value attribute carrying the user group codes. Empty = groups NOT sent (opt-in per app); set groups/memberOf to send them.' },
+        static_attributes: {
+          label: 'Static Attributes (JSON)',
+          hint: 'Fixed attribute name → value added to every assertion, for SP settings that are constants, e.g. {"https://aws.amazon.com/SAML/Attributes/SessionDuration":"28800"}. At most 20.',
+        },
         session_ttl: {
           label: 'Session TTL (seconds)',
           hint: 'Written into the assertion as SessionNotOnOrAfter: the latest time the SP session may last, never later than the MXID sign-in. 0 = not sent. 300–7776000. Default: 28800 (8h).',
@@ -896,6 +901,8 @@ export default {
       editRole: 'Edit role',
       codeLabel: 'Code *',
       codeHint: 'Value the SP reads via role_attribute_path, e.g. admin / editor / viewer',
+      samlValueLabel: 'SAML value',
+      samlValueHint: 'Optional. Sent in the SAML role attribute instead of the code, e.g. an AWS IAM "<role ARN>,<provider ARN>" pair. OIDC and CAS still send the code. Empty = send the code.',
       nameLabel: 'Name *',
       namePlaceholder: 'Administrator',
       descLabel: 'Description',

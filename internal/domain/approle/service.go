@@ -160,6 +160,7 @@ type CreateRoleRequest struct {
 	Code        string
 	Name        string
 	Description string
+	SAMLValue   string
 	IsDefault   bool
 	SortOrder   int
 	CreatedBy   *int64
@@ -175,6 +176,10 @@ func (s *Service) CreateRole(ctx context.Context, req CreateRoleRequest) (*AppRo
 	if req.Name == "" {
 		return nil, fmt.Errorf("%w: name required", ErrInvalidRole)
 	}
+	samlValue, err := normalizeSAMLValue(req.SAMLValue)
+	if err != nil {
+		return nil, err
+	}
 	// Referenced-entity guard: the parent app/app-group id is an untrusted path
 	// param. Prove it lives in the caller's tenant before stamping it into the
 	// new app-role (cross-tenant parent 404s via the tenant-scoped validator).
@@ -188,6 +193,7 @@ func (s *Service) CreateRole(ctx context.Context, req CreateRoleRequest) (*AppRo
 		TenantID:   req.TenantID,
 		Code:       req.Code,
 		Name:       req.Name,
+		SAMLValue:  samlValue,
 		IsDefault:  req.IsDefault,
 		SortOrder:  req.SortOrder,
 		CreatedBy:  req.CreatedBy,
@@ -200,7 +206,7 @@ func (s *Service) CreateRole(ctx context.Context, req CreateRoleRequest) (*AppRo
 	}
 	s.publish(req.TenantID)
 	s.auditPublish(ctx, event.AppRoleCreated, r.TenantID, r.AppID, r.AppGroupID, map[string]any{
-		"role_id": r.ID, "code": r.Code, "name": r.Name,
+		"role_id": r.ID, "code": r.Code, "name": r.Name, "saml_value": derefString(r.SAMLValue),
 	})
 	return r, nil
 }
@@ -210,8 +216,10 @@ type UpdateRoleRequest struct {
 	TenantID    int64
 	Name        *string
 	Description *string
-	IsDefault   *bool
-	SortOrder   *int
+	// SAMLValue nil = unchanged; "" = clear the override.
+	SAMLValue *string
+	IsDefault *bool
+	SortOrder *int
 }
 
 func (s *Service) UpdateRole(ctx context.Context, req UpdateRoleRequest) (*AppRole, error) {
@@ -229,6 +237,13 @@ func (s *Service) UpdateRole(ctx context.Context, req UpdateRoleRequest) (*AppRo
 		desc := *req.Description
 		role.Description = &desc
 	}
+	if req.SAMLValue != nil {
+		v, err := normalizeSAMLValue(*req.SAMLValue)
+		if err != nil {
+			return nil, err
+		}
+		role.SAMLValue = v
+	}
 	if req.IsDefault != nil {
 		role.IsDefault = *req.IsDefault
 	}
@@ -240,7 +255,7 @@ func (s *Service) UpdateRole(ctx context.Context, req UpdateRoleRequest) (*AppRo
 	}
 	s.publish(role.TenantID)
 	s.auditPublish(ctx, event.AppRoleUpdated, role.TenantID, role.AppID, role.AppGroupID, map[string]any{
-		"role_id": role.ID, "code": role.Code, "name": role.Name,
+		"role_id": role.ID, "code": role.Code, "name": role.Name, "saml_value": derefString(role.SAMLValue),
 	})
 	return role, nil
 }
@@ -351,6 +366,12 @@ func (s *Service) ListBindingsBySubject(ctx context.Context, subjectType string,
 
 func (s *Service) ResolveCodes(ctx context.Context, userID, appID, tenantID int64) ([]string, error) {
 	return s.repo.ResolveCodesForUser(ctx, userID, appID, tenantID)
+}
+
+// ResolveSAMLValues is ResolveCodes for a SAML assertion: a role with a
+// saml_value contributes that value instead of its code.
+func (s *Service) ResolveSAMLValues(ctx context.Context, userID, appID, tenantID int64) ([]string, error) {
+	return s.repo.ResolveSAMLValuesForUser(ctx, userID, appID, tenantID)
 }
 
 // GetRole exposes the single-row fetch for handlers that need to

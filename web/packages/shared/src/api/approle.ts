@@ -8,6 +8,9 @@ export interface AppRole {
   code: string
   name: string
   description?: string
+  // Sent in a SAML role attribute instead of code when set (e.g. an AWS
+  // "<role ARN>,<provider ARN>" pair). OIDC and CAS always send code.
+  saml_value?: string
   is_default: boolean
   sort_order: number
   created_at: string
@@ -64,14 +67,14 @@ export const appRoleApi = {
   createRole: (
     owner: AppRoleOwner,
     ownerId: string | number,
-    body: { code: string; name: string; description?: string; is_default?: boolean; sort_order?: number },
+    body: { code: string; name: string; description?: string; saml_value?: string; is_default?: boolean; sort_order?: number },
   ) =>
     client.post<ApiResponse<AppRole>>(`${basePath(owner, ownerId)}/roles`, body).then(r => r.data.data),
   updateRole: (
     owner: AppRoleOwner,
     ownerId: string | number,
     roleId: string,
-    body: { name?: string; description?: string; is_default?: boolean; sort_order?: number },
+    body: { name?: string; description?: string; saml_value?: string; is_default?: boolean; sort_order?: number },
   ) =>
     client.put<ApiResponse<AppRole>>(`${basePath(owner, ownerId)}/roles/${roleId}`, body).then(r => r.data.data),
   deleteRole: (owner: AppRoleOwner, ownerId: string | number, roleId: string) =>

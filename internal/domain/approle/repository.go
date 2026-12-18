@@ -35,6 +35,10 @@ type Repository interface {
 	// for the given user against an app at /token time.
 	ResolveCodesForUser(ctx context.Context, userID, appID, tenantID int64) ([]string, error)
 
+	// ResolveSAMLValuesForUser is ResolveCodesForUser with each role's
+	// saml_value in place of its code where one is set.
+	ResolveSAMLValuesForUser(ctx context.Context, userID, appID, tenantID int64) ([]string, error)
+
 	// MemberAppIDs returns the app_ids belonging to an app-group. Used by
 	// the app-group role aggregation view in the console.
 	MemberAppIDs(ctx context.Context, groupID int64) ([]int64, error)
@@ -165,6 +169,24 @@ func (r *repo) DeleteBinding(ctx context.Context, id, tenantID int64) error {
 // NULL expires_at = permanent binding (unchanged behavior).
 // Empty result → fall back to default role of the app (app-level priority).
 func (r *repo) ResolveCodesForUser(ctx context.Context, userID, appID, tenantID int64) ([]string, error) {
+	return r.resolveForUser(ctx, roleCodeExpr, userID, appID, tenantID)
+}
+
+func (r *repo) ResolveSAMLValuesForUser(ctx context.Context, userID, appID, tenantID int64) ([]string, error) {
+	return r.resolveForUser(ctx, roleSAMLValueExpr, userID, appID, tenantID)
+}
+
+// The column a role contributes to a resolved list. Fixed SQL fragments, never
+// built from input; ar is the mxid_app_role alias in both queries below.
+const (
+	roleCodeExpr      = "ar.code"
+	roleSAMLValueExpr = "COALESCE(NULLIF(ar.saml_value, ''), ar.code)"
+)
+
+// resolveForUser holds the binding resolution both lists share; valueExpr
+// picks what each matched role contributes. Rows are grouped by that value, so
+// two roles emitting the same value appear once.
+func (r *repo) resolveForUser(ctx context.Context, valueExpr string, userID, appID, tenantID int64) ([]string, error) {
 	// activeBindingSQL filters out expired and revoked time-bound bindings.
 	// Uses no extra query params (NOW() is a SQL function call, not a placeholder).
 	const activeBindingSQL = ` AND b.status = 1 AND (b.expires_at IS NULL OR b.expires_at > NOW()) `
@@ -204,7 +226,7 @@ func (r *repo) ResolveCodesForUser(ctx context.Context, userID, appID, tenantID 
 SELECT code, MIN(sort_order) AS sort_order, BOOL_OR(is_jit) AS is_jit
 FROM (
     (
-        SELECT ar.code, ar.sort_order, (b.expires_at IS NOT NULL) AS is_jit
+        SELECT ` + valueExpr + ` AS code, ar.sort_order, (b.expires_at IS NOT NULL) AS is_jit
         FROM mxid_app_role_binding b
         INNER JOIN mxid_app_role ar ON ar.id = b.app_role_id
         WHERE b.app_id = ? AND b.tenant_id IN (?, 0)` + activeBindingSQL + `
@@ -212,7 +234,7 @@ FROM (
     )
     UNION ALL
     (
-        SELECT ar.code, ar.sort_order, (b.expires_at IS NOT NULL) AS is_jit
+        SELECT ` + valueExpr + ` AS code, ar.sort_order, (b.expires_at IS NOT NULL) AS is_jit
         FROM mxid_app_role_binding b
         INNER JOIN mxid_app_role ar ON ar.id = b.app_role_id
         INNER JOIN mxid_app_group_rel rel ON rel.group_id = b.app_group_id
@@ -239,8 +261,8 @@ ORDER BY is_jit DESC, sort_order ASC, code ASC`
 	if len(rows) == 0 {
 		// Fall back: default role on the app itself, then on any group it belongs to.
 		var defaultCode string
-		const dq = `
-SELECT code FROM mxid_app_role
+		dq := `
+SELECT ` + valueExpr + ` FROM mxid_app_role ar
 WHERE tenant_id = ? AND is_default = TRUE
   AND (
     app_id = ?

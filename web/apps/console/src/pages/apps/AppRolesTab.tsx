@@ -16,6 +16,9 @@ import type {
 import { Field, Input, Select, Button, Checkbox, Textarea, ConfirmDialog } from '../../components/ui'
 import { toast, extractMessage } from '../../components/ui/toast'
 
+// Mirrors approle.MaxSAMLValueLen; the server enforces it, this only stops typing.
+const SAML_VALUE_MAX = 1024
+
 export default function AppRolesTab({
   owner = 'app',
   ownerId,
@@ -131,6 +134,9 @@ export default function AppRolesTab({
                     )}
                   </div>
                   <div className="mt-0.5 truncate font-mono text-xs text-faint">{r.code}</div>
+                  {r.saml_value && (
+                    <div className="mt-0.5 truncate font-mono text-xs text-faint" title={r.saml_value}>SAML: {r.saml_value}</div>
+                  )}
                   {r.description && (
                     <p className="mt-1 line-clamp-2 text-xs text-muted">{r.description}</p>
                   )}
@@ -280,6 +286,7 @@ function RoleForm({
   const [code, setCode] = useState(editing?.code ?? '')
   const [name, setName] = useState(editing?.name ?? '')
   const [description, setDescription] = useState(editing?.description ?? '')
+  const [samlValue, setSamlValue] = useState(editing?.saml_value ?? '')
   const [isDefault, setIsDefault] = useState(editing?.is_default ?? false)
   const [sortOrder, setSortOrder] = useState(editing?.sort_order ?? 0)
   const [saving, setSaving] = useState(false)
@@ -289,9 +296,9 @@ function RoleForm({
     setSaving(true)
     try {
       if (editing) {
-        await appRoleApi.updateRole(owner, ownerId, editing.id, { name, description, is_default: isDefault, sort_order: sortOrder })
+        await appRoleApi.updateRole(owner, ownerId, editing.id, { name, description, saml_value: samlValue, is_default: isDefault, sort_order: sortOrder })
       } else {
-        await appRoleApi.createRole(owner, ownerId, { code, name, description, is_default: isDefault, sort_order: sortOrder })
+        await appRoleApi.createRole(owner, ownerId, { code, name, description, saml_value: samlValue, is_default: isDefault, sort_order: sortOrder })
       }
       toast.success(t("common.success"))
       onSaved()
@@ -315,6 +322,9 @@ function RoleForm({
           </Field>
           <Field label={t('apps.roles.descLabel')}>
             <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} />
+          </Field>
+          <Field label={t('apps.roles.samlValueLabel')} hint={t('apps.roles.samlValueHint')}>
+            <Input value={samlValue} onChange={(e) => setSamlValue(e.target.value)} maxLength={SAML_VALUE_MAX} className="font-mono" />
           </Field>
           <Field label={t('apps.roles.sortLabel')}>
             <Input type="number" value={sortOrder} onChange={(e) => setSortOrder(Number(e.target.value))} />

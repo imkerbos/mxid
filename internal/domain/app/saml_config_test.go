@@ -158,3 +158,64 @@ func TestSAMLSessionTTL_RefusedOnPatch(t *testing.T) {
 		t.Fatal("refused session_ttl reached storage")
 	}
 }
+
+func TestValidateSAMLConfig_StaticAttributes(t *testing.T) {
+	duration := "https://aws.amazon.com/SAML/Attributes/SessionDuration"
+	awsRole := "https://aws.amazon.com/SAML/Attributes/Role"
+	cases := []struct {
+		name    string
+		cfg     map[string]any
+		wantErr bool
+	}{
+		{"aws session duration", map[string]any{"static_attributes": map[string]any{duration: "28800"}}, false},
+		{"nil removes it", map[string]any{"static_attributes": nil}, false},
+		{"empty object", map[string]any{"static_attributes": map[string]any{}}, false},
+		{"not an object", map[string]any{"static_attributes": "x=1"}, true},
+		{"non-string value", map[string]any{"static_attributes": map[string]any{duration: 28800.0}}, true},
+		{"collides with a default mapping", map[string]any{"static_attributes": map[string]any{"mail": "x"}}, true},
+		{"collides with the role attribute named in the same config", map[string]any{
+			"role_attribute": awsRole, "static_attributes": map[string]any{awsRole: "x"},
+		}, true},
+		{"name freed by the mapping in the same config", map[string]any{
+			"attribute_mapping": map[string]any{"email": "email"}, "static_attributes": map[string]any{"mail": "x"},
+		}, false},
+		{"malformed mapping is a static_attributes refusal only when both are present", map[string]any{
+			"attribute_mapping": "oops", "static_attributes": map[string]any{"x": "1"},
+		}, true},
+		{"malformed mapping alone is not checked here", map[string]any{"attribute_mapping": "oops"}, false},
+	}
+	for _, tc := range cases {
+		err := validateSAMLConfig(ProtocolSAML, tc.cfg)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s: err = %v, wantErr %v", tc.name, err, tc.wantErr)
+		}
+		if err != nil && !errors.Is(err, ErrBadSAMLStaticAttributes) {
+			t.Errorf("%s: err = %v, want ErrBadSAMLStaticAttributes", tc.name, err)
+		}
+	}
+	code, ok := errcode.Lookup(ErrBadSAMLStaticAttributes)
+	if !ok || code.HTTP != 400 || code.Num != errcode.NumSAMLStaticAttributesInvalid {
+		t.Fatalf("mapped to %+v (ok=%v), want 400/%d", code, ok, errcode.NumSAMLStaticAttributesInvalid)
+	}
+}
+
+// A PATCH that only renames the role attribute is checked against the static
+// attributes already stored: the merged config is what the handler will read.
+func TestSAMLStaticAttributes_PatchCheckedAgainstStoredConfig(t *testing.T) {
+	ctx := context.Background()
+	repo := &samlConfigRepo{stored: []byte(`{"acs_url":"https://sp.example/acs","static_attributes":{"Role":"x"}}`)}
+	svc := NewService(repo, nil, event.NewBus(zap.NewNop()))
+
+	if err := svc.PatchProtocolConfig(ctx, 1, map[string]any{"role_attribute": "Role"}); !errors.Is(err, ErrBadSAMLStaticAttributes) {
+		t.Fatalf("PatchProtocolConfig: err = %v, want ErrBadSAMLStaticAttributes", err)
+	}
+	if err := svc.UpdateProtocolConfig(ctx, 1, map[string]any{"static_attributes": map[string]any{"mail": "x"}}); !errors.Is(err, ErrBadSAMLStaticAttributes) {
+		t.Fatalf("UpdateProtocolConfig: err = %v, want ErrBadSAMLStaticAttributes", err)
+	}
+	if repo.writes != 0 {
+		t.Fatalf("a refused config reached storage (%d writes)", repo.writes)
+	}
+	if err := svc.PatchProtocolConfig(ctx, 1, map[string]any{"role_attribute": "https://aws.amazon.com/SAML/Attributes/Role"}); err != nil {
+		t.Fatalf("non-colliding PatchProtocolConfig: %v", err)
+	}
+}

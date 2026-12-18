@@ -29,11 +29,11 @@ import (
 	"go.uber.org/zap"
 )
 
-// AppRoleResolver returns a user's effective app-role codes for an app, ordered
-// with JIT (time-bound) elevations first — see approle.Service.ResolveCodes.
-// Structurally identical to the OIDC resolver so the same adapter serves both.
+// AppRoleResolver returns the values a user's effective app roles put into the
+// role attribute, ordered with JIT (time-bound) elevations first: each role's
+// saml_value where set, else its code — see approle.Service.ResolveSAMLValues.
 type AppRoleResolver interface {
-	ResolveAppRoles(ctx context.Context, userID, appID, tenantID int64) ([]string, error)
+	ResolveAppRoleSAMLValues(ctx context.Context, userID, appID, tenantID int64) ([]string, error)
 }
 
 // AccessChecker reports whether a user may access an app under its access
@@ -396,7 +396,7 @@ func (h *Handler) processSSO(c *gin.Context, appCode, requestID, relayState stri
 	// attribute. Best-effort: a lookup failure just omits the role attribute.
 	var roleCodes []string
 	if h.appRoles != nil {
-		roleCodes, _ = h.appRoles.ResolveAppRoles(c.Request.Context(), ssoSess.UserID, app.ID, ssoSess.TenantID)
+		roleCodes, _ = h.appRoles.ResolveAppRoleSAMLValues(c.Request.Context(), ssoSess.UserID, app.ID, ssoSess.TenantID)
 	}
 
 	// User group codes → emitted as a multi-value attribute, but ONLY when the
@@ -428,8 +428,9 @@ func multiValueAttr(name string, values []string) crewjam.Attribute {
 // buildResponseAttributes assembles the SAML AttributeStatement contents: the
 // mapped user attributes, plus the app-role attribute (always, default name
 // "roles") and — only when the app opted in by naming a GroupAttribute — the
-// user-group attribute. Roles and groups are independent multi-value
-// attributes, so an SP receives both when groups are enabled.
+// user-group attribute, then the app's static attributes. Roles and groups are
+// independent multi-value attributes, so an SP receives both when groups are
+// enabled.
 func buildResponseAttributes(samlCfg *SAMLConfig, attrs map[string]string, roleCodes, groupCodes []string) []crewjam.Attribute {
 	out := attrsToCrewjam(attrs)
 	if len(roleCodes) > 0 {
@@ -441,6 +442,9 @@ func buildResponseAttributes(samlCfg *SAMLConfig, attrs map[string]string, roleC
 	}
 	if len(groupCodes) > 0 && samlCfg.GroupAttribute != "" {
 		out = append(out, multiValueAttr(samlCfg.GroupAttribute, groupCodes))
+	}
+	for _, kv := range staticAttributePairs(samlCfg) {
+		out = append(out, multiValueAttr(kv[0], []string{kv[1]}))
 	}
 	return out
 }

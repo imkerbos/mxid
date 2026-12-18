@@ -120,6 +120,7 @@ const LOCALIZED_CODES: Record<number, string> = {
   // SAML app settings.
   40054: 'errors.appSAMLRelayState',
   40055: 'errors.appSAMLSessionTTL',
+  40056: 'errors.appSAMLStaticAttributes',
 }
 
 // extractMessage pulls a human-readable error message from an axios / ApiError

@@ -507,6 +507,9 @@ Only these five user fields can be mapped: \`username\`, \`email\`, \`display_na
 - **A JIT-elevated role comes first** (the first \`AttributeValue\`).
 - When the grant expires, the role disappears on the next assertion.
 - Map SP permissions off this attribute — e.g. the Jenkins SAML plugin's *Group Attribute*.
+- A role with a **SAML value** (set in the app's Roles tab) sends that value instead of its code, for SPs that need a structured value — AWS IAM's \`<role ARN>,<provider ARN>\` pair, for example. OIDC and CAS keep sending the code.
+
+**Static attributes.** \`static_attributes\` adds fixed name → value pairs to every assertion, for SP settings that are constants (AWS's \`SessionDuration\`, say). At most 20; a name may not repeat one the app already sends.
 
 **Groups (since v1.7.0).** Group codes are a separate, **opt-in** multi-value attribute controlled by \`group_attribute\`. Leave it empty (the default) and groups are not sent at all; set a name to enable them:
 
@@ -1164,15 +1167,15 @@ Many on-prem estates instead front both products with Atlassian Crowd and integr
     protocol: 'saml',
     difficulty: 3,
     tags: ['AWS', 'Cloud', 'SAML'],
-    summary: 'Federate into AWS via a SAML identity provider. IAM Identity Center is the supported path.',
+    summary: 'Federate into AWS via SAML: through IAM Identity Center, or straight into IAM roles in each account.',
     steps: [
       {
         title: '1. Pick the right AWS integration',
-        body: `AWS offers two SAML federation models, and the difference matters for MXID:
+        body: `AWS offers two SAML federation models. MXID supports both; pick by who controls the AWS organization:
 
-**① IAM Identity Center (formerly AWS SSO) — recommended.** You register MXID as the external identity provider for your AWS organization. Identity Center handles account/permission-set assignment itself, so the SAML assertion only has to identify the user. This works with MXID today, out of the box.
+**① IAM Identity Center (formerly AWS SSO) — recommended when you run the organization.** MXID becomes the external identity provider for the organization. Identity Center assigns accounts and permission sets itself, so the assertion only identifies the user. Steps 2–4.
 
-**② Direct IAM SAML federation into the console.** IAM requires the assertion to carry a \`https://aws.amazon.com/SAML/Attributes/Role\` attribute whose value is the literal string \`<role_arn>,<provider_arn>\`. MXID has **no static/constant attribute mapper** — \`attribute_mapping\` can only project the five user fields (username / email / display_name / phone / avatar), and role and group codes are capped at 64 characters, which an ARN pair (~85 chars) exceeds. **Model ② is therefore not supported today.** Use Identity Center.`,
+**② Direct IAM federation — when Identity Center is not available to you**, for example when the accounts sit in an organization whose management account you do not control. Each account trusts MXID through its own IAM SAML provider, and the assertion names the IAM roles the user may assume: a \`https://aws.amazon.com/SAML/Attributes/Role\` attribute with one \`<role ARN>,<provider ARN>\` value per role. MXID sends these from the app's roles: each role carries the pair as its **SAML value**. Steps 5–7.`,
       },
       {
         title: '2. Register the identity provider in AWS',
@@ -1181,7 +1184,7 @@ Many on-prem estates instead front both products with Atlassian Crowd and integr
 - Download AWS's *service provider metadata* (it contains the ACS URL and the SP Entity ID, e.g. \`https://<region>.signin.aws.amazon.com/platform/saml/acs/<id>\` and \`https://<region>.signin.aws.amazon.com/platform/saml/<id>\`).
 - Upload MXID's IdP metadata from \`{{ISSUER}}/protocol/saml/aws/metadata\`, or paste the metadata URL.
 
-(If you are instead registering a raw IAM identity provider: IAM → Identity providers → Add provider → SAML → upload the same MXID metadata. Note the provider ARN, then see step 1 ② for why role mapping does not work yet.)`,
+(For direct IAM federation, see step 5 instead.)`,
       },
       {
         title: '3. MXID app configuration',
@@ -1216,12 +1219,69 @@ URL-encode every parameter value. MXID sends this value as the RelayState only w
 
 AWS does not document whether Identity Center follows a shortcut link that arrives as the RelayState from an external IdP. If the tile still lands on the access portal, clear the field.`,
       },
+      {
+        title: '5. Direct IAM: register MXID in each account',
+        body: `In **every** AWS account: IAM → Identity providers → Add provider → **SAML**, name it (e.g. \`mxid\`), and upload MXID's metadata from \`{{ISSUER}}/protocol/saml/aws-iam/metadata\`. The provider ARN is \`arn:aws:iam::<account_id>:saml-provider/mxid\`. One MXID app serves all accounts: upload the same metadata to each.
+
+Then create the IAM roles users may assume (IAM → Roles → Create role → **SAML 2.0 federation**, pick the provider, *Allow programmatic and AWS Management Console access*). The trust policy this produces is:
+
+\`\`\`json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "Federated": "arn:aws:iam::<account_id>:saml-provider/mxid" },
+    "Action": "sts:AssumeRoleWithSAML",
+    "Condition": { "StringEquals": { "SAML:aud": "https://signin.aws.amazon.com/saml" } }
+  }]
+}
+\`\`\`
+
+The signing certificate in the metadata is valid for one year. After rotating it in MXID, upload the new metadata to every account's provider.`,
+      },
+      {
+        title: '6. Direct IAM: MXID app configuration',
+        body: `A separate SAML app (e.g. code \`aws-iam\`) with this \`protocol_config\`:
+
+\`\`\`json
+{
+  "acs_url": "https://signin.aws.amazon.com/saml",
+  "sp_entity_id": "urn:amazon:webservices",
+  "role_attribute": "https://aws.amazon.com/SAML/Attributes/Role",
+  "attribute_mapping": {
+    "email": "https://aws.amazon.com/SAML/Attributes/RoleSessionName"
+  },
+  "static_attributes": {
+    "https://aws.amazon.com/SAML/Attributes/SessionDuration": "28800"
+  }
+}
+\`\`\`
+
+- \`role_attribute\` renames the role attribute to the name IAM reads.
+- RoleSessionName is the user's email. It shows in CloudTrail as the session name, so every user needs an email.
+- SessionDuration is the console session length in seconds, 900–43200, and no longer than the role's *maximum session duration* (1 hour by default: raise it on the role first). Leave it out and AWS uses 1 hour.
+- AWS ends the console session at the earlier of SessionDuration and the assertion's SessionNotOnOrAfter, which MXID sets from \`session_ttl\` (default 8 hours) and never later than the user's MXID sign-in. Keep \`session_ttl\` at least as long as SessionDuration.
+
+Start the sign-in from MXID: open the app from the portal.`,
+      },
+      {
+        title: '7. Direct IAM: roles and who gets them',
+        body: `In the app's **Roles** tab, create one role per account and IAM role a user may assume. Keep the code short and readable (e.g. \`prod-admin\`), and put the ARN pair in **SAML value**:
+
+\`\`\`
+arn:aws:iam::<account_id>:role/<role_name>,arn:aws:iam::<account_id>:saml-provider/mxid
+\`\`\`
+
+Bind each role to users, groups or organizations. A user bound to several roles, in one account or several, gets AWS's role picker after sign-in; one role signs straight in.
+
+Every role of this app needs a SAML value: a role without one is sent as its code, which AWS cannot use as a role. OIDC and CAS apps keep sending codes; the SAML value is read only by SAML.`,
+      },
     ],
     notes: [
-      'Use IAM Identity Center. Direct IAM console federation needs a static Role attribute (<role_arn>,<idp_arn>) that MXID cannot emit — there is no constant attribute mapper, and role/group codes are limited to 64 characters.',
-      'AWS requires a stable NameID: subject_strategy=email or persistent_id, never a mutable username.',
+      'Identity Center when you control the organization; direct IAM federation (steps 5–7) when you do not. Do not mix both in one MXID app: their ACS URL and entity ID differ.',
+      'Identity Center requires a stable NameID: subject_strategy=email or persistent_id, never a mutable username.',
       'Copy acs_url and sp_entity_id out of the AWS-provided SP metadata rather than hand-typing them — they are region- and instance-specific.',
-      'Session lengths are set in AWS: a console session in an account lasts the permission set\'s session duration (default 1 hour, 1–12 hours); the AWS access portal session is set under Identity Center Settings → Authentication (default 8 hours). MXID writes session_ttl into the assertion as SessionNotOnOrAfter, and Identity Center keeps the shorter of that and its own access portal setting; the console session in an account is not affected. Set session_ttl to 0 to leave the portal session to AWS alone.',
+      'Identity Center session lengths are set in AWS: a console session in an account lasts the permission set\'s session duration (default 1 hour, 1–12 hours); the AWS access portal session is set under Identity Center Settings → Authentication (default 8 hours). MXID writes session_ttl into the assertion as SessionNotOnOrAfter, and Identity Center keeps the shorter of that and its own access portal setting; the console session in an account is not affected. Set session_ttl to 0 to leave the portal session to AWS alone.',
     ],
   },
 
