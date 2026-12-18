@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.18.0] — 2026-12-18
+
 ### Added
 
 - SAML apps can sign users straight into AWS IAM roles, for AWS accounts where
@@ -1943,7 +1945,8 @@ Initial public preview. Two integrations verified end-to-end: **Grafana (OIDC)**
 - pnpm workspaces (`console` / `portal` / `shared`).
 - Tailwind v4 monorepo `@source` directive so shared package UI compiles into both SPAs.
 
-[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.17.1...HEAD
+[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.0...HEAD
+[1.18.0]: https://github.com/imkerbos/mxid/compare/v1.17.1...v1.18.0
 [1.17.1]: https://github.com/imkerbos/mxid/compare/v1.17.0...v1.17.1
 [1.17.0]: https://github.com/imkerbos/mxid/compare/v1.16.0...v1.17.0
 [1.16.0]: https://github.com/imkerbos/mxid/compare/v1.15.1...v1.16.0
