@@ -2221,10 +2221,15 @@ function SamlMetadataImport({
   const [urlInput, setUrlInput] = useState('')
   const [busy, setBusy] = useState(false)
 
-  const submit = async (xml: string) => {
+  // The server does the fetch for the URL mode: SPs rarely send CORS headers,
+  // so a browser fetch of their metadata fails.
+  const submit = async (src: { xml: string } | { url: string }) => {
     setBusy(true)
     try {
-      const cfg = await appApi.importSAMLMetadata(appId, xml)
+      const cfg =
+        'url' in src
+          ? await appApi.importSAMLMetadataURL(appId, src.url)
+          : await appApi.importSAMLMetadata(appId, src.xml)
       onImported(cfg)
       toast.success(t('apps.detail.protocol.samlImport.success'))
     } catch (e) {
@@ -2237,7 +2242,7 @@ function SamlMetadataImport({
 
   const onPaste = async () => {
     if (!xmlText.trim()) return
-    await submit(xmlText)
+    await submit({ xml: xmlText })
   }
 
   const onFile = async (file: File) => {
@@ -2246,21 +2251,13 @@ function SamlMetadataImport({
       return
     }
     const txt = await file.text()
-    await submit(txt)
+    await submit({ xml: txt })
   }
 
   const onUrl = async () => {
     const u = urlInput.trim()
     if (!u) return
-    try {
-      const resp = await fetch(u, { credentials: 'omit' })
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-      const txt = await resp.text()
-      await submit(txt)
-    } catch (e) {
-      const msg = extractMessage(e)
-      toast.error(t('apps.detail.protocol.samlImport.failed'), msg)
-    }
+    await submit({ url: u })
   }
 
   return (

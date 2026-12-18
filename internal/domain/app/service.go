@@ -83,6 +83,9 @@ type Service struct {
 	declaredScopes DeclaredScopesLister
 	// clientMetadataVerifier vets a client_id metadata URL (client_metadata.go).
 	clientMetadataVerifier ClientMetadataVerifier
+	// samlMetadataFetch fetches SP metadata by URL (saml_metadata_fetch.go);
+	// nil means the SSRF-guarded default. Tests substitute a local fetcher.
+	samlMetadataFetch samlMetadataFetcher
 }
 
 // TokenRevoker drops every token the IdP holds for one OIDC client, returning

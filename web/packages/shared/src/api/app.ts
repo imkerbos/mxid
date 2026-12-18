@@ -106,6 +106,12 @@ export const appApi = {
         headers: { 'Content-Type': 'application/xml' },
       })
       .then(r => r.data.data),
+  // Same import, but the server fetches the document from url (https only,
+  // SSRF-guarded) — the browser cannot, for lack of CORS on most SPs.
+  importSAMLMetadataURL: (id: string, url: string) =>
+    client
+      .post<ApiResponse<Record<string, unknown>>>(`/apps/${id}/saml/import-metadata`, { url })
+      .then(r => r.data.data),
 }
 
 export const appGroupApi = {

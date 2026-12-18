@@ -48,6 +48,7 @@ export default {
     appSAMLRelayState: 'Default RelayState must be an absolute https URL of at most 2048 characters.',
     appSAMLSessionTTL: 'Session TTL must be 0 (not sent) or between 300 and 7776000 seconds (5 minutes to 90 days).',
     appSAMLStaticAttributes: 'Static attributes: at most 20 entries; names up to 256 and values up to 1024 characters, not empty, no control characters or leading/trailing spaces; a name may not repeat one the app already sends (mapped attributes, role or group attribute, tenant_code, username).',
+    appSAMLMetadataFetch: 'SP metadata URL could not be imported: {{detail}}. Only public https addresses are fetched, up to 256 KB.',
     totpCodeReused: 'That code was just used. Wait for your authenticator to show the next 6-digit code and try again.',
     appNoLoginURL: 'This app has no login URL configured yet, so it cannot be launched. Record a login on its sign-in page with the browser extension to set it up first.',
     passwordReused: 'This password was used recently. Please choose a new one you haven\'t used before.',

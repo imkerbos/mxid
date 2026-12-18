@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Importing SAML SP metadata by URL failed with "Failed to fetch" for SPs
+  that send no CORS headers, AWS among them, because the browser fetched the
+  URL. The server now fetches it: https only, through the SSRF guard (public
+  addresses only, re-checked on every redirect), at most 256 KB within 10
+  seconds. A refused or failed fetch says why.
+
 ## [1.18.0] — 2026-12-18
 
 ### Added

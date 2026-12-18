@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -534,8 +535,11 @@ func (h *Handler) RotateSigningKey(c *gin.Context) {
 
 // ImportSAMLMetadata handles POST /apps/:id/saml/import-metadata.
 //
-// Body: the raw SP metadata XML (EntityDescriptor). Capped at 256 KB so a
-// malicious upload can't OOM the parser.
+// Body: either the raw SP metadata XML (EntityDescriptor), or, with
+// Content-Type application/json, {"url": "https://..."} naming where the SP
+// publishes it; the server fetches that through the SSRF guard (the browser
+// cannot, since SPs rarely send CORS headers). Both are capped at 256 KB so a
+// malicious document can't OOM the parser.
 //
 // Returns the resulting protocol_config map so the SPA can immediately
 // refresh the form without re-fetching.
@@ -544,8 +548,7 @@ func (h *Handler) ImportSAMLMetadata(c *gin.Context) {
 	if !ok {
 		return
 	}
-	const maxMetadataBytes = 256 * 1024
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxMetadataBytes)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, SAMLMetadataMaxBytes)
 	raw, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		response.BadRequest(c, errcode.NumBadRequest, "read body: "+err.Error())
@@ -555,7 +558,19 @@ func (h *Handler) ImportSAMLMetadata(c *gin.Context) {
 		response.BadRequest(c, errcode.NumInvalidInput, "empty metadata document")
 		return
 	}
-	cfg, err := h.svc.ImportSAMLSPMetadata(c.Request.Context(), id, raw)
+	var cfg map[string]any
+	if c.ContentType() == "application/json" {
+		var body struct {
+			URL string `json:"url"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil || body.URL == "" {
+			response.BadRequest(c, errcode.NumInvalidInput, "expected {\"url\": \"https://...\"}")
+			return
+		}
+		cfg, err = h.svc.ImportSAMLSPMetadataFromURL(c.Request.Context(), id, body.URL)
+	} else {
+		cfg, err = h.svc.ImportSAMLSPMetadata(c.Request.Context(), id, raw)
+	}
 	if err != nil {
 		// Schema errors are 400 (operator-fixable); everything else is 500.
 		// 40011 (NOT 40003) — 40003 collides with the frontend's global
