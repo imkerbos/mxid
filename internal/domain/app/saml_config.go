@@ -2,8 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"math"
+	"strings"
 
 	"github.com/imkerbos/mxid/internal/protocol/saml"
 	"github.com/imkerbos/mxid/pkg/errcode"
@@ -23,7 +25,12 @@ var ErrBadSAMLSessionTTL = saml.ErrBadSessionTTL
 // value, or a name the app already sends for a mapped attribute, roles or groups.
 var ErrBadSAMLStaticAttributes = saml.ErrBadStaticAttributes
 
+// ErrSAMLEncryptNeedsCert rejects encrypt_assertion without an sp_cert: there is
+// no key to encrypt to, and the assertion would silently go out in the clear.
+var ErrSAMLEncryptNeedsCert = errors.New("encrypt_assertion needs sp_cert")
+
 func init() {
+	errcode.Bind(ErrSAMLEncryptNeedsCert, errcode.Code{HTTP: 400, Num: errcode.NumSAMLEncryptNeedsCert})
 	errcode.Bind(ErrBadSAMLRelayState, errcode.Code{HTTP: 400, Num: errcode.NumSAMLRelayStateInvalid})
 	errcode.Bind(ErrBadSAMLSessionTTL, errcode.Code{HTTP: 400, Num: errcode.NumSAMLSessionTTLInvalid})
 	errcode.Bind(ErrBadSAMLStaticAttributes, errcode.Code{HTTP: 400, Num: errcode.NumSAMLStaticAttributesInvalid})
@@ -58,6 +65,13 @@ func validateSAMLConfig(protocol string, cfg map[string]any) error {
 	if v, ok := cfg["static_attributes"]; ok && v != nil {
 		if err := validateSAMLStaticAttributes(cfg); err != nil {
 			return err
+		}
+	}
+	// Checked on the whole document: every caller passes the config as it will
+	// be stored, so clearing sp_cert while encryption is on is caught too.
+	if encrypt, _ := cfg["encrypt_assertion"].(bool); encrypt {
+		if cert, _ := cfg["sp_cert"].(string); strings.TrimSpace(cert) == "" {
+			return ErrSAMLEncryptNeedsCert
 		}
 	}
 	return nil

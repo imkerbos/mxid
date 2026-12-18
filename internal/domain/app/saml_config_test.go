@@ -219,3 +219,49 @@ func TestSAMLStaticAttributes_PatchCheckedAgainstStoredConfig(t *testing.T) {
 		t.Fatalf("non-colliding PatchProtocolConfig: %v", err)
 	}
 }
+
+func TestValidateSAMLConfig_EncryptNeedsCert(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  map[string]any
+		want error
+	}{
+		{"encryption off, no cert", map[string]any{"encrypt_assertion": false}, nil},
+		{"encryption on with a cert", map[string]any{"encrypt_assertion": true, "sp_cert": "-----BEGIN CERTIFICATE-----"}, nil},
+		{"encryption on, no cert", map[string]any{"encrypt_assertion": true}, ErrSAMLEncryptNeedsCert},
+		{"encryption on, blank cert", map[string]any{"encrypt_assertion": true, "sp_cert": "  \n"}, ErrSAMLEncryptNeedsCert},
+		{"encryption on, cert removed", map[string]any{"encrypt_assertion": true, "sp_cert": nil}, ErrSAMLEncryptNeedsCert},
+	}
+	for _, tc := range cases {
+		if err := validateSAMLConfig(ProtocolSAML, tc.cfg); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	if err := validateSAMLConfig(ProtocolOIDC, map[string]any{"encrypt_assertion": true}); err != nil {
+		t.Errorf("non-SAML config checked: %v", err)
+	}
+	c, ok := errcode.Lookup(ErrSAMLEncryptNeedsCert)
+	if !ok || c.Num != errcode.NumSAMLEncryptNeedsCert || c.HTTP != 400 {
+		t.Fatalf("code = %+v ok=%v", c, ok)
+	}
+}
+
+// The rule is checked on the config as it will be stored: clearing sp_cert
+// while encryption is on is refused, as is turning encryption on without one.
+func TestSAMLEncryptNeedsCert_CheckedAgainstStoredConfig(t *testing.T) {
+	ctx := context.Background()
+	repo := &samlConfigRepo{stored: []byte(`{"acs_url":"https://sp.example/acs","encrypt_assertion":true,"sp_cert":"-----BEGIN CERTIFICATE-----"}`)}
+	svc := NewService(repo, nil, event.NewBus(zap.NewNop()))
+	if err := svc.PatchProtocolConfig(ctx, 1, map[string]any{"sp_cert": nil}); !errors.Is(err, ErrSAMLEncryptNeedsCert) {
+		t.Fatalf("clearing sp_cert: err = %v, want ErrSAMLEncryptNeedsCert", err)
+	}
+	if repo.writes != 0 {
+		t.Fatal("a refused config reached storage")
+	}
+	if err := svc.PatchProtocolConfig(ctx, 1, map[string]any{"sp_cert": nil, "encrypt_assertion": false}); err != nil {
+		t.Fatalf("clearing both: %v", err)
+	}
+	if err := svc.PatchProtocolConfig(ctx, 1, map[string]any{"encrypt_assertion": true}); !errors.Is(err, ErrSAMLEncryptNeedsCert) {
+		t.Fatalf("enabling without a cert: err = %v, want ErrSAMLEncryptNeedsCert", err)
+	}
+}

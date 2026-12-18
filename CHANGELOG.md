@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SAML assertions were encrypted whenever the app had an SP certificate,
+  whatever "Encrypt assertion" said — and importing SP metadata fills the
+  certificate in. An SP holding no decryption key, AWS IAM among them, then
+  refused every sign-in. The setting now decides: off (the default) sends a
+  signed, unencrypted assertion; on encrypts it with the SP certificate.
+  **Upgrade note:** an app with an SP certificate and encryption off was
+  receiving encrypted assertions until now and receives unencrypted ones from
+  this release; if that SP requires encryption, turn "Encrypt assertion" on.
+- Saving a SAML app with "Encrypt assertion" on and no SP certificate is
+  refused with a message saying why. It used to save, and the assertion then
+  went out unencrypted.
+
 ## [1.18.1] — 2026-12-18
 
 ### Fixed

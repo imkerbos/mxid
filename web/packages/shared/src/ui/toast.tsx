@@ -122,6 +122,7 @@ const LOCALIZED_CODES: Record<number, string> = {
   40055: 'errors.appSAMLSessionTTL',
   40056: 'errors.appSAMLStaticAttributes',
   40057: 'errors.appSAMLMetadataFetch',
+  40058: 'errors.appSAMLEncryptNeedsCert',
 }
 
 // extractMessage pulls a human-readable error message from an axios / ApiError

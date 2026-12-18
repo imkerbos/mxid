@@ -149,6 +149,7 @@ const (
 	NumSAMLSessionTTLInvalid       = 40055 // errors.appSAMLSessionTTL
 	NumSAMLStaticAttributesInvalid = 40056 // errors.appSAMLStaticAttributes
 	NumSAMLMetadataFetchFailed     = 40057 // errors.appSAMLMetadataFetch — detail carries the reason
+	NumSAMLEncryptNeedsCert        = 40058 // errors.appSAMLEncryptNeedsCert
 
 	// Identity-rebind conflicts (40907-40909 were the next free numbers in the
 	// 409xx family; 40902-40906 were already taken — see the Generic Catalog
@@ -232,6 +233,7 @@ var Catalog = map[int]struct {
 	NumSAMLSessionTTLInvalid:       {Localized, "session_ttl is not 0 or 300-7776000 seconds"},
 	NumSAMLStaticAttributesInvalid: {Localized, "static_attributes has an invalid or colliding entry"},
 	NumSAMLMetadataFetchFailed:     {Localized, "SP metadata URL refused or could not be fetched"},
+	NumSAMLEncryptNeedsCert:        {Localized, "encrypt_assertion needs sp_cert"},
 	NumBadGroupRule:                {Generic, "dynamic-group rule expression is invalid"},
 	NumInvalidClientType:           {Generic, "app client type is not valid for this operation"},
 	NumCaptchaRequired:             {Generic, "captcha required before this attempt"},

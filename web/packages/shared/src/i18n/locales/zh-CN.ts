@@ -51,6 +51,7 @@ export default {
     appSAMLRelayState: '默认 RelayState 必须是完整的 https 地址,且不超过 2048 个字符。',
     appSAMLSessionTTL: '会话 TTL 必须为 0(不发送),或 300 到 7776000 秒之间(5 分钟到 90 天)。',
     appSAMLStaticAttributes: '固定属性:最多 20 条;名称不超过 256、值不超过 1024 个字符,不能为空,不能有控制字符或首尾空格;名称不能与应用已发送的属性重名(属性映射、角色属性、用户组属性、tenant_code、username)。',
+    appSAMLEncryptNeedsCert: '加密断言需要 SP 证书:请填写 SP 证书(PEM),或关闭加密断言。',
     appSAMLMetadataFetch: 'SP 元数据地址导入失败:{{detail}}。只拉取公网 https 地址,大小不超过 256 KB。',
     totpCodeReused: '该验证码刚使用过,请等待认证器刷新出新的 6 位验证码再试。',
     appNoLoginURL: '该应用还没有配置登录地址,无法启动。请先用浏览器扩展在其登录页录制一次登录来完成配置。',

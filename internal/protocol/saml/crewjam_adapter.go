@@ -39,8 +39,12 @@ func spEntityDescriptor(cfg *SAMLConfig) (*crewjam.EntityDescriptor, error) {
 		}}
 	}
 
-	// Optional SP certificate — enables verifying signed AuthnRequests and, in
-	// future, encrypting the assertion to the SP.
+	// Optional SP certificate. It always verifies signed AuthnRequests; it
+	// encrypts the assertion only when encrypt_assertion is on. crewjam encrypts
+	// whenever the descriptor carries an encryption key, so the encryption use is
+	// emitted only then — imported SP metadata routinely carries a certificate,
+	// and an SP that holds no decryption key (AWS IAM, for one) rejects an
+	// encrypted assertion outright.
 	if cfg.SPCert != "" {
 		certDER, err := pemCertBytes(cfg.SPCert)
 		if err != nil {
@@ -55,7 +59,11 @@ func spEntityDescriptor(cfg *SAMLConfig) (*crewjam.EntityDescriptor, error) {
 			return nil, fmt.Errorf("sp_cert is not a valid X.509 certificate: %w", err)
 		}
 		b64 := encodeCertB64(certDER)
-		for _, use := range []string{"signing", "encryption"} {
+		uses := []string{"signing"}
+		if cfg.EncryptAssertion {
+			uses = append(uses, "encryption")
+		}
+		for _, use := range uses {
 			sp.KeyDescriptors = append(sp.KeyDescriptors, crewjam.KeyDescriptor{
 				Use: use,
 				KeyInfo: crewjam.KeyInfo{

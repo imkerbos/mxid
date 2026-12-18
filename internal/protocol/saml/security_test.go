@@ -658,10 +658,10 @@ func TestSPEntityDescriptor(t *testing.T) {
 		if len(sp.SingleLogoutServices) != 1 || sp.SingleLogoutServices[0].Location != "https://sp/slo" {
 			t.Fatalf("SLO endpoints = %+v", sp.SingleLogoutServices)
 		}
-		// Both uses, because the same SP certificate verifies signed requests
-		// and would encrypt an assertion back.
-		if len(sp.KeyDescriptors) != 2 {
-			t.Fatalf("key descriptors = %d, want signing + encryption", len(sp.KeyDescriptors))
+		// Signing only: encryption is opt-in through encrypt_assertion
+		// (TestSPEntityDescriptorEncryptionKeyOnlyWhenEnabled).
+		if len(sp.KeyDescriptors) != 1 || sp.KeyDescriptors[0].Use != "signing" {
+			t.Fatalf("key descriptors = %+v, want one signing key", sp.KeyDescriptors)
 		}
 		if got := sp.KeyDescriptors[0].KeyInfo.X509Data.X509Certificates[0].Data; got != c.certB64 {
 			t.Fatal("the emitted certificate is not the configured one")
