@@ -699,6 +699,9 @@ export default {
       noMatch: '未找到匹配用户',
       noCandidates: '暂无可添加用户',
       addBtn: '添加',
+      picked: '已选 {{n}} 人',
+      addPicked: '添加所选({{n}})',
+      batchAdded: '已添加 {{added}} 人,跳过 {{skipped}} 人(已是成员或不存在)',
     },
     editModal: {
       title: '编辑用户组',
@@ -932,6 +935,9 @@ export default {
       subjectRequired: '角色和主体都必填',
       bound: '已绑定',
       bindFailed: '绑定失败',
+      boundMany: '已绑定 {{count}} 个主体',
+      bindPartial: '已绑定 {{created}} 个;以下绑定失败:{{failed}}',
+      searchSubject: '搜索并选择,可多选',
       bind: '绑定',
     },
     templates: {

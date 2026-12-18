@@ -699,6 +699,9 @@ export default {
       noMatch: 'No matching user found',
       noCandidates: 'No candidates available',
       addBtn: 'Add',
+      picked: '{{n}} selected',
+      addPicked: 'Add selected ({{n}})',
+      batchAdded: 'Added {{added}}, skipped {{skipped}} (already members or not found)',
     },
     editModal: {
       title: 'Edit group',
@@ -932,6 +935,9 @@ export default {
       subjectRequired: 'Role and subject are required',
       bound: 'Bound',
       bindFailed: 'Bind failed',
+      boundMany: 'Bound {{count}} subject(s)',
+      bindPartial: 'Bound {{created}}; these failed: {{failed}}',
+      searchSubject: 'Search and pick, several allowed',
       bind: 'Bind',
     },
     templates: {

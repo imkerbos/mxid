@@ -6,15 +6,15 @@
 //
 // Backend automatically emits `app_roles: ["admin"]` claim at /token
 // time based on these bindings. SP reads claim verbatim — no JMESPath.
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Plus, Trash2, Loader2, Crown, Shield, User, UsersRound, Building2, Edit2, Star } from 'lucide-react'
-import { appRoleApi, groupApi, userApi, orgApi, permissionApi, useTranslation, AccessPolicySubjectType } from '@mxid/shared'
+import { appRoleApi, useTranslation, AccessPolicySubjectType } from '@mxid/shared'
 import type {
   AppRole, AppRoleBinding, AppRoleSubjectType, AppRoleOwner,
-  Group, User as UserT, OrgNode, Role,
 } from '@mxid/shared'
 import { Field, Input, Select, Button, Checkbox, Textarea, ConfirmDialog } from '../../components/ui'
 import { toast, extractMessage } from '../../components/ui/toast'
+import MultiSubjectPicker, { type SubjectOption } from '../../components/MultiSubjectPicker'
 
 // Mirrors approle.MaxSAMLValueLen; the server enforces it, this only stops typing.
 const SAML_VALUE_MAX = 1024
@@ -192,6 +192,7 @@ export default function AppRolesTab({
           owner={owner}
           ownerId={ownerId}
           roles={roles}
+          existing={bindings}
           onClose={() => setShowBindForm(false)}
           onSaved={() => { setShowBindForm(false); reload() }}
         />
@@ -346,53 +347,56 @@ function RoleForm({
 /* ─── Binding create modal ─── */
 
 function BindingForm({
-  owner, ownerId, roles, onClose, onSaved,
+  owner, ownerId, roles, existing, onClose, onSaved,
 }: {
   owner: AppRoleOwner
   ownerId: string
   roles: AppRole[]
+  existing: AppRoleBinding[]
   onClose: () => void
   onSaved: () => void
 }) {
   const { t } = useTranslation()
   const [appRoleId, setAppRoleId] = useState<string>(String(roles[0]?.id ?? ''))
   const [subjectType, setSubjectType] = useState<AppRoleSubjectType>(AccessPolicySubjectType.Group)
-  const [subjectId, setSubjectId] = useState<string>('')
-  const [groups, setGroups] = useState<Group[]>([])
-  const [users, setUsers] = useState<UserT[]>([])
-  const [orgs, setOrgs] = useState<OrgNode[]>([])
-  const [sysRoles, setSysRoles] = useState<Role[]>([])
-  const [optsLoading, setOptsLoading] = useState(false)
+  const [selected, setSelected] = useState<SubjectOption[]>([])
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
-    setSubjectId('')
-    setOptsLoading(true)
-    const load = async () => {
-      try {
-        if (subjectType === AccessPolicySubjectType.Group) setGroups((await groupApi.list({ page: 1, page_size: 200 })).items)
-        else if (subjectType === AccessPolicySubjectType.User) setUsers((await userApi.list({ page: 1, page_size: 200 })).items)
-        else if (subjectType === AccessPolicySubjectType.Org) {
-          const tree = await orgApi.tree()
-          const flat: OrgNode[] = []
-          const walk = (n: OrgNode[]) => { for (const x of n) { flat.push(x); if (x.children) walk(x.children) } }
-          walk(tree); setOrgs(flat)
-        } else if (subjectType === AccessPolicySubjectType.Role) setSysRoles((await permissionApi.listRoles({ page: 1, page_size: 200 })).items)
-      } finally { setOptsLoading(false) }
-    }
-    load()
-  }, [subjectType])
+  // Searchable, server-side for users and groups: the old <select> loaded one
+  // page and silently missed everyone past the API's page-size cap.
+  useEffect(() => { setSelected([]) }, [subjectType])
+
+  // Subjects already bound to this role render disabled instead of failing on save.
+  const excludeIds = useMemo(
+    () => new Set(existing.filter((b) => String(b.app_role_id) === appRoleId && b.subject_type === subjectType).map((b) => String(b.subject_id))),
+    [existing, appRoleId, subjectType],
+  )
 
   const handleSave = async () => {
-    if (!appRoleId || !subjectId) { toast.warning(t('apps.roles.subjectRequired')); return }
+    if (!appRoleId || selected.length === 0) { toast.warning(t('apps.roles.subjectRequired')); return }
     setSaving(true)
+    // No batch endpoint: one create per subject, each authorized and audited
+    // server-side. A failure does not stop the rest; the toast reports both.
+    let created = 0
+    const failed: string[] = []
+    let firstErr = ''
     try {
-      await appRoleApi.createBinding(owner, ownerId, { app_role_id: appRoleId, subject_type: subjectType, subject_id: subjectId })
-      toast.success(t('apps.roles.bound'))
-      onSaved()
-    } catch (e) {
-      const msg = extractMessage(e)
-      toast.error(t('apps.roles.bindFailed'), msg)
+      for (const s of selected) {
+        try {
+          await appRoleApi.createBinding(owner, ownerId, { app_role_id: appRoleId, subject_type: subjectType, subject_id: s.id })
+          created++
+        } catch (e) {
+          failed.push(s.label)
+          if (!firstErr) firstErr = extractMessage(e)
+        }
+      }
+      if (failed.length === 0) {
+        toast.success(t('apps.roles.boundMany', { count: created }))
+        onSaved()
+      } else {
+        toast.error(t('apps.roles.bindPartial', { created, failed: failed.join(', ') }), firstErr)
+        if (created > 0) onSaved()
+      }
     } finally { setSaving(false) }
   }
 
@@ -415,17 +419,13 @@ function BindingForm({
             </Select>
           </Field>
           <Field label={t('apps.roles.selectSubject')}>
-            {optsLoading ? (
-              <div className="flex h-10 items-center justify-center"><Loader2 className="h-4 w-4 animate-spin text-faint" /></div>
-            ) : (
-              <Select value={subjectId} onChange={(e) => setSubjectId(e.target.value)}>
-                <option value="">{t('apps.roles.pleaseSelect')}</option>
-                {subjectType === AccessPolicySubjectType.Group && groups.map((g) => <option key={String(g.id)} value={String(g.id)}>{g.name} ({g.code})</option>)}
-                {subjectType === AccessPolicySubjectType.User && users.map((u) => <option key={String(u.id)} value={String(u.id)}>{u.display_name || u.username} ({u.username})</option>)}
-                {subjectType === AccessPolicySubjectType.Org && orgs.map((o) => <option key={String(o.id)} value={String(o.id)}>{o.name} ({o.code})</option>)}
-                {subjectType === AccessPolicySubjectType.Role && sysRoles.map((r) => <option key={String(r.id)} value={String(r.id)}>{r.name} ({r.code})</option>)}
-              </Select>
-            )}
+            <MultiSubjectPicker
+              subjectType={subjectType}
+              excludeIds={excludeIds}
+              selected={selected}
+              onChange={setSelected}
+              placeholder={t('apps.roles.searchSubject')}
+            />
           </Field>
         </div>
         <div className="mt-6 flex justify-end gap-2">

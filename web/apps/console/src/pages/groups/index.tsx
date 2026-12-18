@@ -88,6 +88,9 @@ export default function GroupsPage() {
   const [userResults, setUserResults] = useState<User[]>([])
   const [userSearching, setUserSearching] = useState(false)
   const [addingUserId, setAddingUserId] = useState<string | null>(null)
+  // Users ticked for a batch add, kept across searches (id → display name).
+  const [picked, setPicked] = useState<Record<string, string>>({})
+  const [batchAdding, setBatchAdding] = useState(false)
   const userSearchTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
   // ─── Group list ────────────────────────────────────────────────
@@ -365,7 +368,9 @@ export default function GroupsPage() {
     setUserSearching(true)
     try {
       const params: Record<string, unknown> = { page: 1, page_size: 20 }
-      if (keyword.trim()) params.keyword = keyword.trim()
+      // The user list filters on `search` (internal/domain/user ListUsersRequest);
+      // an unknown param is ignored and the first page came back for any query.
+      if (keyword.trim()) params.search = keyword.trim()
       const result = await userApi.list(params)
       setUserResults(result.items ?? [])
     } finally {
@@ -407,7 +412,37 @@ export default function GroupsPage() {
     }
   }
 
+  const togglePicked = (u: User) => {
+    setPicked((prev) => {
+      const next = { ...prev }
+      if (next[u.id]) delete next[u.id]
+      else next[u.id] = u.display_name || u.username
+      return next
+    })
+  }
+
+  const handleBatchAdd = async () => {
+    const ids = Object.keys(picked)
+    if (!memberGroup || ids.length === 0) return
+    setBatchAdding(true)
+    try {
+      const res = await groupApi.batchAddMembers(memberGroup.id, ids)
+      toast.success(t('groups.addMemberModal.batchAdded', { added: res.affected, skipped: res.skipped?.length ?? 0 }))
+      loadMembers(memberGroup.id, memberPage)
+      loadData()
+      setPicked({})
+      setUserSearch('')
+      setUserResults([])
+      setShowAddMember(false)
+    } catch (e) {
+      toast.error(t('common.saveFailed'), extractMessage(e))
+    } finally {
+      setBatchAdding(false)
+    }
+  }
+
   const closeMembers = () => {
+    setPicked({})
     setMemberGroup(null)
     setMembers({ items: [], total: 0, page: 1, page_size: 20 })
     setMemberPage(1)
@@ -510,10 +545,10 @@ export default function GroupsPage() {
                       <button
                         onClick={() => openMembers(group)}
                         className={cn(
-                          'inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm transition-colors',
+                          'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-sm transition-colors',
                           memberGroup?.id === group.id
-                            ? 'bg-primary/10 text-primary font-medium'
-                            : 'text-muted hover:bg-surface-muted hover:text-ink',
+                            ? 'border-primary/40 bg-primary/10 text-primary font-medium'
+                            : 'border-border text-primary hover:border-primary/40 hover:bg-primary/10',
                         )}
                         title={t('groups.titleHint.manageMembers')}
                       >
@@ -576,14 +611,27 @@ export default function GroupsPage() {
       </div>
 
       {/* ─── Member Management Drawer ─────────────────────────────── */}
+      {/* A side drawer, not a panel under the table: below a long list it opened
+          off-screen and the member button looked dead. z-40 keeps the add-member
+          and confirm modals (z-50) above it. */}
       <AnimatePresence>
         {memberGroup && (
+          <>
           <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 12 }}
+            key="member-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-40 bg-black/40"
+            onClick={closeMembers}
+          />
+          <motion.div
+            key="member-drawer"
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
             transition={{ duration: 0.2 }}
-            className="mt-4 rounded-xl border border-border bg-surface shadow-sm"
+            className="fixed inset-y-0 right-0 z-40 w-full max-w-2xl overflow-y-auto border-l border-border bg-surface shadow-xl"
           >
             {/* Header */}
             <div className="flex items-center justify-between border-b border-border px-6 py-4">
@@ -765,6 +813,7 @@ export default function GroupsPage() {
             </>
             )}
           </motion.div>
+          </>
         )}
       </AnimatePresence>
 
@@ -952,6 +1001,7 @@ export default function GroupsPage() {
                     setShowAddMember(false)
                     setUserSearch('')
                     setUserResults([])
+                    setPicked({})
                   }}
                   className="rounded p-1 text-faint hover:bg-surface-muted hover:text-muted"
                 >
@@ -991,6 +1041,13 @@ export default function GroupsPage() {
                           key={user.id}
                           className="flex items-center justify-between rounded-lg px-3 py-2.5 transition-colors hover:bg-surface-muted"
                         >
+                          <input
+                            type="checkbox"
+                            checked={!!picked[user.id]}
+                            onChange={() => togglePicked(user)}
+                            aria-label={user.username}
+                            className="mr-3 h-4 w-4 shrink-0 accent-primary"
+                          />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
                               <span className="text-sm font-medium text-ink">
@@ -1022,6 +1079,22 @@ export default function GroupsPage() {
                     </div>
                   )}
                 </div>
+
+                {Object.keys(picked).length > 0 && (
+                  <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
+                    <p className="min-w-0 truncate text-xs text-muted">
+                      {t('groups.addMemberModal.picked', { n: Object.keys(picked).length })}: {Object.values(picked).join(', ')}
+                    </p>
+                    <button
+                      onClick={handleBatchAdd}
+                      disabled={batchAdding}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-primary-hover disabled:opacity-60"
+                    >
+                      {batchAdding ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />}
+                      {t('groups.addMemberModal.addPicked', { n: Object.keys(picked).length })}
+                    </button>
+                  </div>
+                )}
               </div>
             </motion.div>
           </div>

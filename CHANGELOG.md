@@ -20,6 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a SAML app with "Encrypt assertion" on and no SP certificate is
   refused with a message saying why. It used to save, and the assertion then
   went out unencrypted.
+- User group "Add member" search returned the same first page of users for
+  any query, so a user outside it could not be found or added. It now
+  searches.
+- A user group's members opened in a panel below the whole group list,
+  off-screen on a long list, so the member button looked dead. Members now
+  open in a side drawer, and the member count reads as a button.
+- Binding app roles: the subject picker listed only the first 100 users or
+  groups and took one at a time. It now searches the server and takes
+  several at once; subjects already bound to the role are shown but not
+  selectable, and a partly failed batch names the subjects that failed.
+
+### Added
+
+- User group "Add member" can tick several users and add them in one step.
 
 ## [1.18.1] — 2026-12-18
 
