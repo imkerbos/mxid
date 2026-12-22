@@ -386,20 +386,13 @@ func authFailureSlug(err error) string {
 	}
 }
 
-// callbackURL builds the OAuth redirect_uri for idpCode: the admin-configured
-// issuer (settings, read at request time) when set, else the boot-time
-// baseURL. Shared by start (login) and startBind (identity rebind) so a bind
+// callbackURL builds the OAuth redirect_uri for idpCode on callbackBase.
+// Shared by start (login) and startBind (identity rebind) so a bind
 // round-trip always targets the SAME callback URL a login does — the
 // alternative, a dedicated bind callback, would need every deployed tenant to
 // add a second redirect_uri to their IdP console.
 func (h *PortalHandler) callbackURL(ctx context.Context, idpCode string) string {
-	backend := h.baseURL
-	if h.urlProvider != nil {
-		if issuer, _, _ := h.urlProvider(ctx, h.tenantID); issuer != "" {
-			backend = issuer
-		}
-	}
-	return buildRedirectURI(backend, "portal-public", idpCode)
+	return buildRedirectURI(callbackBase(ctx, h.urlProvider, h.tenantID, h.baseURL), portalCallbackNamespace, idpCode)
 }
 
 func (h *PortalHandler) start(c *gin.Context) {

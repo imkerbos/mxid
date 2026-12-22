@@ -1184,10 +1184,7 @@ CAS Protocol:       CAS 3.0
 
 - 创建「企业自建应用」
 - 「凭证与基础信息」复制 **App ID** 和 **App Secret**
-- 「安全设置」→ 重定向 URL 添加：
-  \`\`\`
-  {{ISSUER}}/api/v1/portal-public/auth/external/lark/callback
-  \`\`\`
+- 「安全设置」→ 重定向 URL 添加 MXID 身份源表单（第 2 步）上显示的回调地址：在表单里填好编码（例如 \`lark\`）后，会显示门户和控制台的回调地址。请从表单复制——它是权威来源，显示的就是 MXID 实际发给 Lark 的地址——不要用 issuer 手工拼。希望管理员也用 Lark 登录控制台时，控制台的回调地址也要登记。
 - 「权限管理」开通：获取用户基本信息 / 邮箱 / 手机号
 - 「版本管理与发布」→ 发布或加测试人员`,
       },
@@ -1204,6 +1201,8 @@ App Secret <Lark 后台拷贝>
 启用     ✓
 自动建用户 ✓
 \`\`\`
+
+对话框会按你填的编码显示门户和控制台的准确回调地址——从那里复制，不要手工拼。如果提示地址加载失败，先刷新页面，再去登记。
 
 **多租户**：先切到目标 tenant，再创建 IdP — IdP 自动归属当前 tenant。`,
       },
@@ -1238,12 +1237,7 @@ App Secret <Lark 后台拷贝>
         title: '1. 在上游登记客户端',
         body: `在上游提供方建一个使用授权码流程的**机密型 Web 客户端**——Keycloak 里是 realm 下的一个 client，Microsoft Entra ID 里是一个应用注册，Google 是类型为「Web 应用」的 OAuth 客户端。各家界面和版本不同，要设的东西是一样的：
 
-- **重定向 URI（redirect URI）**——两个都登记：
-  \`\`\`
-  {{ISSUER}}/api/v1/portal-public/auth/external/<code>/callback
-  {{ISSUER}}/api/v1/console-public/auth/external/<code>/callback
-  \`\`\`
-  \`<code>\` 是你要在 MXID 里填的身份源编码。上游按字符串精确比对重定向 URI，请从 MXID 的对话框（第 3 步）复制，不要手敲。只有希望管理员也用它登录控制台时才需要第二个。
+- **重定向 URI（redirect URI）**——登记 MXID 身份源表单（第 3 步）填好身份源编码后显示的门户和控制台重定向 URI。请从表单复制——它是权威来源，显示的就是 MXID 实际发出的地址——不要用 issuer 手工拼：上游按字符串精确比对重定向 URI。只有希望管理员也用它登录控制台时才需要控制台那个。
 - **Client ID 和 Client Secret**——都记下；secret 填进 MXID 后无法再读出。
 - **Scopes**——客户端必须允许 \`openid\`；\`profile\`、\`email\` 让 MXID 拿到显示名和邮箱。
 - **ID 令牌签名**——**RS256** 或 **ES256**。其他算法（包括 HS256）MXID 一律拒绝。`,
@@ -1279,7 +1273,7 @@ Scopes        （留空 = openid profile email）
 用户名 claim   （留空 = preferred_username）
 \`\`\`
 
-对话框会按你填的编码显示门户和控制台的重定向 URI——复制到上游客户端里。
+对话框会按你填的编码显示门户和控制台的重定向 URI——复制到上游客户端里。如果提示地址加载失败，先刷新页面，再去登记。
 
 令牌里没有指定的用户名 claim 时，MXID 依次退回 \`preferred_username\`、\`sub\`。比如 Google 不签发 \`preferred_username\`，一般填 \`email\`。
 

@@ -7,8 +7,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Plus, Pencil, Trash2, Plug, Power } from 'lucide-react'
-import { externalIdpApi, decodeIdpConfig, encodeIdpConfig, oidcIssuerInvalid, isTypeLocked, idpRowState, isFieldRequired, useTranslation, useEdition, IdpStatus } from '@mxid/shared'
-import type { ExternalIDP, ExternalIDPTypeInfo, IdpConfigFieldKind, IdpConfigFormValue } from '@mxid/shared'
+import { externalIdpApi, decodeIdpConfig, encodeIdpConfig, oidcIssuerInvalid, isTypeLocked, idpRowState, isFieldRequired, fillCallbackURL, useTranslation, useEdition, IdpStatus } from '@mxid/shared'
+import type { ExternalIDP, ExternalIDPCallbackURLs, ExternalIDPTypeInfo, IdpConfigFieldKind, IdpConfigFormValue } from '@mxid/shared'
 import PageHeader from '../../components/layout/PageHeader'
 import { Field, Button, Checkbox, Input, Select, Tag, EmptyState, LoadingState, Card, ConfirmDialog, Modal, pageMotion } from '../../components/ui'
 import { toast, extractMessage } from '../../components/ui/toast'
@@ -317,6 +317,27 @@ function IDPForm({
     }
   })
   const [saving, setSaving] = useState(false)
+  // The callback addresses come from the server, built by the same code that
+  // builds the redirect_uri the login sends. No local fallback: an address
+  // assembled from this page's origin is what admins registered when the
+  // console was served elsewhere, and every login then failed.
+  const [callbackURLs, setCallbackURLs] = useState<ExternalIDPCallbackURLs | null>(null)
+  const [callbackLoadFailed, setCallbackLoadFailed] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    externalIdpApi.callbackURLs().then(
+      (v) => { if (!cancelled) setCallbackURLs(v) },
+      () => { if (!cancelled) setCallbackLoadFailed(true) },
+    )
+    return () => { cancelled = true }
+  }, [])
+  const callbackRows = callbackURLs
+    ? ([
+        ['Console', fillCallbackURL(callbackURLs.console, callbackURLs.placeholder, form.code)],
+        ['Portal', fillCallbackURL(callbackURLs.portal, callbackURLs.placeholder, form.code)],
+      ] as const)
+    : null
+  const callbackUnavailable = callbackLoadFailed || (callbackRows !== null && callbackRows.some(([, url]) => url === null))
 
   const fields = PROVIDER_FIELDS[form.type] ?? []
   const textValue = (key: string) => {
@@ -402,11 +423,13 @@ function IDPForm({
 
           {form.code && (
             <Field label={t('idps.fields.callback')} hint={t('idps.fields.callbackHint')}>
+              {callbackUnavailable ? (
+                <p className="text-xs text-danger">{t('idps.fields.callbackLoadFailed')}</p>
+              ) : !callbackRows ? (
+                <p className="text-xs text-muted">{t('common.loading')}</p>
+              ) : (
               <div className="space-y-1.5">
-                {([
-                  ['Console', `${window.location.origin}/api/v1/console-public/auth/external/${form.code}/callback`],
-                  ['Portal', `${window.location.origin}/api/v1/portal-public/auth/external/${form.code}/callback`],
-                ] as const).map(([label, url]) => (
+                {callbackRows.map(([label, url]) => url && (
                   <div key={label} className="flex items-center gap-2">
                     <span className="w-14 shrink-0 text-xs text-muted">{label}</span>
                     <code className="flex-1 truncate rounded bg-surface-muted px-2 py-1 text-xs text-ink">{url}</code>
@@ -420,6 +443,7 @@ function IDPForm({
                   </div>
                 ))}
               </div>
+              )}
             </Field>
           )}
 

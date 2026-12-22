@@ -38,6 +38,15 @@ export interface ExternalIDPTypeInfo {
   requires_license: boolean
 }
 
+// ExternalIDPCallbackURLs — the redirect URIs to register with the upstream
+// provider, as the server builds them for its login flows. `placeholder`
+// stands for the IdP code in both templates (fillCallbackURL).
+export interface ExternalIDPCallbackURLs {
+  console: string
+  portal: string
+  placeholder: string
+}
+
 // PublicIDP — what the portal login page fetches. Identical shape except
 // `config` is intentionally blank so secrets never reach the browser.
 export type PublicIDP = ExternalIDP
@@ -48,6 +57,8 @@ export const externalIdpApi = {
   types: () => client.get<ApiResponse<string[]>>('/external-idps/types').then(r => r.data.data),
   typeInfo: () =>
     client.get<ApiResponse<ExternalIDPTypeInfo[]>>('/external-idps/type-info').then(r => r.data.data),
+  callbackURLs: () =>
+    client.get<ApiResponse<ExternalIDPCallbackURLs>>('/external-idps/callback-urls').then(r => r.data.data),
   get: (id: string) => client.get<ApiResponse<ExternalIDP>>(`/external-idps/${id}`).then(r => r.data.data),
   create: (data: Record<string, unknown>) =>
     client.post<ApiResponse<ExternalIDP>>('/external-idps', data).then(r => r.data.data),

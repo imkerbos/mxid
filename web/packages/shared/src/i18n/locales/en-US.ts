@@ -1235,6 +1235,7 @@ export default {
       callback: 'Callback URL',
       callbackHint: "Register both URLs below as redirect URIs with the upstream provider (e.g. the Lark/Feishu console, or the redirect URIs of the OIDC client).",
       callbackCopied: 'Callback URL copied',
+      callbackLoadFailed: 'The callback address could not be loaded. Reload the page; until it loads, do not register an address with the provider.',
       copy: 'Copy',
       description: 'Description',
       iconUrl: 'Icon URL',

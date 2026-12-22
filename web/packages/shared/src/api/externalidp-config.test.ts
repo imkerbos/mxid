@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import {
   decodeIdpConfig,
   encodeIdpConfig,
+  fillCallbackURL,
   idpRowState,
   isFieldRequired,
   isHttpsIssuer,
@@ -184,5 +185,38 @@ describe('isFieldRequired', () => {
     expect(isFieldRequired(secret, {})).toBe(true)
     expect(isFieldRequired(text, { secret_set: {} })).toBe(false)
     expect(isFieldRequired(optional, {})).toBe(false)
+  })
+})
+
+// The console used to assemble the callback from window.location.origin, which
+// is not what the login sends when the console is served from another origin.
+// It now fills the server's template; the result must be byte-identical to the
+// server's redirect_uri, which inserts the code verbatim.
+describe('fillCallbackURL', () => {
+  const T = 'https://id.example.com/api/v1/portal-public/auth/external/{code}/callback'
+
+  it('substitutes the code into the server template', () => {
+    expect(fillCallbackURL(T, '{code}', 'corp-sso')).toBe(
+      'https://id.example.com/api/v1/portal-public/auth/external/corp-sso/callback',
+    )
+  })
+
+  it('does not encode the code, matching the server', () => {
+    expect(fillCallbackURL(T, '{code}', 'a b')).toBe(
+      'https://id.example.com/api/v1/portal-public/auth/external/a b/callback',
+    )
+  })
+
+  it('replaces only the code segment, the last occurrence', () => {
+    expect(fillCallbackURL('https://x.example.com/{code}/api/v1/console-public/auth/external/{code}/callback', '{code}', 'k')).toBe(
+      'https://x.example.com/{code}/api/v1/console-public/auth/external/k/callback',
+    )
+  })
+
+  it('returns null rather than a guessed address', () => {
+    expect(fillCallbackURL(T, '{code}', '')).toBeNull()
+    expect(fillCallbackURL('', '{code}', 'corp')).toBeNull()
+    expect(fillCallbackURL(T, '', 'corp')).toBeNull()
+    expect(fillCallbackURL('https://id.example.com/callback', '{code}', 'corp')).toBeNull()
   })
 })

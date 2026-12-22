@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Identity Providers form showed callback URLs built from the address the
+  console was opened on, and the in-app guides built them from the boot-time
+  issuer, while sign-in sends the externally configured URL. When these
+  differed, the address an administrator registered with the upstream provider
+  never matched and every external sign-in failed. The form now shows the
+  callback URLs the server actually sends (new read-only
+  `GET /api/v1/console/external-idps/callback-urls`, `idp.read`), says so
+  instead of guessing when they cannot be loaded, and the guides point to it.
 - The Identity Providers form submitted connector settings as text: an empty
   Teams scopes field was sent as an empty string and the save was refused, and
   editing an IdP with a stored scope list read it back as JSON text and saved

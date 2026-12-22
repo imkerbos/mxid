@@ -149,3 +149,16 @@ export function isFieldRequired(
   if (field.kind === 'secret') return initial.secret_set?.[field.key] !== true
   return false
 }
+
+// fillCallbackURL substitutes an IdP code into a server-built callback-URL
+// template. The server inserts the code verbatim, so the code is not encoded
+// here either: the result must equal the redirect_uri the login sends. The
+// last occurrence is replaced because the code segment follows the base URL.
+// Returns null when there is nothing to show — an empty code, or a template
+// without the placeholder — so the caller never displays a guessed address.
+export function fillCallbackURL(template: string, placeholder: string, code: string): string | null {
+  if (!template || !placeholder || !code) return null
+  const at = template.lastIndexOf(placeholder)
+  if (at < 0) return null
+  return template.slice(0, at) + code + template.slice(at + placeholder.length)
+}

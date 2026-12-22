@@ -245,15 +245,8 @@ func (h *ConsoleHandler) fail(c *gin.Context, msg string, err error) {
 func (h *ConsoleHandler) start(c *gin.Context) {
 	code := c.Param("code")
 	finalURL := h.resolveReturnTo(c.Request.Context(), c.Query("return_to"))
-	// Prefer the admin-configured issuer URL (settings) for the callback;
-	// fall back to the boot-time BaseURL when unset.
-	backend := h.baseURL
-	if h.urlProvider != nil {
-		if issuer, _, _ := h.urlProvider(c.Request.Context(), h.tenantID); issuer != "" {
-			backend = issuer
-		}
-	}
-	redirectURI := buildRedirectURI(backend, "console-public", code)
+	backend := callbackBase(c.Request.Context(), h.urlProvider, h.tenantID, h.baseURL)
+	redirectURI := buildRedirectURI(backend, consoleCallbackNamespace, code)
 	authURL, err := h.svc.StartLogin(c.Request.Context(), h.tenantID, code, redirectURI, finalURL)
 	if err != nil {
 		c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context()))

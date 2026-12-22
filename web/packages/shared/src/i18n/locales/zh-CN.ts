@@ -1235,6 +1235,7 @@ export default {
       callback: '回调地址',
       callbackHint: '把下面两个地址登记到上游身份提供商的重定向地址里（如飞书 Lark 后台的「重定向 URL」，或 OIDC 客户端的 redirect URI）',
       callbackCopied: '已复制回调地址',
+      callbackLoadFailed: '回调地址加载失败，请刷新页面重试；加载成功前不要向上游登记地址。',
       copy: '复制',
       description: '描述',
       iconUrl: '图标 URL',

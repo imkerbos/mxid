@@ -1357,12 +1357,7 @@ If you lock yourself out, set \`useSecurity\` to false in \`JENKINS_HOME/config.
 
 - Create a **custom internal app**.
 - Under *Credentials & Basic Info*, copy the **App ID** and **App Secret**.
-- Under *Security Settings* → redirect URLs, add:
-  \`\`\`
-  {{ISSUER}}/api/v1/portal-public/auth/external/lark/callback
-  {{ISSUER}}/api/v1/console-public/auth/external/lark/callback
-  \`\`\`
-  The last path segment before \`/callback\` is the **identity-source code** you will enter in MXID — they must match. Add the console callback too if administrators should also be able to sign into the console with Lark.
+- Under *Security Settings* → redirect URLs, add the callback addresses shown on the MXID identity-source form (step 2): once you type the code there (for example \`lark\`), the form shows the portal and console callback URLs. Copy them from the form — it is the authoritative source, showing exactly what MXID sends to Lark — rather than assembling them from the issuer. Add the console callback too if administrators should also be able to sign into the console with Lark.
 - Under *Permissions*, grant: read basic user profile / email / mobile number.
 - Under *Version & Release*, publish the app or add yourself as a test user — an unreleased app returns an authorization error for everyone else.`,
       },
@@ -1380,7 +1375,7 @@ Enabled       ✓
 Auto-provision users  ✓
 \`\`\`
 
-The dialog shows the exact portal and console callback URLs for the code you typed — copy them from there rather than hand-assembling.
+The dialog shows the exact portal and console callback URLs for the code you typed — copy them from there rather than hand-assembling. If it says the address could not be loaded, reload the page before registering anything.
 
 **Note**: the Lark (Feishu) connector needs an **Enterprise Edition** license. Without one the type is marked *Enterprise* and cannot be selected. The identity-source framework and the generic OpenID Connect connector are in every edition.`,
       },
@@ -1418,12 +1413,7 @@ If a force-MFA policy is in effect, federated users are still challenged for MFA
         title: '1. Register a client at the provider',
         body: `At the upstream provider, create a **confidential web client** that uses the authorization code flow — in Keycloak a client in your realm, in Microsoft Entra ID an app registration, at Google an OAuth client of type *web application*. Exact screens differ between providers and versions; the settings that matter are the same everywhere:
 
-- **Redirect URIs** — register both:
-  \`\`\`
-  {{ISSUER}}/api/v1/portal-public/auth/external/<code>/callback
-  {{ISSUER}}/api/v1/console-public/auth/external/<code>/callback
-  \`\`\`
-  \`<code>\` is the identity-source code you will enter in MXID. Providers compare redirect URIs as exact strings, so copy them from the MXID dialog (step 3) rather than typing them. The console URI is only needed if administrators should sign into the console this way.
+- **Redirect URIs** — register the portal and console redirect URIs shown on the MXID identity-source form (step 3) once you type the identity-source code there. Copy them from the form — it is the authoritative source, showing exactly what MXID sends — rather than assembling them from the issuer: providers compare redirect URIs as exact strings. The console URI is only needed if administrators should sign into the console this way.
 - **Client ID and client secret** — note both; the secret goes into MXID once and cannot be read back from it.
 - **Scopes** — the client must be allowed \`openid\`; \`profile\` and \`email\` give MXID a display name and an email address.
 - **ID token signing** — **RS256** or **ES256**. MXID refuses any other algorithm, HS256 included.`,
@@ -1459,7 +1449,7 @@ Scopes          (empty = openid profile email)
 Username claim  (empty = preferred_username)
 \`\`\`
 
-The dialog shows the exact portal and console redirect URIs for the code you typed — copy them into the provider's client.
+The dialog shows the exact portal and console redirect URIs for the code you typed — copy them into the provider's client. If it says the address could not be loaded, reload the page before registering anything.
 
 If the username claim is missing from a token, MXID falls back to \`preferred_username\` and then to \`sub\`. Google, for example, issues no \`preferred_username\`, so \`email\` is the usual choice there.
 

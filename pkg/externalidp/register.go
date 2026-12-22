@@ -39,9 +39,6 @@ func initFeature(ic *registry.InitContext) error {
 	tenantID := app.Config.Tenant.DefaultID
 	resolver := externalLoginResolver{fn: ic.ExternalLogin}
 
-	// Admin CRUD — authenticated console group.
-	NewAdminHandler(svc, tenantID).RegisterRoutes(app.ConsoleGroup)
-
 	// BaseURL: the backend's externally-reachable URL, used to build the OAuth
 	// callback the provider will redirect to.
 	//
@@ -57,6 +54,12 @@ func initFeature(ic *registry.InitContext) error {
 	// the value used until one is configured.
 	baseURL := envDefault("MXID_EXTERNAL_BACKEND_URL",
 		app.Config.Server.ResolveBootIssuer(os.Getenv("MXID_ISSUER")))
+
+	// Admin CRUD — authenticated console group. Given the same callback base
+	// inputs as the login handlers below, so the address it shows is theirs.
+	NewAdminHandler(svc, tenantID).
+		WithCallbackBase(baseURL, ic.ExternalURLs).
+		RegisterRoutes(app.ConsoleGroup)
 
 	// Public portal OAuth — unauthenticated group; the visitor has no session
 	// yet when they click "Login with Lark".

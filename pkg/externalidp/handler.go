@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/imkerbos/mxid/pkg/authz"
@@ -21,11 +22,24 @@ import (
 type AdminHandler struct {
 	svc      *Service
 	tenantID int64
+	// Same inputs the login handlers resolve the callback base from, so the
+	// callback-urls route shows exactly what they send (see callbackBase).
+	baseURL     string
+	urlProvider externalURLsFunc
 }
 
 // NewAdminHandler returns a handler for the console-side IdP routes.
 func NewAdminHandler(svc *Service, tenantID int64) *AdminHandler {
 	return &AdminHandler{svc: svc, tenantID: tenantID}
+}
+
+// WithCallbackBase gives the handler the boot-time base URL and the settings
+// URL provider the login handlers are built with, for the callback-urls route.
+// Without it that route refuses rather than show an address nothing sends.
+func (h *AdminHandler) WithCallbackBase(baseURL string, urlProvider externalURLsFunc) *AdminHandler {
+	h.baseURL = baseURL
+	h.urlProvider = urlProvider
+	return h
 }
 
 // RegisterRoutes mounts the admin endpoints. Caller decides authz middleware.
@@ -35,6 +49,7 @@ func (h *AdminHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		g.GET("", authz.Require("idp.read", nil), h.List)
 		g.GET("/types", authz.Require("idp.read", nil), h.ListTypes)
 		g.GET("/type-info", authz.Require("idp.read", nil), h.ListTypeInfo)
+		g.GET("/callback-urls", authz.Require("idp.read", nil), h.CallbackURLs)
 		// The license is checked per provider type inside the service, not
 		// here: generic OIDC is free, the vendor connectors are licensed.
 		g.POST("", authz.Require("idp.create", nil), h.Create)
@@ -53,6 +68,7 @@ func (h *AdminHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	authz.Protect(http.MethodGet, base, "idp.read")
 	authz.Protect(http.MethodGet, base+"/types", "idp.read")
 	authz.Protect(http.MethodGet, base+"/type-info", "idp.read")
+	authz.Protect(http.MethodGet, base+"/callback-urls", "idp.read")
 	authz.Protect(http.MethodPost, base, "idp.create")
 	authz.Protect(http.MethodGet, base+"/:id", "idp.read")
 	authz.Protect(http.MethodPut, base+"/:id", "idp.update")
@@ -79,6 +95,38 @@ func (h *AdminHandler) ListTypes(c *gin.Context) {
 // shape for the shipped frontend.
 func (h *AdminHandler) ListTypeInfo(c *gin.Context) {
 	response.OK(c, h.svc.registry.TypeInfos())
+}
+
+// CallbackCodePlaceholder stands for the IdP code in the callback-urls
+// templates. buildRedirectURI inserts the code verbatim, so replacing the
+// placeholder with a code yields exactly the redirect_uri the login sends.
+const CallbackCodePlaceholder = "{code}"
+
+// CallbackURLTemplates is the callback-urls response: one template per login flow.
+type CallbackURLTemplates struct {
+	Console     string `json:"console"`
+	Portal      string `json:"portal"`
+	Placeholder string `json:"placeholder"`
+}
+
+// CallbackURLs returns the redirect URIs an admin must register upstream,
+// built by the same callbackBase + buildRedirectURI the login flows use. The
+// tenant is the handler's own, as in the login handlers, so the two cannot
+// resolve different settings.
+func (h *AdminHandler) CallbackURLs(c *gin.Context) {
+	base := callbackBase(c.Request.Context(), h.urlProvider, h.tenantID, h.baseURL)
+	// Fail closed: a template on an empty base would be a relative path the
+	// admin cannot register anywhere.
+	if strings.TrimRight(base, "/") == "" {
+		response.Error(c, http.StatusInternalServerError, errcode.NumNotConfigured,
+			"external callback base URL is not configured", "")
+		return
+	}
+	response.OK(c, CallbackURLTemplates{
+		Console:     buildRedirectURI(base, consoleCallbackNamespace, CallbackCodePlaceholder),
+		Portal:      buildRedirectURI(base, portalCallbackNamespace, CallbackCodePlaceholder),
+		Placeholder: CallbackCodePlaceholder,
+	})
 }
 
 func (h *AdminHandler) Create(c *gin.Context) {
