@@ -578,7 +578,7 @@ func TestLoadThroughTheEmbeddedKey(t *testing.T) {
 // runtime-gated feature gets treated as absent (or vice versa).
 func TestFeatureClassification(t *testing.T) {
 	if !IsCodeSeparated(FeatureExternalIDP) {
-		t.Error("external_idp ships only in the EE binary")
+		t.Error("external_idp needs the EE connector types, so it is code-separated")
 	}
 	if IsCodeSeparated(FeatureBranding) {
 		t.Error("branding is runtime-gated CE code, not code-separated")

@@ -48,9 +48,9 @@ function useProviderLabel() {
 export default function IDPsPage() {
   const { t } = useTranslation()
   const edition = useEdition()
-  // External IdP is EE-only (code-separated: its API routes don't exist in the
-  // CE binary). Guard the page so a direct /idps navigation in CE shows a
-  // message instead of firing 404-ing requests.
+  // External IdP needs the EE connector types (code-separated: a CE binary
+  // serves the framework routes but has no connector type). Guard the page so a
+  // direct /idps navigation in CE shows a message instead of an empty form.
   const hasFeature = edition.has('external_idp')
   const PROVIDER_LABEL = useProviderLabel()
   const [items, setItems] = useState<ExternalIDP[]>([])

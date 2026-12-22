@@ -102,7 +102,7 @@ func buildConditionalAccess(a *bootstrap.App, settings *setting.Service, geo geo
 	return conditionalaccess.NewService(cfg, computer, deviceSvc, caRiskLogger{logger: a.Logger, bus: a.EventBus})
 }
 
-// assessLoginRiskAdapter exposes conditional access to the EE federated-login
+// assessLoginRiskAdapter exposes conditional access to the external-IdP federated-login
 // path. Two gaps it closes, both of which made an external-only user invisible
 // to adaptive authentication:
 //

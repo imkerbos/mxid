@@ -119,6 +119,9 @@ nginx pod 持有 SPA 静态(烤进 `mxid-web` 镜像);后端 pod 是无状态 Go
 | `MXID_SERVER_ISSUER_URL` | ✅ | `https://id.example.com` | 规范 OIDC issuer(`iss`)/ SAML EntityID 基 / CAS 根。必须是真实的外部可达 HTTPS URL —— release 模式拒绝 localhost;第三方会重定向回它 |
 | `MXID_SERVER_PORTAL_URL` | ✅ | `https://id.example.com` | 规范门户 URL。单域名部署与 issuer 相同 |
 | `MXID_SERVER_CONSOLE_URL` | ✅ | `https://id.example.com/admin` | 规范控制台 URL。单域名部署 = issuer + `/admin` |
+| `MXID_EXTERNAL_BACKEND_URL` | — | `MXID_ISSUER`;未设则 release 模式下取 `MXID_SERVER_ISSUER_URL`;否则 `http://localhost:3500` | 交给外部 IdP 的 OAuth `redirect_uri` 基址(`<基址>/api/v1/portal-public/auth/external/<code>/callback`,控制台登录为 `console-public`),须与 IdP 侧登记的一致。控制台 → 设置 → 外部 URL 中的 issuer 非空时按请求覆盖它。仅在配置了外部 IdP 后才有意义 |
+| `MXID_EXTERNAL_PORTAL_URL` | — | `http://localhost:3500` | 外部 IdP 回调后跳回的门户源(成功、失败、MFA、账号关联页),只取 `scheme://host`。控制台 → 设置 → 外部 URL 中的门户 URL 非空时按请求覆盖它。**不会**从 `MXID_SERVER_PORTAL_URL` 推导。仅在配置了外部 IdP 后才有意义 |
+| `MXID_EXTERNAL_CONSOLE_URL` | — | `http://localhost:3500` | 同上,用于外部 IdP 登录管理控制台。控制台 → 设置 → 外部 URL 中的控制台 URL 非空时按请求覆盖它。**不会**从 `MXID_SERVER_CONSOLE_URL` 推导。仅在配置了外部 IdP 后才有意义 |
 | `MXID_SERVER_TRUSTED_PROXIES` | — | — | 受信反代 / LB CIDR(逗号分隔)—— 仅对这些来源从 `X-Forwarded-For` 解析真实客户端 IP。见*反向代理头* |
 | `SERVER_NAME` | ✅ | `_` | nginx TLS `server_name`(你的域名) |
 | `CERT_FILE` | ✅ | `server.crt` | `deploy/compose/cert/` 下证书文件名 |

@@ -64,7 +64,7 @@ var AllFeatures = []Feature{
 var ImplementedFeatures = []Feature{
 	FeatureBranding,          // runtime-gated, CE schema
 	FeatureConditionalAccess, // runtime-gated, CE schema
-	FeatureExternalIDP,       // code-separated, mxid-ee
+	FeatureExternalIDP,       // code-separated: framework in CE, connector types in mxid-ee
 	FeatureSCIM,              // code-separated, mxid-ee (L2 offboarding deprovision)
 	FeatureFormFill,          // code-separated, mxid-ee (form-fill / SWA credential vault)
 }
@@ -75,11 +75,12 @@ func IsImplemented(f Feature) bool {
 	return slices.Contains(ImplementedFeatures, f)
 }
 
-// CodeSeparatedFeatures ship ONLY in the EE binary: their packages live in
-// github.com/imkerbos/mxid-ee and self-register through pkg/ee/registry. The CE
-// binary contains none of this code, so even a license that unlocks one yields
-// 404 — it must be advertised only when its EE package actually registered in
-// THIS binary. The other ImplementedFeatures are runtime-gated (code lives in
+// CodeSeparatedFeatures are usable only with code that ships ONLY in the EE
+// binary: their packages live in github.com/imkerbos/mxid-ee and self-register
+// through pkg/ee/registry. For external_idp the framework (pkg/externalidp)
+// ships in CE but every connector type is EE, so a CE binary has none to
+// configure. Even a license that unlocks one cannot be served by CE, so it must
+// be advertised only when its EE package actually registered in THIS binary. The other ImplementedFeatures are runtime-gated (code lives in
 // CE, the license just opens the gate) and are always present once unlocked.
 var CodeSeparatedFeatures = []Feature{
 	FeatureExternalIDP,
@@ -90,8 +91,8 @@ var CodeSeparatedFeatures = []Feature{
 	FeatureFormFill,
 }
 
-// IsCodeSeparated reports whether f's code ships only in the EE binary (vs
-// runtime-gated CE code). Such a feature is usable only when its EE package
+// IsCodeSeparated reports whether f needs code that ships only in the EE binary
+// (vs runtime-gated CE code). Such a feature is usable only when its EE package
 // registered itself at startup — see registry.RegisteredFeatures.
 func IsCodeSeparated(f Feature) bool {
 	return slices.Contains(CodeSeparatedFeatures, f)

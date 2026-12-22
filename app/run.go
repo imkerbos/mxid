@@ -924,7 +924,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// turns it on; device history still accumulates so the new-device signal is
 	// meaningful once enabled.
 	// One instance, two login paths: the local handler and (through the seam
-	// below) the EE federated callback. Two instances would mean two device
+	// below) the external-IdP federated callback. Two instances would mean two device
 	// repositories' worth of state in theory and, in practice, two places to
 	// keep the policy reading in step.
 	conditionalAccess := buildConditionalAccess(a, settingService, geoResolver)
@@ -1151,10 +1151,10 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		return owed
 	})
 
-	// External IdP is an EE feature: the implementation lives ONLY in the
-	// private mxid-ee module and self-registers via pkg/ee/registry. CE imports
-	// none of it, so RunInit is a no-op in this binary. We hand the EE side the
-	// bootstrap App plus the CE-domain hooks it must not import directly:
+	// Feature initializers self-register via pkg/ee/registry: the external-IdP
+	// framework (pkg/externalidp, imported by externalidp.go in this package)
+	// in every binary, plus the EE feature packages in the EE binary. We hand
+	// them the bootstrap App plus the CE-domain hooks they must not import directly:
 	// external-login account linking (user domain), tenant-code resolution, and
 	// the console authorization gate (the security boundary — a federated user
 	// with no console permission, or a break-glass built-in, is rejected).
@@ -1201,15 +1201,15 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		},
 		// External-IdP start/callback run pre-login (public group, no tenant
 		// scope), so inject the scope before the scoped settings read — same
-		// tenant-scope fix as the login providers. Empty returns let the EE side
-		// fall back to its boot-time env defaults.
+		// tenant-scope fix as the login providers. Empty returns let
+		// pkg/externalidp fall back to its boot-time env defaults.
 		ExternalURLs: func(ctx context.Context, tenantID int64) (issuer, portal, console string) {
 			ctx = tenantscope.WithTenant(ctx, tenantID)
 			urls, err := settingService.ExternalURLs(ctx, tenantID)
 			if err != nil {
 				// ErrNotFound already returns (empty, nil) inside ExternalURLs, so a
 				// non-nil err here is a genuine DB / decode failure. Empty return is
-				// the intended fail-safe (the EE side falls back to its boot-time env
+				// the intended fail-safe (pkg/externalidp falls back to its boot-time env
 				// URLs), but swallowing the error silently hid DB blips that
 				// downgraded the external-IdP issuer to the boot default with zero
 				// signal. Log it so the degradation is observable.

@@ -33,8 +33,8 @@ const navItemsBuild = (t: (k: string) => string, hasConditionalAccess: boolean, 
   { to: '/groups', icon: UsersRound, label: t('nav.groups') },
   { to: '/apps', icon: AppWindow, label: t('nav.apps') },
   { to: '/resource-servers', icon: Server, label: t('nav.resourceServers') },
-  // External IdP is an EE code-separated feature — its routes are absent from
-  // the CE binary, so only surface the nav item when the license enables it.
+  // External IdP needs the EE connector types — a CE binary has none to
+  // configure, so only surface the nav item when the edition reports it.
   ...(hasExternalIdp
     ? [{ to: '/idps', icon: Plug, label: t('nav.idps') }]
     : []),

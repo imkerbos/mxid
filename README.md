@@ -66,7 +66,7 @@ and more via a signed license.
 - **Operations** — audit log with retention + alert webhook, API tokens for `/openapi/v1` (currently `GET /me` only), Prometheus `/metrics`, admin-configurable per-user rate limits, GeoIP, transactional outbox for durable webhook/provisioning delivery, i18n (Chinese + English), dark mode, brand asset upload (Enterprise branding).
 - **Production-ready delivery** — single-binary backend + containerized edge; tag-driven multi-arch images; Ed25519-signed offline licensing.
 - **Stateless backend / Kubernetes-ready** — icons and brand logos are stored as `bytea` in PostgreSQL (≤ 2 MB, strong ETag cache); no local disk state, no PVC required. Every replica serves the same assets immediately after startup. HA multi-replica: leader election, cross-pod cache sync, `/readyz`, graceful shutdown.
-- **Honest capability advertisement** — `/system/info` reports only the features present in the running binary: runtime-gated features (`branding`, `conditional_access` — code ships in CE, unlocked by license) are distinguished from code-separated EE-only features (`external_idp`, etc., absent from the CE binary).
+- **Honest capability advertisement** — `/system/info` reports only the features present in the running binary: runtime-gated features (`branding`, `conditional_access` — code ships in CE, unlocked by license) are distinguished from code-separated EE features (`scim`, `form_fill`, absent from the CE binary; for `external_idp` the framework ships in CE but the Lark (Feishu) and Teams connectors only in EE, so a CE binary has none to configure and does not list it).
 
 ## Architecture
 
@@ -170,7 +170,7 @@ activation and limits: **[docs/EDITIONS.md](docs/EDITIONS.md)**.
 | Password login + policy (strength / history / lockout / captcha) | ✅ | ✅ |
 | TOTP MFA + recovery codes | ✅ | ✅ |
 | Magic-link (passwordless) | ✅ | ✅ |
-| External IdP login (GitHub / Lark (Feishu) / Teams) | ❌ | ✅ |
+| External IdP login (Lark (Feishu) / Teams) | ❌ | ✅ |
 | SMS OTP login | ✅ | ✅ |
 | Step-up MFA (sudo mode) | ✅ | ✅ |
 | Conditional / risk-based access — risk signals (new country, impossible travel, unseen device) recorded for password sign-ins that complete without a second factor and for federated sign-ins; gates JIT privileged access (self-service time-bound elevation with approvals). Signals are recorded and audited, **not yet used to force a second factor** | ❌ | ✅ |

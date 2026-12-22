@@ -9,20 +9,23 @@ import (
 	"github.com/imkerbos/mxid/pkg/session"
 )
 
-// This file is the dependency-injection seam used by heavier EE features (e.g.
-// external IdP) that need more than a console route group: they require the
-// bootstrap App (DB/Redis/router/groups), plus a handful of CE-domain hooks the
-// EE module cannot construct itself (account linking lives in the CE user
-// domain; tenant-code resolution and console authorization live in CE too).
+// This file is the dependency-injection seam used by features that need more
+// than a console route group — the external-IdP framework (pkg/externalidp) and
+// the heavier EE features: they require the bootstrap App (DB/Redis/router/
+// groups), plus a handful of CE-domain hooks they cannot construct themselves
+// (account linking lives in the CE user domain; tenant-code resolution and
+// console authorization live in CE too). pkg/externalidp does not import the
+// internal domains, and EE packages cannot (separate Go module).
 //
-// An EE feature registers an Initializer from its init(); app/run.go calls
-// RunInit once at startup with a populated InitContext. CE imports no EE feature
-// package, so no Initializer is registered and RunInit is a no-op.
+// A feature registers an Initializer from its init(); app/run.go calls
+// RunInit once at startup with a populated InitContext. In CE the only
+// Initializer is the external-IdP framework (pkg/externalidp); EE feature
+// packages add theirs.
 
 // ResolverInput is the neutral account-linking contract between an external IdP
-// callback (EE) and the CE user domain. It mirrors user.ExternalLoginInput but
-// lives here so neither side imports the other: CE's adapter and the EE handler
-// both reference this type. Carries every field needed to link an existing user
+// callback (pkg/externalidp) and the CE user domain. It mirrors
+// user.ExternalLoginInput but lives here so neither side imports the other: CE's
+// adapter and the external-IdP handler both reference this type. Carries every field needed to link an existing user
 // or auto-provision a new one.
 type ResolverInput struct {
 	TenantID     int64
@@ -44,7 +47,7 @@ type ResolverInput struct {
 type ExternalLoginFunc func(ctx context.Context, in *ResolverInput) (userID int64, username string, err error)
 
 // BindIdentityInput is the neutral binding contract between an external IdP
-// callback (EE) and the CE user domain. Mirrors ResolverInput but carries the
+// callback (pkg/externalidp) and the CE user domain. Mirrors ResolverInput but carries the
 // already-authenticated local user instead of auto-provision knobs.
 type BindIdentityInput struct {
 	TenantID     int64
@@ -70,12 +73,12 @@ type BindIdentityFunc func(ctx context.Context, in *BindIdentityInput) error
 // Stable identity-rebind conflict sentinels. BindIdentityFunc and
 // ExternalLoginFunc implementations (CE) translate their internal
 // user.ErrExternalIDTaken / ErrIdentityAlreadyBound / ErrExternalUserDeleted
-// into these before returning, so an EE caller — which cannot import CE's
-// internal user domain to compare against those directly — can still tell a
+// into these before returning, so a caller across the seam — the external-IdP
+// handlers, which do not import the internal user domain — can still tell a
 // known conflict apart from an arbitrary failure via errors.Is, and choose a
 // fixed, URL-safe slug for it.
 //
-// This exists because an EE callback handler once put a bind failure's raw
+// This exists because an external-IdP callback handler once put a bind failure's raw
 // err.Error() straight into a redirect's query string: a wrapped database
 // error ("create identity: %w") flowed unfiltered into the browser's address
 // bar, its history, and server access logs. errors.Is against these values —
@@ -132,8 +135,8 @@ type TenantByCodeFunc func(ctx context.Context, code string) int64
 
 // UpdateLastLoginFunc stamps last_login_at / last_login_ip after a successful
 // login. The CE password engine does this in completeLogin; external-IdP logins
-// run outside that engine (and the CE resolver seam has no client IP), so the EE
-// handler must call this after minting the session or the user's "last login"
+// run outside that engine (and the CE resolver seam has no client IP), so the
+// external-IdP handler must call this after minting the session or the user's "last login"
 // never reflects a federated sign-in. Implemented by the CE user domain.
 type UpdateLastLoginFunc func(ctx context.Context, userID int64, ip string) error
 
@@ -150,7 +153,7 @@ type UpdateLastLoginFunc func(ctx context.Context, userID int64, ip string) erro
 // did. It returns no error for that reason.
 type RecordLoginFunc func(ctx context.Context, in *LoginRecordInput)
 
-// LoginRecordInput is one login attempt, in terms the EE side can supply
+// LoginRecordInput is one login attempt, in terms a seam caller can supply
 // without importing CE internals.
 type LoginRecordInput struct {
 	TenantID int64
@@ -210,7 +213,7 @@ type AdminCheckFunc func(ctx context.Context, tenantID, userID int64) bool
 // rather than a boot-time env default. Any empty return value means "fall back
 // to the boot-time env value". Implemented in CE over settings.ExternalURLs (it
 // injects the tenant scope itself, since external-IdP start runs pre-login
-// without one). Unifies external URL config across CE protocols and EE IdP.
+// without one). Unifies external URL config across the protocols and external IdP.
 type ExternalURLsFunc func(ctx context.Context, tenantID int64) (issuer, portal, console string)
 
 // OutboxHandler processes a durable outbox message. payload is the raw JSON the
@@ -238,8 +241,8 @@ type StepUpFreshFunc func(c *gin.Context, tenantID int64) bool
 // caller: the same URL serves both an anonymous visitor signing in and a
 // signed-in user attaching an external account to their profile (identity
 // rebind), and only the second needs to know who is calling. Implemented in
-// CE over authn.OptionalAuthMiddleware, which mxid-ee cannot import directly
-// (internal package, separate module) — hence the seam.
+// CE over authn.OptionalAuthMiddleware, which pkg/externalidp does not import
+// (and mxid-ee, a separate module, cannot) — hence the seam.
 type OptionalSessionMiddlewareFunc func(namespace string) gin.HandlerFunc
 
 // MFAChallengeRequiredFunc reports whether an already-first-factor-authenticated
@@ -269,9 +272,9 @@ type AppAccessFunc func(ctx context.Context, userID, appID int64) (bool, error)
 // config table or the master key.
 type ProvisioningConfigFunc func(ctx context.Context, appID int64) (enabled bool, connector, baseURL, token string, err error)
 
-// InitContext carries everything an EE feature needs from CE at startup. App
-// exposes DB/Redis/router/route-groups/config; the func hooks bridge to CE
-// domains the EE module must not import.
+// InitContext carries everything a registered feature needs from CE at startup.
+// App exposes DB/Redis/router/route-groups/config; the func hooks bridge to CE
+// domains those packages must not import.
 type InitContext struct {
 	App           *bootstrap.App
 	SessionMgr    *session.Manager
@@ -321,20 +324,20 @@ type InitContext struct {
 	AssessLoginRisk AssessLoginRiskFunc
 }
 
-// Initializer wires one EE feature. Returning an error aborts startup.
+// Initializer wires one feature. Returning an error aborts startup.
 type Initializer func(*InitContext) error
 
 var initializers []Initializer
 
-// RegisterInit adds an EE feature initializer. Called from an EE package init().
+// RegisterInit adds a feature initializer. Called from a feature package init().
 func RegisterInit(i Initializer) {
 	if i != nil {
 		initializers = append(initializers, i)
 	}
 }
 
-// RunInit invokes every registered EE initializer with the given context. No EE
-// module imported (CE) → no initializers → no-op.
+// RunInit invokes every registered initializer with the given context. In CE
+// that is only the external-IdP framework.
 func RunInit(ic *InitContext) error {
 	for _, i := range initializers {
 		if err := i(ic); err != nil {

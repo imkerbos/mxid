@@ -310,7 +310,7 @@ verify-build:
 verify-gormtags:
 	@echo "==> verify-gormtags (garble-safe GORM scan structs)"
 	@cd tools/gormtaglint && go build -o "$(CURDIR)/bin/gormtaglint" .
-	@./bin/gormtaglint ./app/... ./internal/... ./cmd/...
+	@./bin/gormtaglint ./app/... ./internal/... ./cmd/... ./pkg/externalidp/...
 
 # golangci-lint — exhaustruct on app/adapters_*, nilness, errcheck, staticcheck.
 # Run through `go run` at the pinned version rather than whatever is on PATH:

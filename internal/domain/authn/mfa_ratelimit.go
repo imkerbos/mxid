@@ -63,7 +63,8 @@ func (e *MFARateLimitError) Error() string {
 func (e *MFARateLimitError) Is(target error) bool { return target == ErrMFARateLimited }
 
 // RetryAfterDuration satisfies mfaerr.RetryAfterer so handlers outside this
-// module (the EE external-IdP MFA verify) can emit a Retry-After header.
+// package (the external-IdP MFA verify in pkg/externalidp) can emit a
+// Retry-After header.
 func (e *MFARateLimitError) RetryAfterDuration() time.Duration { return e.RetryAfter }
 
 // MFARateLimiter is the public surface security_handler.verifyTOTP and

@@ -1,6 +1,6 @@
 // Maps the external-IdP callback's ?reason= slug to an i18n key.
 //
-// The backend (mxid-ee/features/externalidp/portal_handler.go, authFailureSlug)
+// The backend (pkg/externalidp/portal_handler.go, authFailureSlug)
 // puts a STABLE SLUG here — never the originating error's own text. An earlier
 // round of this feature put url.QueryEscape(err.Error()) straight into the
 // redirect: a wrapped database error flowed unfiltered into the browser's

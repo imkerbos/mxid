@@ -14,9 +14,9 @@ import (
 )
 
 // ExternalLoginInput is the data the external-IdP feature hands to
-// ResolveExternalLogin after a successful OAuth exchange. The external IdP
-// implementation is EE-only (lives in the mxid-ee module); it reaches this CE
-// account-linking entry point through the pkg/ee/registry seam, whose neutral
+// ResolveExternalLogin after a successful OAuth exchange. The external-IdP
+// framework (pkg/externalidp) reaches this account-linking entry point through
+// the pkg/ee/registry seam, whose neutral
 // registry.ResolverInput is field-identical to this struct.
 type ExternalLoginInput struct {
 	TenantID     int64

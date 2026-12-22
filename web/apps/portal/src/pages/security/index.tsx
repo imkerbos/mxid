@@ -621,7 +621,7 @@ function EnrollTOTPModal({
 // The IdP list is externalIdpApi.listPublic() — the same endpoint the login
 // page already uses to render its "sign in with ..." buttons — there is no
 // separate portal-only list to fetch. A bound identity's provider_id is the
-// IdP's `code` (see mxid-ee/features/externalidp/provider.go), which is what
+// IdP's `code` (see pkg/externalidp/provider.go), which is what
 // correlates the two lists.
 function IdentitiesSection() {
   const { t } = useTranslation()
@@ -633,12 +633,12 @@ function IdentitiesSection() {
 
   const fetchAll = () => {
     setLoading(true)
-    // The two calls are settled INDEPENDENTLY, because only one of them exists
-    // in every edition.
+    // The two calls are settled INDEPENDENTLY, because only one of them must
+    // succeed.
     //
-    // externalIdpApi.listPublic() is EE-only — the route is registered in
-    // mxid-ee/features/externalidp/register.go and nowhere in CE, so on CE it
-    // 404s into the router's NoRoute and the interceptor rejects. Folded into a
+    // externalIdpApi.listPublic() is served by pkg/externalidp in every edition,
+    // but a CE binary has no connector type, and older CE builds had no route at
+    // all (a 404 into the router's NoRoute that the interceptor rejects). Folded into a
     // shared Promise.all that rejection also discarded the identities that HAD
     // loaded, and left `error` set, which the hide-when-empty guard below
     // deliberately refuses to fire through — so every CE portal rendered a

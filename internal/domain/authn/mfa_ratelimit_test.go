@@ -168,11 +168,11 @@ func TestReusedCodeDoesNotCountTowardLockout(t *testing.T) {
 	}
 }
 
-// The EE external-IdP handler consumes VerifyStepUp across a module boundary
-// and can only branch on pkg/mfaerr. If the engine's real error stops
+// The external-IdP handler (pkg/externalidp) consumes VerifyStepUp across the
+// registry seam and can only branch on pkg/mfaerr. If the engine's real error stops
 // satisfying those sentinels — or stops carrying the remaining lock — that
 // handler silently falls back to "invalid mfa code", which is the exact defect
-// this work removed. The EE-side test stubs the verifier, so this is the half
+// this work removed. That package's test stubs the verifier, so this is the half
 // that proves the contract is really produced.
 func TestVerifyStepUpErrorsSatisfyTheSeamContract(t *testing.T) {
 	mr := miniredis.RunT(t)

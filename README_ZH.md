@@ -64,7 +64,7 @@ AGPL 授权;企业版通过签名 license 解锁外部 IdP 登录、品牌定制
 - **运维** —— 审计日志 + 留存 + 告警 webhook、API Token(以 Bearer 方式调用 `/openapi/v1`,目前仅 `GET /me`)、Prometheus `/metrics`、按用户限流(后台可配)、GeoIP、事务性 outbox 保障 webhook / 同步投递、中英双语、暗色模式、品牌资源上传(企业版品牌定制)。
 - **生产级交付** —— 单二进制后端 + 容器化边缘;tag 驱动多架构镜像;Ed25519 签名离线授权。
 - **无状态后端 / Kubernetes 友好** —— 图标与品牌 logo 以 `bytea` 存入 PostgreSQL(≤ 2 MB,强缓存 ETag),后端无任何本地磁盘状态,无需 PVC,容器重启不丢失,多副本即开即一致。多副本高可用:leader 选举、跨 Pod 缓存同步、`/readyz`、优雅停机。
-- **如实公布能力** —— `/system/info` 只上报当前二进制实际具备的功能:runtime 门控功能(`branding`、`conditional_access`,代码在 CE 内,license 放行即生效)与代码分离的 EE-only 功能(`external_idp` 等,仅 EE 二进制含其码)明确区分,客户端不会收到虚假的能力声明。
+- **如实公布能力** —— `/system/info` 只上报当前二进制实际具备的功能:runtime 门控功能(`branding`、`conditional_access`,代码在 CE 内,license 放行即生效)与代码分离的 EE 功能(`scim`、`form_fill`,仅 EE 二进制含其码;`external_idp` 的框架在 CE 内,但 Lark(飞书)与 Teams 连接器只在 EE,CE 二进制没有可配置的连接器,也不上报该功能)明确区分,客户端不会收到虚假的能力声明。
 
 ## 架构
 
@@ -163,7 +163,7 @@ MXID 采用**开源核心**。社区版免费、完整可用;企业版通过 Ed2
 | 密码登录 + 策略(强度 / 历史 / 锁定 / 验证码) | ✅ | ✅ |
 | TOTP MFA + 恢复码 | ✅ | ✅ |
 | 邮件魔法链接(免密) | ✅ | ✅ |
-| 外部 IdP 登录(GitHub / Lark(飞书)/ Teams) | ❌ | ✅ |
+| 外部 IdP 登录(Lark(飞书)/ Teams) | ❌ | ✅ |
 | 短信 OTP 登录 | ✅ | ✅ |
 | Step-up MFA(sudo 模式) | ✅ | ✅ |
 | 条件访问 / 风险准入 —— 对未经第二因素的口令登录和外部身份源登录采集风险信号(陌生国家、不可能的行程、未知设备);门控 JIT 临时提权(自助申请、限时提权 + 审批)。信号只做记录和审计,**尚未用于强制二次验证** | ❌ | ✅ |

@@ -65,6 +65,8 @@ pkg/                         ~30 reusable libs; the load-bearing ones:
 ├── tenantscope/             gorm plugin: automatic fail-closed tenant row scoping
 ├── tenantctx/               effective tenant_id from gin.Context
 ├── authz/                   role + scope check primitives (authz.Require / authz.Protect)
+├── externalidp/             external-IdP login framework: IdP CRUD, OAuth state, login / bind / link
+│                            flows; connectors register into its DefaultRegistry (CE ships none)
 ├── dlock/                   Postgres advisory-lock leader election for single-writer jobs
 ├── ratelimit/               Redis-backed brute-force limiter keyed by (purpose, identifier)
 ├── secure/                  wrapper types that suppress secrets in String()/encoding
@@ -88,8 +90,10 @@ pkg/                         ~30 reusable libs; the load-bearing ones:
 └── ee/                      license verification, feature gate, EE registry seam (see Editions)
 ```
 
-Note: `externalidp` is **not** a CE package. External IdP login (Lark / GitHub / Teams …) is a
-code-separated EE feature living in `mxid-ee/features/externalidp`; the CE binary contains none of it.
+Note: the external-IdP **framework** (`pkg/externalidp`) ships in CE: `app` imports it and it mounts
+its routes through `registry.RegisterInit`. It sits under `pkg/` because the EE module, a separate Go
+module, registers its Lark and Teams connectors (`mxid-ee/features/externalidp/providers`) into
+`externalidp.DefaultRegistry`. CE registers no connector type yet.
 
 ### Why this shape
 
@@ -595,7 +599,7 @@ every lookup lives in adapters, so the security-critical decision is trivially t
 **Both login paths must write both tables, and for a long only one did.** The password engine
 records its own attempts; a federated sign-in bypasses that engine entirely, so a user who only
 ever signed in through an external directory had an empty history, no remembered device, and
-therefore no baseline for any of the three signals. The EE external-IdP handlers now call
+therefore no baseline for any of the three signals. The external-IdP handlers now call
 `RecordLoginFunc` and `AssessLoginRiskFunc` (see *Named cross-module seams*) on **both** the portal
 and the admin-console callbacks — the console half was missed first time round, which left the
 account with the most privilege leaving the least trace.
@@ -752,8 +756,8 @@ so they are asserted by tests rather than documented and hoped for:
 | A release deployment never serves with the seeded administrator password | `internal/bootstrap/admin_credential_test.go` |
 | A session owing a password change reaches nothing but the change-password route | `internal/domain/authn/password_gate_test.go` |
 | No goroutine is started without a recover (an unrecovered panic terminates the process) | `pkg/safego/no_bare_goroutines_test.go` |
-| A flag an administrator set to its zero value survives being stored (GORM drops a zero-valued field that carries a `default` tag, so the column default silently wins) | `features/externalidp/auto_create_persist_test.go` (EE), `internal/domain/app/first_party_persist_test.go`, `internal/domain/user/login_record_persist_test.go` |
-| Every seam the external-IdP handlers need is actually passed to them at registration (each is nil-checked, so a missing one is absent at runtime with nothing failing) | `features/externalidp/register_wiring_test.go` (EE) |
+| A flag an administrator set to its zero value survives being stored (GORM drops a zero-valued field that carries a `default` tag, so the column default silently wins) | `pkg/externalidp/auto_create_persist_test.go`, `internal/domain/app/first_party_persist_test.go`, `internal/domain/user/login_record_persist_test.go` |
+| Every seam the external-IdP handlers need is actually passed to them at registration (each is nil-checked, so a missing one is absent at runtime with nothing failing) | `pkg/externalidp/register_wiring_test.go` |
 | Every error response carries a traceId (no hand-written body) | `pkg/response/no_bypass_test.go` |
 | No handler answers `204 No Content` — an empty body can't carry the `{code,message,data}` envelope, so the SPA's success interceptor reads `data.code` off nothing, sees `undefined`, and reports the write as failed even though it succeeded | `internal/httpguard/no_204_test.go` |
 | Every event with an audit allow-list is actually subscribed to | `internal/domain/audit/subscription_coverage_test.go` |
@@ -841,13 +845,14 @@ step-up / pairing refusals (`40133` / `40137`). The portal's `/step-up` page is 
 extension deep-links to when its window has lapsed; it re-stamps the session and the
 extension's poll fills the form without a reload.
 
-## Extending — add a new external IdP (EE)
+## Extending — add a new external IdP connector
 
-External IdP is a code-separated EE feature; there is nothing to extend in this repo.
+The framework is `pkg/externalidp`; a connector is a separate package. The existing ones (Lark,
+Teams) live in `mxid-ee/features/externalidp/providers/`.
 
-1. In `mxid-ee`, implement the provider interface in
-   `features/externalidp/providers/` (see `github.go`, `lark.go`, `teams.go`).
-2. Register the provider type in `features/externalidp/registry.go`.
+1. Implement `externalidp.Provider` and a `Factory` that builds it from the IdP row's config.
+2. Register it from the connector's `init()` with `externalidp.DefaultRegistry.Register(type, factory)`;
+   list any secret config keys for the type in `sensitiveConfigKeys` (`pkg/externalidp/service.go`).
 3. Add UI: the IdP CRUD page (`web/apps/console/src/pages/idps`) picks up the new `type` from the API automatically; add an icon + label only if you want them branded.
 
 ## Extending — add a new protocol
@@ -873,27 +878,29 @@ packages, and runs the same `app.Run()`.
   with existing data grandfathered.
 - **`pkg/ee/registry`** — the extension seam. EE feature packages call
   `registry.RegisterConsole(...)` / `registry.RegisterInit(...)` from `init()`;
-  `app.Run` invokes the registered mounters. CE imports none, so EE code is
-  *absent* from the CE binary.
+  `app.Run` invokes the registered mounters. CE imports no EE package, so EE code is
+  *absent* from the CE binary; the external-IdP framework (`pkg/externalidp`) is
+  CE code that uses the same `RegisterInit` seam.
 - **Two gating tiers**:
   - *Runtime-gated* (`middleware.RequireFeature` → `license.Current().Has(feature)`):
     `branding`, `conditional_access`. The code and DB schema ship in the CE binary
     (the schema is foundational / grandfathered); the capability is locked behind
     a license check at the HTTP layer and unlocked when a valid EE license is
     present.
-  - *Code-separated*: `external_idp`, `scim`, `form_fill` exist **only** in the
+  - *Code-separated*: `scim`, `form_fill` exist **only** in the
     private `mxid-ee` module and in `garble`-obfuscated EE images, registered at
     startup via `pkg/ee/registry` (`RegisterConsole` for route mounting,
     `RegisterInit` / `InitContext` for the DI seam). The CE binary contains none
-    of their code; their routes return 404 on CE. Further keys (`webauthn`,
+    of their code; their routes return 404 on CE. For `external_idp` only the
+    connectors are EE: the framework and its routes ship in CE, which offers no
+    connector type. Further keys (`webauthn`,
     `sms`, `advanced_stepup`, `multi_tenant`) are reserved in the catalog but
     never grant — SMS OTP and step-up MFA actually ship in CE, ungated.
     `ImplementedFeatures` in `pkg/ee/license` is the single source of truth.
 - **Feature advertisement** (`/api/v1/system/info`): the endpoint reports only
   the features actually registered in the running binary. CE binaries do not list
-  `external_idp` (its package is absent; the route does not exist). EE binaries
-  list it only after the package has been blank-imported and its `init()` has
-  called `registry.Register*`. This prevents clients from relying on a feature
+  `external_idp` (no connector is registered there). EE binaries list it because
+  the connector package's `init()` calls `registry.MarkFeature`. This prevents clients from relying on a feature
   that the current binary cannot serve.
 
 ### Named cross-module seams
@@ -916,7 +923,7 @@ fields are narrow one-off hooks; five are architecturally significant enough to 
   `api.*` catch-all does not cover, making this event the only record.
   The CE side also re-checks the *caller* on every call: the bind is refused unless `in.UserID`
   still loads as a live user in `in.TenantID`. Session revocation on delete is best-effort and
-  detached, so a soft-deleted account can still hold a working cookie, and neither the EE handler
+  detached, so a soft-deleted account can still hold a working cookie, and neither the external-IdP handler
   (which takes the user id from Redis state and the tenant from the IdP row) nor anything else on
   the request path re-reads `deleted_at`.
 
@@ -930,7 +937,7 @@ fields are narrow one-off hooks; five are architecturally significant enough to 
 - **`ExternalLinkRequired`** (a seam *value*, not a func) — the login-time counterpart to
   `BindIdentityFunc`. When an external identity authenticates, holds no binding, and an existing
   local account carries the same username, `ExternalLoginFunc` returns this instead of
-  auto-provisioning a second account. The EE portal handler parks the pending identity in Redis
+  auto-provisioning a second account. The external-IdP portal handler parks the pending identity in Redis
   (`mxid:extidp:link:`, 10-minute TTL, single-use) and bounces the browser to the login page with
   `?ext_link=<token>`; the link completes only after a TOTP code belonging to the *matched* account
   verifies.
@@ -999,7 +1006,7 @@ fields are narrow one-off hooks; five are architecturally significant enough to 
   `internal/domain/authn.OptionalAuthMiddleware`. The external-IdP callback route serves two
   different callers on the same URL: an anonymous visitor signing in, and an already-signed-in
   user completing a self-service bind — only the second needs to know who is calling, and
-  `mxid-ee` cannot import `internal/domain/authn` directly. Hence the seam, mounted on the single
+  `pkg/externalidp` does not import `internal/domain/authn`. Hence the seam, mounted on the single
   callback route rather than a whole route group.
 
 User-facing matrix, activation, and limits: [EDITIONS.md](EDITIONS.md).
@@ -1015,4 +1022,4 @@ User-facing matrix, activation, and limits: [EDITIONS.md](EDITIONS.md).
   create/update of MXID users via SCIM). Outbound SCIM 2.0 *deprovisioning* exists
   for offboarding (L2, EE) — see above.
 - **DPoP / OAuth 2.1 strict token binding** — the token endpoint stays on Bearer.
-- **JIT user provisioning from external IdP** — exists per-IdP (EE) but not configurable through UI.
+- **JIT user provisioning from external IdP** — exists per-IdP but not configurable through UI.

@@ -75,12 +75,16 @@ Two layers of EE gating:
    `license.Current().Has()` returns 403 / locks the UI unless the license grants
    the feature. Expiry switches the feature off; existing data is grandfathered
    (see §Expiry below).
-2. **Code-separated** (`external_idp`, `scim`, `form_fill`): the implementation lives ONLY in the
-   private `mxid-ee` repo. EE feature packages register into `pkg/ee/registry`
-   from their `init()`; the CE binary imports none, so the code is *physically
-   absent* from it — there is nothing to patch out. Verified: the CE binary
-   contains zero EE symbols. The EE binary is built with `garble` (symbol +
-   control-flow obfuscation) as a further anti-tamper measure.
+2. **Code-separated** (`external_idp`, `scim`, `form_fill`): the EE implementation lives ONLY
+   in the private `mxid-ee` repo. EE feature packages register into `pkg/ee/registry`
+   from their `init()`; the CE binary imports none, so their code is *physically
+   absent* from it — there is nothing to patch out. The EE binary is built with
+   `garble` (symbol + control-flow obfuscation) as a further anti-tamper measure.
+   For `external_idp` the split is finer: the framework (`pkg/externalidp` — IdP
+   configuration, upstream login, account binding) ships in CE, while the
+   connector types (Lark / Feishu, Teams) ship only in EE and need the
+   `external_idp` license feature. A CE binary has no connector type, so no
+   external IdP can be configured there yet.
 
 The license signature is the hard control: it is verified against an embedded
 Ed25519 **public** key, so an operator cannot forge or edit a license. The
@@ -125,8 +129,9 @@ license unlocks them at runtime.
 
 > **CE image + EE license** unlocks the *runtime-gated* features
 > (`branding` / `conditional_access`), but NOT the
-> code-separated ones (`external_idp`, `scim`, `form_fill`) — those code paths
-> do not exist in the CE binary at all; accessing them returns 404.
+> code-separated ones. `scim` and `form_fill` do not exist in the CE binary at
+> all; accessing them returns 404. The external-IdP routes do exist in CE, but
+> the CE binary has no connector type, so no external IdP can be configured.
 > EE customers run `mxid-ee`.
 
 > **Switching CE → EE** means pulling the `mxid-ee` image. The license is stored
@@ -160,9 +165,11 @@ To go back to Community Edition, use **Remove license** on the same page.
 reflects only what the running binary actually contains: code-separated features
 (`external_idp`, `scim`, `form_fill`) appear only when the **EE binary** is
 running, because their registration happens in `pkg/ee/registry` at `init()` time
-— if the code is absent, the feature is never registered and never listed.
+— if the code is absent, the feature is never registered and never listed. For
+`external_idp` it is the EE connector package that registers the key, so a CE
+binary — framework present, no connector type — does not list it.
 Activating an EE license on the CE image does *not* cause `external_idp` to
-appear in `/system/info`; it will still 404.
+appear in `/system/info`.
 
 The frontend gates EE UI on these fields (e.g. the branding page is locked with
 an upsell banner in CE).

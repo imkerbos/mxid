@@ -1,10 +1,12 @@
 // Package registry is the extension seam between the public CE product and the
 // private EE distribution (github.com/imkerbos/mxid-ee). EE feature packages
 // register implementations here from their init(); the CE binary imports none,
-// so EE code is physically absent from it — there is nothing to patch out.
+// so EE code is physically absent from it — there is nothing to patch out. The
+// one CE user of the seam is the external-IdP framework (pkg/externalidp), which
+// registers an initializer; its connector types exist only in EE.
 //
-// The app calls the accessors during startup. With no EE module imported they
-// return empty, so CE behaves as if the features don't exist.
+// The app calls the accessors during startup. With no EE module imported the
+// console mounters and registered features are empty.
 package registry
 
 import "github.com/gin-gonic/gin"
@@ -28,8 +30,8 @@ func ConsoleMounters() []ConsoleMounter { return consoleMounters }
 // registeredFeatures records which code-separated feature keys this binary
 // actually carries. An EE feature package calls MarkFeature from its init(); the
 // CE binary imports none, so the set stays empty. /system/info uses it to avoid
-// advertising a license-unlocked feature whose code isn't in this binary (e.g. a
-// CE image with an EE license still 404s external_idp).
+// advertising a license-unlocked feature this binary cannot serve (e.g. a CE
+// image with an EE license has no external-IdP connector type).
 var registeredFeatures = map[string]bool{}
 
 // MarkFeature records that the named code-separated feature is built into this

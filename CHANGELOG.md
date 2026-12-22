@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Community Edition no longer limits the number of users, and a lapsed
   Enterprise license is no longer capped either. An Enterprise license issued
   with `max_users` is still enforced while it is active.
+- The external identity provider framework (IdP configuration, upstream login,
+  account binding and linking) now ships in Community Edition. The Lark
+  (Feishu) and Teams connectors remain Enterprise, and no connector is
+  available in Community Edition yet.
 
 ## [1.18.2] — 2026-12-18
 

@@ -32,6 +32,11 @@ const (
 // the point. Add it here alongside its authz.Require, or AllowPublic it in
 // registerConsoleAuthz if it is deliberately unauthenticated. registerConsoleAuthz
 // runs a boot-time audit that loudly logs any governed route missing from both.
+//
+// pkg/externalidp's console routes are deliberately absent: it Protects them
+// itself when it mounts them during registry.RunInit, before this table is
+// registered, and listing them here too would overwrite the permission names it
+// declares with "".
 var consoleProtectedRoutes = [][2]string{
 	{http.MethodDelete, "/api/v1/console/access-eligibilities/:id"},
 	{http.MethodDelete, "/api/v1/console/app-groups/:id"},
