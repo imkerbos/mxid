@@ -310,6 +310,9 @@ func (s *Service) Create(ctx context.Context, tenantID int64, req *CreateRequest
 	if err := s.requireTypeLicense(req.Type); err != nil {
 		return nil, err
 	}
+	if err := ValidateIDPCode(req.Code); err != nil {
+		return nil, err
+	}
 	if _, err := s.repo.GetByCode(ctx, tenantID, req.Code); err == nil {
 		return nil, ErrIDPCodeExists
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {

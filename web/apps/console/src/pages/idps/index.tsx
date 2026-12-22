@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Plus, Pencil, Trash2, Plug, Power } from 'lucide-react'
-import { externalIdpApi, decodeIdpConfig, encodeIdpConfig, oidcIssuerInvalid, isTypeLocked, idpRowState, isFieldRequired, fillCallbackURL, useTranslation, useEdition, IdpStatus } from '@mxid/shared'
+import { externalIdpApi, decodeIdpConfig, encodeIdpConfig, oidcIssuerInvalid, isTypeLocked, idpRowState, isFieldRequired, fillCallbackURL, isValidIdpCode, useTranslation, useEdition, IdpStatus } from '@mxid/shared'
 import type { ExternalIDP, ExternalIDPCallbackURLs, ExternalIDPTypeInfo, IdpConfigFieldKind, IdpConfigFormValue } from '@mxid/shared'
 import PageHeader from '../../components/layout/PageHeader'
 import { Field, Button, Checkbox, Input, Select, Tag, EmptyState, LoadingState, Card, ConfirmDialog, Modal, pageMotion } from '../../components/ui'
@@ -346,10 +346,13 @@ function IDPForm({
   }
   // Same shape check the oidc connector applies, shown inline before submit.
   const issuerError = oidcIssuerInvalid(form.type, textValue('issuer')) ? t('idps.fields.issuerInvalid') : undefined
+  // Create only: the code is immutable, and a stored code that predates the
+  // rule must stay editable. Empty is left to the required-field check.
+  const codeError = !initial && form.code !== '' && !isValidIdpCode(form.code) ? t('idps.fields.codeInvalid') : undefined
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (issuerError) return
+    if (issuerError || codeError) return
 
     const cfg = encodeIdpConfig(fields, form.config, form.extraConfig)
 
@@ -411,7 +414,7 @@ function IDPForm({
             <Field label={t('idps.fields.nameRequired')} hint={t('idps.fields.nameHint')}>
               <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
             </Field>
-            <Field label={initial ? t('idps.fields.codeImmutable') : t('idps.fields.codeRequired')} hint={t('idps.fields.codeHint')}>
+            <Field label={initial ? t('idps.fields.codeImmutable') : t('idps.fields.codeRequired')} hint={t('idps.fields.codeHint')} error={codeError}>
               <Input
                 value={form.code}
                 onChange={(e) => setForm({ ...form, code: e.target.value })}
@@ -421,7 +424,8 @@ function IDPForm({
             </Field>
           </div>
 
-          {form.code && (
+          {/* No address for a code the server will refuse: it would only invite registering it upstream. */}
+          {form.code && !codeError && (
             <Field label={t('idps.fields.callback')} hint={t('idps.fields.callbackHint')}>
               {callbackUnavailable ? (
                 <p className="text-xs text-danger">{t('idps.fields.callbackLoadFailed')}</p>

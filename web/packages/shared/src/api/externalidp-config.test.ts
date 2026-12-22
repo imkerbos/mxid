@@ -13,6 +13,7 @@ import {
   isFieldRequired,
   isHttpsIssuer,
   isTypeLocked,
+  isValidIdpCode,
   oidcIssuerInvalid,
   type IdpConfigFieldSpec,
 } from './externalidp-config'
@@ -218,5 +219,18 @@ describe('fillCallbackURL', () => {
     expect(fillCallbackURL('', '{code}', 'corp')).toBeNull()
     expect(fillCallbackURL(T, '', 'corp')).toBeNull()
     expect(fillCallbackURL('https://id.example.com/callback', '{code}', 'corp')).toBeNull()
+  })
+})
+
+// Same cases as TestValidateIDPCode in pkg/externalidp/code_test.go.
+describe('isValidIdpCode', () => {
+  it.each(['a', '0', 'lark', 'corp-sso', 'corp_sso', 'feishu2', '9a-b_c', 'a'.repeat(64)])('accepts %j', (c) => {
+    expect(isValidIdpCode(c)).toBe(true)
+  })
+  it.each([
+    '', 'a/b', 'a?b', 'a#b', 'a b', ' a', 'a ', '{code}', 'Lark', 'LARK',
+    '-lead', '_lead', 'a'.repeat(65), 'a.b', 'a%2Fb', '飞书', 'a\nb',
+  ])('rejects %j', (c) => {
+    expect(isValidIdpCode(c)).toBe(false)
   })
 })

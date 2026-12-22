@@ -117,6 +117,14 @@ export function oidcIssuerInvalid(type: string, raw: string): boolean {
   return type === 'oidc' && v !== '' && !isHttpsIssuer(v)
 }
 
+// isValidIdpCode mirrors idpCodePattern in pkg/externalidp/code.go: the code
+// is a path segment of the callback address, so only lowercase letters, digits,
+// `-` and `_`, starting with a letter or digit, at most 64. Not trimmed — the
+// server does not trim either. UX only; the server rejects anything else.
+export function isValidIdpCode(code: string): boolean {
+  return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(code)
+}
+
 // isTypeLocked: a licensed connector type is not offered without the
 // external_idp feature. UX only — the backend refuses it regardless.
 export function isTypeLocked(ti: { requires_license: boolean }, hasExternalIdpFeature: boolean): boolean {

@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   callback URLs the server actually sends (new read-only
   `GET /api/v1/console/external-idps/callback-urls`, `idp.read`), says so
   instead of guessing when they cannot be loaded, and the guides point to it.
+- Creating an external identity provider accepted any code up to 64
+  characters, although the code becomes a path segment of the callback
+  address: a code with `/`, `?`, `#`, a space, braces or uppercase letters
+  produced an address that was malformed or never matched. New codes must now
+  be up to 64 lowercase letters, digits, `-` or `_`, starting with a letter or
+  digit (the same rule as user-group codes); the server refuses anything else
+  and the form says so before submitting. Existing providers keep their code
+  and keep working. The code field's hint no longer shows a partial callback
+  path, and the Chinese Lark / Feishu guide now matches the English one,
+  including how a first sign-in links to an existing account.
 - The Identity Providers form submitted connector settings as text: an empty
   Teams scopes field was sent as an empty string and the save was refused, and
   editing an IdP with a stored scope list read it back as JSON text and saved

@@ -1368,7 +1368,7 @@ If you lock yourself out, set \`useSecurity\` to false in \`JENKINS_HOME/config.
 \`\`\`
 Type          Lark (international) or Feishu (China)
 Name          Lark
-Code          lark               ← must match the callback URL segment
+Code          lark               ← the segment of the callback address
 App ID        <copied from the Lark console>
 App Secret    <copied from the Lark console>
 Enabled       ✓
@@ -1389,11 +1389,13 @@ The dialog shows the exact portal and console callback URLs for the code you typ
 
 A **Lark** button appears at the bottom → click it → approve in Lark → you are returned to MXID, the account is provisioned on first login, and you land on the portal app grid.
 
-If a force-MFA policy is in effect, federated users are still challenged for MFA after the Lark hand-off — Lark authenticates the identity, it does not satisfy the second factor.`,
+If an MFA policy requires a second factor, federated users still clear MFA after the Lark hand-off — Lark proves the identity, it is not the second factor.`,
       },
     ],
     notes: [
-      'Users are matched by email. A different email means a different MXID user — accounts are never merged automatically.',
+      'On first login, if exactly one local account has the same username Lark reports (case-insensitive, any domain after @ dropped), MXID does not merge them automatically: it offers to link, and binds only after that account\'s TOTP code is entered. An account without MFA cannot be linked at sign-in; an administrator has to handle it.',
+      'With no matching account, a new user is created if Auto-provision users is on; otherwise the login is refused.',
+      'A signed-in user can also bind a Lark account from the portal under Security → Identity bindings, after completing an MFA verification.',
       'External-IdP users can be given a local password afterwards (portal self-service or console) so they keep both login paths.',
       'MXID MFA policy still applies to federated logins — Lark login does not bypass a required second factor.',
       'The Lark (Feishu) and Teams connectors need an Enterprise license (feature key `external_idp`); generic OpenID Connect does not.',
