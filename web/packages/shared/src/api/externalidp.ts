@@ -20,6 +20,9 @@ export interface ExternalIDP {
   icon: string | null
   description: string | null
   config: Record<string, unknown>
+  // secret_set reports, per secret config key, whether a value is stored. The
+  // secret itself is never returned (pkg/externalidp Mask).
+  secret_set?: Record<string, boolean>
   status: number
   auto_create: boolean
   default_org_id: string | null

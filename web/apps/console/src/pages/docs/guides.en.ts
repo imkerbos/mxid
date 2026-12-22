@@ -1382,7 +1382,7 @@ Auto-provision users  ✓
 
 The dialog shows the exact portal and console callback URLs for the code you typed — copy them from there rather than hand-assembling.
 
-**Note**: external identity providers are an **Enterprise Edition** feature. On the community edition the Identity sources page is gated.`,
+**Note**: the Lark (Feishu) connector needs an **Enterprise Edition** license. Without one the type is marked *Enterprise* and cannot be selected. The identity-source framework and the generic OpenID Connect connector are in every edition.`,
       },
       {
         title: '3. Test the login',
@@ -1401,7 +1401,89 @@ If a force-MFA policy is in effect, federated users are still challenged for MFA
       'Users are matched by email. A different email means a different MXID user — accounts are never merged automatically.',
       'External-IdP users can be given a local password afterwards (portal self-service or console) so they keep both login paths.',
       'MXID MFA policy still applies to federated logins — Lark login does not bypass a required second factor.',
-      'External IdP is an Enterprise Edition feature (feature key `external_idp`).',
+      'The Lark (Feishu) and Teams connectors need an Enterprise license (feature key `external_idp`); generic OpenID Connect does not.',
+    ],
+  },
+
+  /* ─────────────── Generic OpenID Connect provider (login MXID itself) ─────────────── */
+  {
+    slug: 'oidc-upstream-login',
+    app: 'OpenID Connect provider → MXID',
+    protocol: 'oidc',
+    difficulty: 2,
+    tags: ['External IdP', 'OIDC', 'Keycloak', 'Entra ID', 'Google'],
+    summary: 'Let people sign in to MXID with any OpenID Connect provider that publishes discovery — Keycloak, Microsoft Entra ID, Google and others. Community Edition, no license needed.',
+    steps: [
+      {
+        title: '1. Register a client at the provider',
+        body: `At the upstream provider, create a **confidential web client** that uses the authorization code flow — in Keycloak a client in your realm, in Microsoft Entra ID an app registration, at Google an OAuth client of type *web application*. Exact screens differ between providers and versions; the settings that matter are the same everywhere:
+
+- **Redirect URIs** — register both:
+  \`\`\`
+  {{ISSUER}}/api/v1/portal-public/auth/external/<code>/callback
+  {{ISSUER}}/api/v1/console-public/auth/external/<code>/callback
+  \`\`\`
+  \`<code>\` is the identity-source code you will enter in MXID. Providers compare redirect URIs as exact strings, so copy them from the MXID dialog (step 3) rather than typing them. The console URI is only needed if administrators should sign into the console this way.
+- **Client ID and client secret** — note both; the secret goes into MXID once and cannot be read back from it.
+- **Scopes** — the client must be allowed \`openid\`; \`profile\` and \`email\` give MXID a display name and an email address.
+- **ID token signing** — **RS256** or **ES256**. MXID refuses any other algorithm, HS256 included.`,
+      },
+      {
+        title: '2. Find the exact issuer',
+        body: `Open the provider's discovery document — \`<issuer>/.well-known/openid-configuration\` — and copy its \`issuer\` value **character for character**. MXID compares it byte for byte with the discovery document and with every ID token's \`iss\`, so a trailing slash that is there must be there, and one that is not must not be added.
+
+Typical shapes (always check against the document itself):
+
+\`\`\`
+Keycloak            https://<host>/realms/<realm>
+Microsoft Entra ID  https://login.microsoftonline.com/<tenant-id>/v2.0
+Google              https://accounts.google.com
+\`\`\`
+
+For Entra ID use the tenant-specific issuer: the multi-tenant endpoints publish an issuer template that no token will match.
+
+The issuer must be **https**, and the discovery, token, key-set and userinfo endpoints must be https as well. MXID calls them through its outbound SSRF guard, which refuses internal addresses (private, loopback, link-local), so the provider has to be reachable at a public address.`,
+      },
+      {
+        title: '3. Add the identity provider in the MXID console',
+        body: `Sidebar → **Identity Providers** → **New IdP**:
+
+\`\`\`
+Type            OpenID Connect (generic)
+Name            Company SSO          ← text on the login button
+Code            corp-sso             ← the <code> in the redirect URIs
+Issuer          <exactly as in discovery>
+Client ID       <from step 1>
+Client Secret   <from step 1>
+Scopes          (empty = openid profile email)
+Username claim  (empty = preferred_username)
+\`\`\`
+
+The dialog shows the exact portal and console redirect URIs for the code you typed — copy them into the provider's client.
+
+If the username claim is missing from a token, MXID falls back to \`preferred_username\` and then to \`sub\`. Google, for example, issues no \`preferred_username\`, so \`email\` is the usual choice there.
+
+**Use unverified email addresses** stays **off** unless you have a reason: an address the provider has not marked verified may belong to someone else, and when the option is on it is set on new accounts and used to offer linking to an existing account with the same email.`,
+      },
+      {
+        title: '4. Test the login',
+        body: `Open the portal login page:
+
+\`\`\`
+{{PORTAL}}/
+\`\`\`
+
+The new button appears → sign in at the provider → you are returned to MXID. With auto-provisioning on, the account is created on first sign-in.
+
+If it fails, the server log carries the reason. The usual ones are an issuer that differs from discovery by a slash, a redirect URI the provider does not have registered, and an ID token signed with an algorithm other than RS256 / ES256.`,
+      },
+    ],
+    notes: [
+      'Generic OIDC is part of Community Edition and needs no license. Lark (Feishu) and Teams connectors need an Enterprise license.',
+      'Sign-in uses the authorization code flow with PKCE and a nonce; ID tokens are verified against the key set the issuer publishes.',
+      'A linked account is tied to the issuer as well as the provider user id, so pointing the identity source at a different issuer never signs its users into accounts linked through the old one.',
+      'Unverified email addresses are not used by default. Turn that on only for a provider that does not mark addresses verified but that you trust to control them.',
+      'MXID MFA policy still applies to federated logins — the upstream provider authenticates the identity, it does not satisfy a required second factor.',
     ],
   },
 ]

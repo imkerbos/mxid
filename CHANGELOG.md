@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Identity Providers form submitted connector settings as text: an empty
+  Teams scopes field was sent as an empty string and the save was refused, and
+  editing an IdP with a stored scope list read it back as JSON text and saved
+  it as one malformed scope. Lists are now sent as arrays and switches as
+  booleans, and settings the form does not show are sent back unchanged. A
+  Teams IdP edited and saved before this fix may hold such a malformed scope
+  (the old list wrapped in brackets as a single entry); it is not repaired
+  automatically — re-enter the scopes in the form and save.
 - A failed external sign-in to the console put the internal error text in the
   address bar (and so in browser history and access logs), and the console
   login page displayed whatever reason a link carried. The redirect now
@@ -46,6 +54,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   issuer never signs its users into accounts linked through the old one.
 - The external IdP admin API reports, per connector type, whether it needs a
   license (`GET /api/v1/console/external-idps/type-info`).
+- The console Identity Providers form has the generic OpenID Connect type:
+  issuer, client ID and secret, scopes, username claim, and the unverified-email
+  switch with a warning about what turning it on risks. The issuer is checked
+  for an https URL before saving, and a stored client secret is kept when the
+  field is left blank.
+- The connector type list in the console still lists types that need a
+  license, but without one shows them disabled and marked *Enterprise*. A
+  listed IdP whose type the running build has no connector for is labelled as
+  such and cannot be enabled or edited from the list; it can still be disabled
+  or deleted.
+- An in-console integration guide for signing in to MXID through a generic
+  OpenID Connect provider (`/admin/docs`, English and Chinese).
 - Licenses have a grace period after expiry: 30 days by default, during which
   Enterprise features keep working. The console License page shows the days
   left, warns from 30 days before expiry and again from 7, and counts down
@@ -62,7 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Enterprise license is no longer capped either. An Enterprise license issued
   with `max_users` is still enforced while it is active.
 - The external identity provider framework (IdP configuration, upstream login,
-  account binding and linking) now ships in Community Edition. The Lark
+  account binding and linking) now ships in Community Edition, and the
+  console's Identity Providers page is available in every edition. The Lark
   (Feishu) and Teams connectors remain Enterprise.
 - The external IdP license is checked per connector type: creating, or
   enabling, a Lark (Feishu) or Teams IdP needs the `external_idp` feature;

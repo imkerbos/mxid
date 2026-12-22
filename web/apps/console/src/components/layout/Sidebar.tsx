@@ -25,7 +25,7 @@ import TenantSwitcher from './TenantSwitcher'
 // navItemsBuild resolves to live translated labels each render — keeps
 // the sidebar in sync when the user picks a different language without
 // a full reload.
-const navItemsBuild = (t: (k: string) => string, hasConditionalAccess: boolean, hasExternalIdp: boolean, hasFormFill: boolean) => [
+const navItemsBuild = (t: (k: string) => string, hasConditionalAccess: boolean, hasFormFill: boolean) => [
   { to: '/dashboard', icon: LayoutDashboard, label: t('nav.dashboard') },
   { to: '/tenants', icon: Building, label: t('nav.tenants') },
   { to: '/users', icon: Users, label: t('nav.users') },
@@ -33,11 +33,9 @@ const navItemsBuild = (t: (k: string) => string, hasConditionalAccess: boolean, 
   { to: '/groups', icon: UsersRound, label: t('nav.groups') },
   { to: '/apps', icon: AppWindow, label: t('nav.apps') },
   { to: '/resource-servers', icon: Server, label: t('nav.resourceServers') },
-  // External IdP needs the EE connector types — a CE binary has none to
-  // configure, so only surface the nav item when the edition reports it.
-  ...(hasExternalIdp
-    ? [{ to: '/idps', icon: Plug, label: t('nav.idps') }]
-    : []),
+  // Every edition has the external-IdP framework and the generic OIDC
+  // connector; licensed connector types are marked on the page itself.
+  { to: '/idps', icon: Plug, label: t('nav.idps') },
   { to: '/permissions', icon: Shield, label: t('nav.permissions') },
   ...(hasConditionalAccess
     ? [{ to: '/access-approvals', icon: CheckSquare, label: t('nav.accessApprovals') }]
@@ -59,7 +57,7 @@ export default function Sidebar() {
   const navigate = useNavigate()
   const { t, i18n } = useTranslation()
   const edition = useEdition()
-  const navItems = navItemsBuild(t, edition.has('conditional_access'), edition.has('external_idp'), edition.has('form_fill'))
+  const navItems = navItemsBuild(t, edition.has('conditional_access'), edition.has('form_fill'))
 
   const handleLogout = async () => {
     try {

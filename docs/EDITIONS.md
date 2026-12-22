@@ -175,7 +175,11 @@ Activating an EE license on the CE image does *not* cause `external_idp` to
 appear in `/system/info`.
 
 The frontend gates EE UI on these fields (e.g. the branding page is locked with
-an upsell banner in CE).
+an upsell banner in CE). The console Identity Providers page is not gated: it is
+in every edition, reads each connector type's license requirement from
+`GET /api/v1/console/external-idps/type-info`, and marks a licensed type
+*Enterprise* and unselectable unless `features` includes `external_idp`. That is
+a UX hint only; the server refuses the create or enable regardless.
 
 ### Install binding (anti-reuse)
 

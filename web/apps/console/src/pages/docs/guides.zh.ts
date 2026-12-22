@@ -1221,6 +1221,89 @@ App Secret <Lark 后台拷贝>
     notes: [
       '邮箱不同 → 不同 user（不会自动合并）',
       '想合并：用「绑定外部身份」功能，从 portal 主动绑定（待开发）',
+      '飞书（Lark）和 Teams 接入需要企业版授权（特性键 `external_idp`），没有授权时类型标「企业版」且不可选；身份源框架和通用 OpenID Connect 接入每个版本都有。',
+    ],
+  },
+
+  /* ─────────────── 通用 OpenID Connect 上游登录 MXID ─────────────── */
+  {
+    slug: 'oidc-upstream-login',
+    app: 'OpenID Connect 提供方 登录 MXID 自己',
+    protocol: 'oidc',
+    difficulty: 2,
+    tags: ['第三方登录', 'OIDC', 'Keycloak', 'Entra ID', 'Google'],
+    summary: '让用户用任何提供发现文档的 OpenID Connect 提供方登录 MXID——Keycloak、Microsoft Entra ID、Google 等。社区版可用，不需要授权。',
+    steps: [
+      {
+        title: '1. 在上游登记客户端',
+        body: `在上游提供方建一个使用授权码流程的**机密型 Web 客户端**——Keycloak 里是 realm 下的一个 client，Microsoft Entra ID 里是一个应用注册，Google 是类型为「Web 应用」的 OAuth 客户端。各家界面和版本不同，要设的东西是一样的：
+
+- **重定向 URI（redirect URI）**——两个都登记：
+  \`\`\`
+  {{ISSUER}}/api/v1/portal-public/auth/external/<code>/callback
+  {{ISSUER}}/api/v1/console-public/auth/external/<code>/callback
+  \`\`\`
+  \`<code>\` 是你要在 MXID 里填的身份源编码。上游按字符串精确比对重定向 URI，请从 MXID 的对话框（第 3 步）复制，不要手敲。只有希望管理员也用它登录控制台时才需要第二个。
+- **Client ID 和 Client Secret**——都记下；secret 填进 MXID 后无法再读出。
+- **Scopes**——客户端必须允许 \`openid\`；\`profile\`、\`email\` 让 MXID 拿到显示名和邮箱。
+- **ID 令牌签名**——**RS256** 或 **ES256**。其他算法（包括 HS256）MXID 一律拒绝。`,
+      },
+      {
+        title: '2. 拿到准确的 issuer',
+        body: `打开上游的发现文档 \`<issuer>/.well-known/openid-configuration\`，把其中 \`issuer\` 的值**一字不差**地复制下来。MXID 会把它与发现文档、以及每个 ID 令牌的 \`iss\` 逐字节比对：文档里有末尾斜杠就必须有，没有就不能加。
+
+常见形态（以文档本身为准）：
+
+\`\`\`
+Keycloak            https://<host>/realms/<realm>
+Microsoft Entra ID  https://login.microsoftonline.com/<tenant-id>/v2.0
+Google              https://accounts.google.com
+\`\`\`
+
+Entra ID 请用带租户 ID 的 issuer：多租户端点发布的是 issuer 模板，不会与任何令牌匹配。
+
+issuer 必须是 **https**，发现文档里的授权、令牌、密钥集和 userinfo 端点也必须是 https。MXID 经出站 SSRF 防护访问它们，内网地址（私有、回环、链路本地）一律拒绝，所以上游必须能通过公网地址访问。`,
+      },
+      {
+        title: '3. MXID Console 添加身份源',
+        body: `侧栏「身份源」→「新增身份源」：
+
+\`\`\`
+类型          OpenID Connect（通用）
+名称          公司 SSO           ← 登录按钮上的文字
+编码          corp-sso           ← 重定向 URI 里的 <code>
+Issuer        <与发现文档完全一致>
+Client ID     <第 1 步拿到的>
+Client Secret <第 1 步拿到的>
+Scopes        （留空 = openid profile email）
+用户名 claim   （留空 = preferred_username）
+\`\`\`
+
+对话框会按你填的编码显示门户和控制台的重定向 URI——复制到上游客户端里。
+
+令牌里没有指定的用户名 claim 时，MXID 依次退回 \`preferred_username\`、\`sub\`。比如 Google 不签发 \`preferred_username\`，一般填 \`email\`。
+
+「使用未验证的邮箱」没有理由就保持**关闭**：上游没有标记为已验证的邮箱可能是别人的；打开后这类邮箱会写进新建的账号，并用于提示关联同邮箱的已有账号。`,
+      },
+      {
+        title: '4. 登录测试',
+        body: `打开 Portal 登录页：
+
+\`\`\`
+{{PORTAL}}/
+\`\`\`
+
+出现新的登录按钮 → 在上游登录 → 回到 MXID。开了自动建号的话，首次登录会自动建账号。
+
+失败时原因在服务端日志里。常见的是：issuer 与发现文档差一个斜杠、上游没登记这个重定向 URI、ID 令牌不是 RS256 / ES256 签名。`,
+      },
+    ],
+    notes: [
+      '通用 OIDC 属于社区版，不需要授权。飞书（Lark）和 Teams 接入需要企业版授权。',
+      '登录走授权码流程 + PKCE + nonce；ID 令牌用 issuer 发布的密钥集验签。',
+      '关联关系同时绑定 issuer 和上游用户 ID：把身份源改指另一个 issuer，不会让新 issuer 的用户登进旧 issuer 关联的账号。',
+      '默认不使用未验证的邮箱。只有上游不标记验证状态、但你信任它管控邮箱时才打开。',
+      'MXID 的 MFA 策略对联邦登录照样生效——上游只负责认证身份，不能顶替要求的第二因素。',
     ],
   },
 ]

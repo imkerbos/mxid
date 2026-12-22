@@ -1,36 +1,48 @@
 // External IdP / 身份源管理页。
 //
-// Admin 在这里配置 Lark / Feishu / GitHub / DingTalk / ... 的 OAuth 凭证。
-// 保存后 portal 登录页会自动出现「使用 Lark 登录」等按钮。
-import { useCallback, useEffect, useState } from 'react'
+// Admins configure upstream identity providers here: generic OpenID Connect
+// (every edition) and the Enterprise connectors (Lark / Feishu, Teams). An
+// enabled IdP whose type this build has a connector for shows up as a button
+// on the login pages.
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Plus, Pencil, Trash2, Plug, Power } from 'lucide-react'
-import { externalIdpApi, useTranslation, useEdition, IdpStatus } from '@mxid/shared'
-import type { ExternalIDP } from '@mxid/shared'
+import { externalIdpApi, decodeIdpConfig, encodeIdpConfig, oidcIssuerInvalid, isTypeLocked, idpRowState, isFieldRequired, useTranslation, useEdition, IdpStatus } from '@mxid/shared'
+import type { ExternalIDP, ExternalIDPTypeInfo, IdpConfigFieldKind, IdpConfigFormValue } from '@mxid/shared'
 import PageHeader from '../../components/layout/PageHeader'
 import { Field, Button, Checkbox, Input, Select, Tag, EmptyState, LoadingState, Card, ConfirmDialog, Modal, pageMotion } from '../../components/ui'
 import { toast, extractMessage } from '../../components/ui/toast'
 
 // Provider field schemas — what the config form renders per type. Keep this
-// in lock-step with the Go provider implementations (providers/*.go).
-type Field = { key: string; label: string; placeholder?: string; secret?: boolean; required?: boolean; hint?: string }
+// in lock-step with the Go provider configs (pkg/externalidp/oidc, and the EE
+// connectors). `kind` decides the JSON type sent: the backend decodes into
+// typed structs, so a scope list must be an array and a flag a boolean.
+type Field = { key: string; kind: IdpConfigFieldKind; label: string; placeholder?: string; required?: boolean; hint?: string }
 
 function useProviderFields(): Record<string, Field[]> {
   const { t } = useTranslation()
   return {
+    oidc: [
+      { key: 'issuer', kind: 'text', label: t('idps.providerFields.issuer'), placeholder: 'https://idp.example.com/', required: true, hint: t('idps.providerHints.oidcIssuer') },
+      { key: 'client_id', kind: 'text', label: t('idps.providerFields.clientId'), required: true, hint: t('idps.providerHints.oidcClientId') },
+      { key: 'client_secret', kind: 'secret', label: t('idps.providerFields.clientSecret'), required: true, hint: t('idps.providerHints.oidcClientSecret') },
+      { key: 'scopes', kind: 'list', label: t('idps.providerFields.scopes'), placeholder: 'openid profile email', hint: t('idps.providerHints.oidcScopes') },
+      { key: 'username_claim', kind: 'text', label: t('idps.providerFields.usernameClaim'), placeholder: 'preferred_username', hint: t('idps.providerHints.oidcUsernameClaim') },
+      { key: 'trust_unverified_email', kind: 'bool', label: t('idps.providerFields.trustUnverifiedEmail'), hint: t('idps.providerHints.oidcTrustUnverifiedEmail') },
+    ],
     lark: [
-      { key: 'app_id', label: t('idps.providerFields.appId'), placeholder: 'cli_xxxxxxxxxxxxxxxx', required: true, hint: t('idps.providerHints.larkAppId') },
-      { key: 'app_secret', label: t('idps.providerFields.appSecret'), secret: true, required: true, hint: t('idps.providerHints.larkAppSecret') },
+      { key: 'app_id', kind: 'text', label: t('idps.providerFields.appId'), placeholder: 'cli_xxxxxxxxxxxxxxxx', required: true, hint: t('idps.providerHints.larkAppId') },
+      { key: 'app_secret', kind: 'secret', label: t('idps.providerFields.appSecret'), required: true, hint: t('idps.providerHints.larkAppSecret') },
     ],
     feishu: [
-      { key: 'app_id', label: t('idps.providerFields.appId'), placeholder: 'cli_xxxxxxxxxxxxxxxx', required: true, hint: t('idps.providerHints.feishuAppId') },
-      { key: 'app_secret', label: t('idps.providerFields.appSecret'), secret: true, required: true },
+      { key: 'app_id', kind: 'text', label: t('idps.providerFields.appId'), placeholder: 'cli_xxxxxxxxxxxxxxxx', required: true, hint: t('idps.providerHints.feishuAppId') },
+      { key: 'app_secret', kind: 'secret', label: t('idps.providerFields.appSecret'), required: true },
     ],
     teams: [
-      { key: 'client_id', label: t('idps.providerFields.clientIdApp'), required: true, hint: t('idps.providerHints.teamsClientId') },
-      { key: 'client_secret', label: t('idps.providerFields.clientSecret'), secret: true, required: true, hint: t('idps.providerHints.teamsClientSecret') },
-      { key: 'tenant', label: t('idps.providerFields.tenant'), placeholder: 'common', hint: t('idps.providerHints.teamsTenant') },
-      { key: 'scopes', label: t('idps.providerFields.scopes'), placeholder: 'openid profile email User.Read', hint: t('idps.providerHints.teamsScopes') },
+      { key: 'client_id', kind: 'text', label: t('idps.providerFields.clientIdApp'), required: true, hint: t('idps.providerHints.teamsClientId') },
+      { key: 'client_secret', kind: 'secret', label: t('idps.providerFields.clientSecret'), required: true, hint: t('idps.providerHints.teamsClientSecret') },
+      { key: 'tenant', kind: 'text', label: t('idps.providerFields.tenant'), placeholder: 'common', hint: t('idps.providerHints.teamsTenant') },
+      { key: 'scopes', kind: 'list', label: t('idps.providerFields.scopes'), placeholder: 'openid profile email User.Read', hint: t('idps.providerHints.teamsScopes') },
     ],
   }
 }
@@ -38,6 +50,7 @@ function useProviderFields(): Record<string, Field[]> {
 function useProviderLabel() {
   const { t } = useTranslation()
   const labels: Record<string, string> = {
+    oidc: t('idps.providerLabels.oidc'),
     lark: t('idps.providerLabels.lark'),
     feishu: t('idps.providerLabels.feishu'),
     teams: t('idps.providerLabels.teams'),
@@ -45,36 +58,44 @@ function useProviderLabel() {
   return labels
 }
 
+// loadTypeInfo prefers /type-info. If it fails, fall back to the plain type
+// list and treat every type as free: the backend still refuses a licensed type
+// without the license (403, localized toast), so the fallback only costs the
+// "Enterprise" marking, not the rule.
+async function loadTypeInfo(): Promise<ExternalIDPTypeInfo[]> {
+  try {
+    return (await externalIdpApi.typeInfo()) ?? []
+  } catch {
+    const types = (await externalIdpApi.types()) ?? []
+    return types.map((type) => ({ type, requires_license: false }))
+  }
+}
+
 export default function IDPsPage() {
   const { t } = useTranslation()
-  const edition = useEdition()
-  // External IdP needs the EE connector types (code-separated: a CE binary
-  // serves the framework routes but has no connector type). Guard the page so a
-  // direct /idps navigation in CE shows a message instead of an empty form.
-  const hasFeature = edition.has('external_idp')
   const PROVIDER_LABEL = useProviderLabel()
   const [items, setItems] = useState<ExternalIDP[]>([])
-  const [types, setTypes] = useState<string[]>([])
+  const [types, setTypes] = useState<ExternalIDPTypeInfo[]>([])
   const [loading, setLoading] = useState(true)
+  // A row whose type is not in the registry was made by a build with that
+  // connector (e.g. a Lark row left by an Enterprise install, now running
+  // Community Edition). It cannot sign anyone in and the login pages omit it.
+  const registered = useMemo(() => new Set(types.map((ti) => ti.type)), [types])
   const [editing, setEditing] = useState<ExternalIDP | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [delTarget, setDelTarget] = useState<ExternalIDP | null>(null)
   const [deleting, setDeleting] = useState(false)
 
   const load = useCallback(async () => {
-    if (!hasFeature) {
-      setLoading(false)
-      return
-    }
     setLoading(true)
     try {
-      const [list, typeList] = await Promise.all([externalIdpApi.list(), externalIdpApi.types()])
+      const [list, typeList] = await Promise.all([externalIdpApi.list(), loadTypeInfo()])
       setItems(list ?? [])
-      setTypes(typeList ?? [])
+      setTypes(typeList)
     } finally {
       setLoading(false)
     }
-  }, [hasFeature])
+  }, [])
 
   useEffect(() => {
     load()
@@ -118,15 +139,6 @@ export default function IDPsPage() {
     }
   }
 
-  if (!hasFeature) {
-    return (
-      <motion.div {...pageMotion}>
-        <PageHeader title={t('idps.title')} description={t('idps.subtitle')} />
-        <Card className="p-12 text-center text-sm text-muted">{t('idps.eeOnly')}</Card>
-      </motion.div>
-    )
-  }
-
   return (
     <motion.div {...pageMotion}>
       <PageHeader
@@ -146,7 +158,9 @@ export default function IDPsPage() {
           <EmptyState>{t('idps.empty')}</EmptyState>
         ) : (
           <div className="divide-y divide-border">
-            {items.map((idp) => (
+            {items.map((idp) => {
+              const { unsupported, toggleDisabled, editDisabled } = idpRowState(idp.type, idp.status === IdpStatus.Enabled, registered)
+              return (
               <div key={idp.id} className="flex items-center justify-between p-5 transition-colors hover:bg-surface-muted">
                 <div className="flex min-w-0 items-center gap-4">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -162,11 +176,13 @@ export default function IDPsPage() {
                         <Tag variant="gray">{t('common.disabled')}</Tag>
                       )}
                       {idp.auto_create && <Tag variant="amber">{t('idps.autoCreateTag')}</Tag>}
+                      {unsupported && <Tag variant="red">{t('idps.unsupportedTag')}</Tag>}
                     </div>
                     <p className="mt-0.5 text-xs text-muted">
                       <code className="rounded bg-surface-muted px-1.5 py-0.5">{idp.code}</code>
                       {idp.description ? ` · ${idp.description}` : ''}
                     </p>
+                    {unsupported && <p className="mt-0.5 text-xs text-danger">{t('idps.unsupportedHint')}</p>}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -174,11 +190,12 @@ export default function IDPsPage() {
                     size="sm"
                     variant={idp.status === IdpStatus.Enabled ? 'secondary' : 'success'}
                     onClick={() => idp.status === IdpStatus.Enabled ? setConfirmDisable(idp) : toggleStatus(idp)}
+                    disabled={toggleDisabled}
                     icon={<Power className="h-3.5 w-3.5" />}
                   >
                     {idp.status === IdpStatus.Enabled ? t('common.disable') : t('common.enable')}
                   </Button>
-                  <Button size="sm" variant="secondary" onClick={() => openEdit(idp)} icon={<Pencil className="h-3.5 w-3.5" />}>
+                  <Button size="sm" variant="secondary" onClick={() => openEdit(idp)} disabled={editDisabled} icon={<Pencil className="h-3.5 w-3.5" />}>
                     {t('common.edit')}
                   </Button>
                   <Button size="sm" variant="danger" onClick={() => setDelTarget(idp)} icon={<Trash2 className="h-3.5 w-3.5" />}>
@@ -186,7 +203,8 @@ export default function IDPsPage() {
                   </Button>
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </Card>
@@ -194,7 +212,7 @@ export default function IDPsPage() {
       {showForm && (
         <IDPForm
           initial={editing}
-          allowedTypes={types}
+          typeInfo={types}
           onCancel={() => setShowForm(false)}
           onSaved={async () => {
             setShowForm(false)
@@ -233,12 +251,14 @@ interface FormState {
   auto_create: boolean
   status: number
   sort_order: number
-  config: Record<string, string>
+  config: Record<string, IdpConfigFormValue>
+  // Stored config keys the form does not render; sent back unchanged.
+  extraConfig: Record<string, unknown>
 }
 
-function emptyForm(): FormState {
+function emptyForm(type: string): FormState {
   return {
-    type: 'lark',
+    type,
     name: '',
     code: '',
     description: '',
@@ -247,25 +267,42 @@ function emptyForm(): FormState {
     status: 1,
     sort_order: 0,
     config: {},
+    extraConfig: {},
   }
 }
 
 function IDPForm({
   initial,
-  allowedTypes,
+  typeInfo,
   onCancel,
   onSaved,
 }: {
   initial: ExternalIDP | null
-  allowedTypes: string[]
+  typeInfo: ExternalIDPTypeInfo[]
   onCancel: () => void
   onSaved: () => Promise<void> | void
 }) {
   const { t } = useTranslation()
+  const edition = useEdition()
   const PROVIDER_LABEL = useProviderLabel()
   const PROVIDER_FIELDS = useProviderFields()
+  // A licensed connector type is offered only with the external_idp feature.
+  // UX only: the backend refuses it without the license regardless.
+  const licensed = edition.has('external_idp')
+  const isLocked = (ti: ExternalIDPTypeInfo) => isTypeLocked(ti, licensed)
+  // Type is immutable on edit, so the select shows just the row's own type —
+  // even one this build has no connector for.
+  const typeOptions: ExternalIDPTypeInfo[] = initial
+    ? [typeInfo.find((ti) => ti.type === initial.type) ?? { type: initial.type, requires_license: false }]
+    : typeInfo
+  const anyLocked = !initial && typeInfo.some(isLocked)
   const [form, setForm] = useState<FormState>(() => {
-    if (!initial) return emptyForm()
+    if (!initial) {
+      const selectable = typeInfo.filter((ti) => !isLocked(ti))
+      const first = selectable.find((ti) => ti.type === 'oidc') ?? selectable[0]
+      return emptyForm(first?.type ?? '')
+    }
+    const decoded = decodeIdpConfig(PROVIDER_FIELDS[initial.type] ?? [], initial.config)
     return {
       type: initial.type,
       name: initial.name,
@@ -275,27 +312,25 @@ function IDPForm({
       auto_create: initial.auto_create,
       status: initial.status,
       sort_order: initial.sort_order,
-      config: Object.fromEntries(
-        Object.entries(initial.config ?? {}).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]),
-      ),
+      config: decoded.values,
+      extraConfig: decoded.extra,
     }
   })
   const [saving, setSaving] = useState(false)
 
   const fields = PROVIDER_FIELDS[form.type] ?? []
+  const textValue = (key: string) => {
+    const v = form.config[key]
+    return typeof v === 'string' ? v : ''
+  }
+  // Same shape check the oidc connector applies, shown inline before submit.
+  const issuerError = oidcIssuerInvalid(form.type, textValue('issuer')) ? t('idps.fields.issuerInvalid') : undefined
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (issuerError) return
 
-    // Coerce scope strings ("a b c") into arrays before submitting.
-    const cfg: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(form.config)) {
-      if (k === 'scopes' && v.trim()) {
-        cfg[k] = v.split(/\s+/).filter(Boolean)
-      } else {
-        cfg[k] = v
-      }
-    }
+    const cfg = encodeIdpConfig(fields, form.config, form.extraConfig)
 
     setSaving(true)
     try {
@@ -333,15 +368,20 @@ function IDPForm({
   return (
     <Modal open title={initial ? t('idps.editTitle') : t('idps.createTitle')} onClose={onCancel} size="xl">
         <form onSubmit={submit} className="space-y-4">
-          <Field label={t('idps.fields.providerType')} hint={t('idps.fields.providerTypeHint')}>
+          <Field
+            label={t('idps.fields.providerType')}
+            hint={anyLocked ? `${t('idps.fields.providerTypeHint')} · ${t('idps.fields.licensedTypeHint')}` : t('idps.fields.providerTypeHint')}
+          >
             {/* Select already carries the disabled styling, so the branch on `initial` goes away. */}
             <Select
               value={form.type}
-              onChange={(e) => setForm({ ...form, type: e.target.value, config: {} })}
+              onChange={(e) => setForm({ ...form, type: e.target.value, config: {}, extraConfig: {} })}
               disabled={!!initial}
             >
-              {allowedTypes.map((tp) => (
-                <option key={tp} value={tp}>{PROVIDER_LABEL[tp] ?? tp}</option>
+              {typeOptions.map((ti) => (
+                <option key={ti.type} value={ti.type} disabled={!initial && isLocked(ti)}>
+                  {(PROVIDER_LABEL[ti.type] ?? ti.type) + (isLocked(ti) ? ` (${t('idps.eeBadge')})` : '')}
+                </option>
               ))}
             </Select>
           </Field>
@@ -396,17 +436,35 @@ function IDPForm({
             <div className="rounded-lg border border-border bg-surface-muted p-3">
               <p className="mb-3 text-xs font-medium text-muted">{t('idps.fields.credentials', { provider: PROVIDER_LABEL[form.type] ?? form.type })}</p>
               <div className="space-y-3">
-                {fields.map((f) => (
-                  <Field key={f.key} label={f.required ? `${f.label} *` : f.label} hint={f.hint}>
-                    <Input
-                      type={f.secret ? 'password' : 'text'}
-                      value={form.config[f.key] ?? ''}
-                      onChange={(e) => setForm({ ...form, config: { ...form.config, [f.key]: e.target.value } })}
-                      placeholder={f.placeholder}
-                      required={f.required && !initial}
-                    />
-                  </Field>
-                ))}
+                {fields.map((f) =>
+                  f.kind === 'bool' ? (
+                    <div key={f.key}>
+                      <Checkbox
+                        checked={form.config[f.key] === true}
+                        onChange={(checked) => setForm({ ...form, config: { ...form.config, [f.key]: checked } })}
+                        label={<span className="font-medium">{f.label}</span>}
+                      />
+                      {f.hint && <p className="mt-1 text-xs text-warning">{f.hint}</p>}
+                    </div>
+                  ) : (
+                    <Field
+                      key={f.key}
+                      label={f.required ? `${f.label} *` : f.label}
+                      hint={f.hint}
+                      error={f.key === 'issuer' ? issuerError : undefined}
+                    >
+                      <Input
+                        type={f.kind === 'secret' ? 'password' : 'text'}
+                        // A stored secret is never sent back; leaving the box empty keeps it.
+                        autoComplete={f.kind === 'secret' ? 'new-password' : undefined}
+                        value={textValue(f.key)}
+                        onChange={(e) => setForm({ ...form, config: { ...form.config, [f.key]: e.target.value } })}
+                        placeholder={f.kind === 'secret' && initial?.secret_set?.[f.key] ? t('idps.fields.secretKept') : f.placeholder}
+                        required={isFieldRequired(f, initial)}
+                      />
+                    </Field>
+                  ),
+                )}
               </div>
             </div>
           )}
@@ -437,7 +495,7 @@ function IDPForm({
 
           <div className="flex justify-end gap-3 pt-2">
             <Button type="button" variant="secondary" onClick={onCancel}>{t('common.cancel')}</Button>
-            <Button type="submit" loading={saving}>
+            <Button type="submit" loading={saving} disabled={!form.type}>
               {initial ? t('common.save') : t('common.create')}
             </Button>
           </div>

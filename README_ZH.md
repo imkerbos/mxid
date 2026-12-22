@@ -31,7 +31,7 @@
 
 MXID 是自托管、单租户的企业级 IAM 平台,面向商业级部署设计 —— 支持多语言,对标
 Keycloak / Auth0 / Okta / TopIAM。采用**开源核心(open core)**:社区版完整可用、
-AGPL 授权;企业版通过签名 license 解锁外部 IdP 登录、品牌定制等。
+AGPL 授权;企业版通过签名 license 解锁 Lark(飞书)与 Teams 登录接入、品牌定制等。
 
 > **v1.18.2** —— 最新稳定版。更新日志见 [releases](https://github.com/imkerbos/mxid/releases)。:tada:
 
@@ -53,7 +53,7 @@ AGPL 授权;企业版通过签名 license 解锁外部 IdP 登录、品牌定制
 
 - **协议开箱即用** —— OpenID Connect 1.0(基于 OAuth 2.0;PKCE / Refresh / RP-Initiated Logout)、SAML 2.0(IdP/SP 发起、SLO)、CAS 3.0。支持按应用配置 claim / attribute 映射,SAML/CAS 组属性下发。
 - **MCP 网关授权** —— MXID 可作为 MCP(Model Context Protocol)网关的授权服务器。OAuth 2.0 资源指示符(RFC 8707)把每张访问令牌绑定到一条网关路由,签发短时 JWT(60–600 秒);提供 RFC 8414 元数据,经网关发现授权服务器的 MCP 客户端无需手工配置即可接入。客户端需预先登记(不支持动态客户端注册)。见 [docs/integrations/mcp-gateway.md](docs/integrations/mcp-gateway.md)。
-- **认证** —— 密码策略(强度 / 历史 / 锁定 / 验证码)、TOTP MFA + 恢复码、邮件魔法链接、短信 OTP、高危操作 step-up MFA(sudo 模式)、邮箱可作登录标识、外部 IdP 登录(企业版,支持 IdP / 本地密码双登录)。
+- **认证** —— 密码策略(强度 / 历史 / 锁定 / 验证码)、TOTP MFA + 恢复码、邮件魔法链接、短信 OTP、高危操作 step-up MFA(sudo 模式)、邮箱可作登录标识、外部 IdP 登录(通用 OpenID Connect 各版本都有,Lark(飞书)/ Teams 为企业版;支持 IdP / 本地密码双登录)。
 - **身份与访问** —— 用户、组织、组、RBAC;按应用的访问策略(支持批量授权)与角色,角色作为 claim 下发;应用模板市场。
 - **全局单点登出** —— 门户 / 控制台登出联动注销所有下游 SP。
 - **JIT 临时提权(企业版)** —— 限时角色 / 应用授权:申请 → 审批(SoD + step-up)→ 到期自动回收,并跨 OIDC / SAML / CAS 强制注销下游会话。
@@ -64,7 +64,7 @@ AGPL 授权;企业版通过签名 license 解锁外部 IdP 登录、品牌定制
 - **运维** —— 审计日志 + 留存 + 告警 webhook、API Token(以 Bearer 方式调用 `/openapi/v1`,目前仅 `GET /me`)、Prometheus `/metrics`、按用户限流(后台可配)、GeoIP、事务性 outbox 保障 webhook / 同步投递、中英双语、暗色模式、品牌资源上传(企业版品牌定制)。
 - **生产级交付** —— 单二进制后端 + 容器化边缘;tag 驱动多架构镜像;Ed25519 签名离线授权。
 - **无状态后端 / Kubernetes 友好** —— 图标与品牌 logo 以 `bytea` 存入 PostgreSQL(≤ 2 MB,强缓存 ETag),后端无任何本地磁盘状态,无需 PVC,容器重启不丢失,多副本即开即一致。多副本高可用:leader 选举、跨 Pod 缓存同步、`/readyz`、优雅停机。
-- **如实公布能力** —— `/system/info` 只上报当前二进制实际具备的功能:runtime 门控功能(`branding`、`conditional_access`,代码在 CE 内,license 放行即生效)与代码分离的 EE 功能(`scim`、`form_fill`,仅 EE 二进制含其码;`external_idp` 的框架在 CE 内,但 Lark(飞书)与 Teams 连接器只在 EE,CE 二进制没有可配置的连接器,也不上报该功能)明确区分,客户端不会收到虚假的能力声明。
+- **如实公布能力** —— `/system/info` 只上报当前二进制实际具备的功能:runtime 门控功能(`branding`、`conditional_access`,代码在 CE 内,license 放行即生效)与代码分离的 EE 功能(`scim`、`form_fill`,仅 EE 二进制含其码;`external_idp` 的框架与通用 OIDC 连接器在 CE 内,Lark(飞书)与 Teams 连接器只在 EE,CE 二进制没有需授权的连接器,也不上报该功能)明确区分,客户端不会收到虚假的能力声明。
 
 ## 架构
 
@@ -163,7 +163,8 @@ MXID 采用**开源核心**。社区版免费、完整可用;企业版通过 Ed2
 | 密码登录 + 策略(强度 / 历史 / 锁定 / 验证码) | ✅ | ✅ |
 | TOTP MFA + 恢复码 | ✅ | ✅ |
 | 邮件魔法链接(免密) | ✅ | ✅ |
-| 外部 IdP 登录(Lark(飞书)/ Teams) | ❌ | ✅ |
+| 外部 IdP 登录 —— 通用 OpenID Connect(任何提供发现文档的提供方) | ✅ | ✅ |
+| 外部 IdP 接入 —— Lark(飞书)/ Teams | ❌ | ✅ |
 | 短信 OTP 登录 | ✅ | ✅ |
 | Step-up MFA(sudo 模式) | ✅ | ✅ |
 | 条件访问 / 风险准入 —— 对未经第二因素的口令登录和外部身份源登录采集风险信号(陌生国家、不可能的行程、未知设备);门控 JIT 临时提权(自助申请、限时提权 + 审批)。信号只做记录和审计,**尚未用于强制二次验证** | ❌ | ✅ |
@@ -196,7 +197,7 @@ MXID 采用**开源核心**。社区版免费、完整可用;企业版通过 Ed2
 |------|------|------|
 | Grafana | OIDC | ✅ `groups` claim → `role_attribute_path` |
 | JumpServer v4 | CAS 3.0 | ✅ 用户自动创建、属性同步 |
-| Harbor / Gitea / Jira / Confluence / Jenkins / AWS / Lark | OIDC / SAML / CAS | 见 `/admin/docs` |
+| Harbor / Gitea / Jira / Confluence / Jenkins / AWS / Lark / 通用 OIDC 上游 | OIDC / SAML / CAS | 见 `/admin/docs` |
 | MCP 网关(agentgateway)+ MCP 客户端(OAuth 2.1) | OIDC + RFC 8707 | ✅ 已端到端测试,见 [mcp-gateway.md](docs/integrations/mcp-gateway.md) |
 
 ## 表单填充 SSO(浏览器扩展)

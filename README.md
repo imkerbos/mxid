@@ -32,8 +32,8 @@ Also mirrored to [matrixplusio/mxid](https://github.com/matrixplusio/mxid); both
 MXID is a self-hosted, single-tenant IAM platform built for commercial-grade
 deployments — multi-language and benchmarked against Keycloak / Auth0 / Okta /
 TopIAM. It ships as **open core**: a fully usable Community Edition under AGPL,
-plus an Enterprise Edition that unlocks external IdP login, white-label branding
-and more via a signed license.
+plus an Enterprise Edition that unlocks the Lark (Feishu) and Teams login
+connectors, white-label branding and more via a signed license.
 
 > **v1.18.2** — latest stable release. See the [releases](https://github.com/imkerbos/mxid/releases) for the changelog. :tada:
 
@@ -55,7 +55,7 @@ and more via a signed license.
 
 - **Protocols out of the box** — OpenID Connect 1.0 (on OAuth 2.0; PKCE, Refresh, RP-Initiated Logout), SAML 2.0 (IdP/SP-initiated, SLO), CAS 3.0. Per-app claim/attribute mappers, SAML/CAS group attribute dispatch.
 - **MCP gateway authorization** — MXID acts as the authorization server for MCP (Model Context Protocol) gateways. OAuth 2.0 resource indicators (RFC 8707) bind each access token to one gateway route as a short-lived JWT (60–600 s), and RFC 8414 metadata lets MCP clients that discover through the gateway connect without manual setup. Clients must be pre-registered (no dynamic client registration). See [docs/integrations/mcp-gateway.md](docs/integrations/mcp-gateway.md).
-- **Authentication** — password policy (strength, history, lockout, captcha), TOTP MFA + recovery codes, magic-link, SMS OTP, step-up MFA (sudo mode) for high-risk actions, email as a login identifier, external IdP login (Enterprise) with dual login (IdP or local password).
+- **Authentication** — password policy (strength, history, lockout, captcha), TOTP MFA + recovery codes, magic-link, SMS OTP, step-up MFA (sudo mode) for high-risk actions, email as a login identifier, external IdP login — generic OpenID Connect in every edition, Lark (Feishu) / Teams in Enterprise — with dual login (IdP or local password).
 - **Identity & access** — users, organizations, groups, RBAC; per-app access policies (batch-assignable) and per-app roles propagated as claims; app template marketplace.
 - **Global Single-Logout** — logging out of the portal or console fans out to every downstream SP.
 - **JIT privileged access (Enterprise)** — time-bound role/app grants: request → approval (SoD + step-up) → auto-expiry, with downstream session termination across OIDC / SAML / CAS.
@@ -66,7 +66,7 @@ and more via a signed license.
 - **Operations** — audit log with retention + alert webhook, API tokens for `/openapi/v1` (currently `GET /me` only), Prometheus `/metrics`, admin-configurable per-user rate limits, GeoIP, transactional outbox for durable webhook/provisioning delivery, i18n (Chinese + English), dark mode, brand asset upload (Enterprise branding).
 - **Production-ready delivery** — single-binary backend + containerized edge; tag-driven multi-arch images; Ed25519-signed offline licensing.
 - **Stateless backend / Kubernetes-ready** — icons and brand logos are stored as `bytea` in PostgreSQL (≤ 2 MB, strong ETag cache); no local disk state, no PVC required. Every replica serves the same assets immediately after startup. HA multi-replica: leader election, cross-pod cache sync, `/readyz`, graceful shutdown.
-- **Honest capability advertisement** — `/system/info` reports only the features present in the running binary: runtime-gated features (`branding`, `conditional_access` — code ships in CE, unlocked by license) are distinguished from code-separated EE features (`scim`, `form_fill`, absent from the CE binary; for `external_idp` the framework ships in CE but the Lark (Feishu) and Teams connectors only in EE, so a CE binary has none to configure and does not list it).
+- **Honest capability advertisement** — `/system/info` reports only the features present in the running binary: runtime-gated features (`branding`, `conditional_access` — code ships in CE, unlocked by license) are distinguished from code-separated EE features (`scim`, `form_fill`, absent from the CE binary; for `external_idp` the framework and the generic OIDC connector ship in CE, the Lark (Feishu) and Teams connectors only in EE, so a CE binary has no licensed connector and does not list it).
 
 ## Architecture
 
@@ -170,7 +170,8 @@ activation and limits: **[docs/EDITIONS.md](docs/EDITIONS.md)**.
 | Password login + policy (strength / history / lockout / captcha) | ✅ | ✅ |
 | TOTP MFA + recovery codes | ✅ | ✅ |
 | Magic-link (passwordless) | ✅ | ✅ |
-| External IdP login (Lark (Feishu) / Teams) | ❌ | ✅ |
+| External IdP login — generic OpenID Connect (any provider with discovery) | ✅ | ✅ |
+| External IdP connectors — Lark (Feishu) / Teams | ❌ | ✅ |
 | SMS OTP login | ✅ | ✅ |
 | Step-up MFA (sudo mode) | ✅ | ✅ |
 | Conditional / risk-based access — risk signals (new country, impossible travel, unseen device) recorded for password sign-ins that complete without a second factor and for federated sign-ins; gates JIT privileged access (self-service time-bound elevation with approvals). Signals are recorded and audited, **not yet used to force a second factor** | ❌ | ✅ |
@@ -203,7 +204,7 @@ The console ships built-in integration guides at `/admin/docs`:
 |-----|----------|--------|
 | Grafana | OIDC | ✅ `groups` claim → `role_attribute_path` |
 | JumpServer v4 | CAS 3.0 | ✅ user auto-create, attribute sync |
-| Harbor / Gitea / Jira / Confluence / Jenkins / AWS / Lark | OIDC / SAML / CAS | see `/admin/docs` |
+| Harbor / Gitea / Jira / Confluence / Jenkins / AWS / Lark / generic OIDC upstream | OIDC / SAML / CAS | see `/admin/docs` |
 | MCP gateway (agentgateway) + MCP client (OAuth 2.1) | OIDC + RFC 8707 | ✅ end-to-end tested; see [mcp-gateway.md](docs/integrations/mcp-gateway.md) |
 
 ## Form-fill SSO (browser extension)
