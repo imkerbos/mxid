@@ -37,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without invalidating licenses already issued, and can be marked as a trial.
   Licenses issued before this keep working unchanged.
 
+### Changed
+
+- Community Edition no longer limits the number of users, and a lapsed
+  Enterprise license is no longer capped either. An Enterprise license issued
+  with `max_users` is still enforced while it is active.
+
 ## [1.18.2] — 2026-12-18
 
 ### Fixed

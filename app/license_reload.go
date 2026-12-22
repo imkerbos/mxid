@@ -4,7 +4,7 @@ package app
 // atomic.Pointer (pkg/ee/license), so activating/renewing/downgrading a
 // license through the console (settings.Handler.putLicense) only updates the
 // pod that served the request — every OTHER replica keeps enforcing the OLD
-// edition (CE caps / EE feature gates) until it restarts. This file gives
+// edition (EE feature gates / license user cap) until it restarts. This file gives
 // every replica a way to converge: reloadLicense is the single re-read+install
 // step, used at boot and by startLicenseReloadSubscriber, which reacts to a
 // Redis broadcast published by putLicense.
@@ -31,7 +31,7 @@ const licenseReloadChannel = "license:reload"
 // installs it as the process-global active license (license.SetCurrent).
 // Used at boot AND by startLicenseReloadSubscriber so every replica
 // converges on the same edition. No token → CE; an invalid/expired token
-// downgrades to CE limits with existing data grandfathered (see
+// downgrades to CE, which turns EE features off and leaves data untouched (see
 // license.Load); callers that need to log the outcome use the returned
 // Manager (mgr.LoadErr(), mgr.Edition(), ...).
 func reloadLicense(ctx context.Context, platform *platformconfig.Service) *license.Manager {

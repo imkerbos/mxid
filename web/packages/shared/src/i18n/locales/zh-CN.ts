@@ -1957,7 +1957,7 @@ export default {
       mismatchWarning: '此授权绑定到其他安装实例,与本机指纹不匹配 —— 当前按社区版运行。请用下方「本机安装指纹」向厂商申请绑定授权。',
       installId: '本机安装指纹',
       installIdHint: '申请授权 key 时请把本机指纹提供给厂商。指纹不可修改;更换实例需重新签发(支持迁移)。',
-      expiredWarning: '企业版授权已过期 —— 已降级到社区版上限:登录与现有数据不受影响,但无法新建超过 CE 上限的资源。粘贴新的授权 token 续期即可恢复。',
+      expiredWarning: '企业版授权已过期 —— 企业版功能已关闭,登录与现有数据不受影响。粘贴新的授权 token 续期即可恢复。',
       invalidWarning: '授权 token 无效(签名错误或非本产品)。当前按社区版运行。请粘贴有效 token。',
       kindTrial: '体验版',
       daysLeft: '剩余 {{days}} 天',

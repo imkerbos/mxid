@@ -869,8 +869,8 @@ packages, and runs the same `app.Run()`.
   public key (the private key lives only in the `license-authority` repo). Holds
   the process-wide `Current()` Manager; CE by default, EE when a valid license is
   loaded from the License setting (DB-persisted, console-activated, hot-reloaded).
-  Offline + product-bound; expiry reverts to CE limits with existing data
-  grandfathered.
+  Offline + product-bound; expiry reverts to CE (EE features off, no user cap)
+  with existing data grandfathered.
 - **`pkg/ee/registry`** — the extension seam. EE feature packages call
   `registry.RegisterConsole(...)` / `registry.RegisterInit(...)` from `init()`;
   `app.Run` invokes the registered mounters. CE imports none, so EE code is

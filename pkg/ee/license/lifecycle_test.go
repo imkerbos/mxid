@@ -44,7 +44,7 @@ func TestLicenseLapsesWhileRunning(t *testing.T) {
 		{"the expiry second", exp, want{true, "ee", false, 5000, nil}},
 		{"one second into grace", exp.Add(time.Second), want{true, "ee", true, 5000, nil}},
 		{"last grace second", graceEnd, want{true, "ee", true, 5000, nil}},
-		{"past grace", graceEnd.Add(time.Second), want{false, "expired", false, CEMaxUsers, ErrExpired}},
+		{"past grace", graceEnd.Add(time.Second), want{false, "expired", false, 0, ErrExpired}},
 	}
 	for _, s := range steps {
 		t.Run(s.name, func(t *testing.T) {

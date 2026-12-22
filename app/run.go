@@ -284,7 +284,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// Edition: verify the signed license stored in the DB (the License setting,
 	// pasted in the console) and install the active Manager. DB-only and
 	// persistent — surviving image swaps; the console hot-reloads it on save.
-	// No token → CE; expired → CE limits with existing data grandfathered. The
+	// No token → CE; expired → CE (EE features off, data untouched). The
 	// signature is checked against the embedded vendor public key, so the old
 	// admin-editable enable_enterprise boolean can no longer unlock EE.
 	licMgr := reloadLicense(context.Background(), platformConfigService)
@@ -565,10 +565,11 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		}
 		return pol.Login.CaptchaAfterFailures
 	})
-	// License quota — block user creation when MaxUsers is set and the
-	// global user count already meets the cap. Zero MaxUsers = unlimited
-	// (OSS / no license).
-	userModule.Service.SetLicenseQuotaCheck(licenseQuotaCheck(userModule.Repo.CountAll))
+	// License quota — block user creation when an active license sets
+	// MaxUsers and the global user count already meets it. CE, a lapsed
+	// license and zero MaxUsers are unlimited. The cap is read on every call
+	// because the license can be replaced or lapse at runtime.
+	userModule.Service.SetLicenseQuotaCheck(licenseQuotaCheck(func() int { return license.Current().UserCap() }, userModule.Repo.CountAll))
 
 	// Welcome email — soft-fail subscriber on user.created. Logs on send
 	// failures (missing SMTP, missing email, template error) but never

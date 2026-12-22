@@ -176,7 +176,7 @@ activation and limits: **[docs/EDITIONS.md](docs/EDITIONS.md)**.
 | Conditional / risk-based access — risk signals (new country, impossible travel, unseen device) recorded for password sign-ins that complete without a second factor and for federated sign-ins; gates JIT privileged access (self-service time-bound elevation with approvals). Signals are recorded and audited, **not yet used to force a second factor** | ❌ | ✅ |
 | Login history — every sign-in recorded with its method, including federated ones, filed under the provider rather than a generic "external" | ✅ | ✅ |
 | **Identity & Access** | | |
-| Users | ✅ up to 100 | ✅ unlimited |
+| Users | ✅ unlimited | ✅ unlimited |
 | Organizations / Groups | ✅ | ✅ |
 | RBAC (roles + permissions) | ✅ | ✅ |
 | SCIM 2.0 outbound deprovision (offboarding) | ❌ | ✅ |
@@ -192,9 +192,8 @@ activation and limits: **[docs/EDITIONS.md](docs/EDITIONS.md)**.
 | i18n (Chinese / English) | ✅ | ✅ |
 | Branding / white-label (logo, colors, login page) | ❌ | ✅ |
 
-> On license expiry the instance gracefully reverts to Community limits — logins
-> keep working and existing data is grandfathered; only new creation past the CE
-> cap is blocked until renewal.
+> On license expiry Enterprise features switch off until renewal — logins keep
+> working, existing data is untouched, and there is no user limit.
 
 ## Integrations (battle-tested)
 

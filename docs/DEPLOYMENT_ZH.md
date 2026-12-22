@@ -254,7 +254,7 @@ docker compose pull
 docker compose up -d
 ```
 
-License 在控制台激活(设置 → 许可信息);存 DB 并热重载,换镜像/重启都保留 —— 无 env。无 license → CE;过期 → CE 上限,已有数据 grandfather。
+License 在控制台激活(设置 → 许可信息);存 DB 并热重载,换镜像/重启都保留 —— 无 env。无 license → CE;过期 → CE(企业版功能关闭,用户数不设上限),已有数据 grandfather。
 
 ## Kubernetes 部署
 

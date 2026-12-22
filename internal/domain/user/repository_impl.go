@@ -65,7 +65,7 @@ func (r *gormRepository) CreateWithProfile(ctx context.Context, user *User, deta
 // identity binding. The next login from the same external subject found no
 // binding, created another account, and — because the username was taken —
 // suffixed it: alice, alice-1, alice-2, one per retry, each consuming a seat
-// against the CE user cap and none of them reachable by the person they belong
+// against a license user cap and none of them reachable by the person they belong
 // to.
 func (r *gormRepository) CreateWithIdentity(ctx context.Context, user *User, detail *UserDetail, identity *UserIdentity) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

@@ -370,13 +370,13 @@ func TestUserCap(t *testing.T) {
 		m    *Manager
 		want int
 	}{
-		{"nil manager falls back to the CE cap", nil, CEMaxUsers},
-		{"CE", CE(), CEMaxUsers},
+		{"nil manager is unlimited", nil, 0},
+		{"CE is unlimited", CE(), 0},
 		{"EE with no MaxUsers is unlimited", &Manager{valid: true, payload: &Payload{}}, 0},
 		{"EE honours its MaxUsers", &Manager{valid: true, payload: &Payload{MaxUsers: 5000}}, 5000},
-		// Expiry reverts to CE limits — existing data is grandfathered, but new
-		// creation past the cap stops.
-		{"expired reverts to the CE cap", &Manager{loadErr: ErrExpired, payload: &Payload{MaxUsers: 5000}}, CEMaxUsers},
+		// A lapsed license drops EE features, not into a user cap: its old
+		// MaxUsers no longer applies and CE has none.
+		{"expired is unlimited", &Manager{loadErr: ErrExpired, payload: &Payload{MaxUsers: 5000}}, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

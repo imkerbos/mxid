@@ -5,20 +5,20 @@ import (
 	"fmt"
 
 	"github.com/imkerbos/mxid/internal/domain/user"
-	"github.com/imkerbos/mxid/pkg/ee/license"
 	"github.com/imkerbos/mxid/pkg/tenantscope"
 )
 
 // licenseQuotaCheck builds the user-count gate run before a user is created or
-// restored. The cap comes from the live license: CE and a lapsed EE license get
-// CEMaxUsers, an active EE license its MaxUsers (0 = unlimited). Users already
-// over the cap are grandfathered — only adding one more is blocked.
+// restored. userCap is read on every call because the license can be replaced
+// or lapse at runtime; it is 0 (unlimited) for CE and a lapsed license, and an
+// active EE license's MaxUsers otherwise. Users already over the cap are
+// grandfathered — only adding one more is blocked.
 //
 // A failed count REFUSES the operation. It used to allow it, which turned any
 // database error at that moment into "no limit".
-func licenseQuotaCheck(countAll func(context.Context) (int64, error)) user.LicenseQuotaCheck {
+func licenseQuotaCheck(userCap func() int, countAll func(context.Context) (int64, error)) user.LicenseQuotaCheck {
 	return func(ctx context.Context, _ int64) error {
-		limit := license.Current().UserCap()
+		limit := userCap()
 		if limit <= 0 {
 			return nil // unlimited
 		}

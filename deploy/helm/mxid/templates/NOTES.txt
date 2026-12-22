@@ -54,7 +54,7 @@ NEXT STEPS
    via the admin console:
      https://{{ .Values.host }}/admin/ → Settings → License
 
-   Without an active license the deployment runs in CE mode (100-user cap,
+   Without an active license the deployment runs in CE mode (no user cap,
    single tenant).
 
 4. UPGRADE CE → EE

@@ -1957,7 +1957,7 @@ export default {
       mismatchWarning: 'This license is bound to a different installation (fingerprint mismatch) — running as Community Edition. Use the installation fingerprint below to request a bound license.',
       installId: 'Installation fingerprint',
       installIdHint: 'Send this machine fingerprint to the vendor when requesting a license key. It cannot be changed; moving to another instance requires re-issuing (migration supported).',
-      expiredWarning: 'Your Enterprise license has expired — the instance has reverted to Community limits: logins and existing data are unaffected, but you cannot create resources beyond the CE cap. Paste a renewed license token to restore.',
+      expiredWarning: 'Your Enterprise license has expired — Enterprise features are off. Logins and existing data are unaffected. Paste a renewed license token to restore them.',
       invalidWarning: 'The license token is invalid (bad signature or wrong product). Running as Community Edition. Paste a valid token.',
       kindTrial: 'Trial',
       daysLeft: '{{days}} days left',

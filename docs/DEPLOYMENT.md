@@ -298,7 +298,8 @@ docker compose up -d
 
 The license is activated in the console (Settings → License); it's stored in the
 DB and hot-reloaded, so it survives image swaps and restarts — no env var. No
-license → CE; expired → CE limits with existing data grandfathered.
+license → CE; expired → CE (EE features off, no user cap) with existing data
+grandfathered.
 
 ## Kubernetes deployment
 

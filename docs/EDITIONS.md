@@ -73,8 +73,8 @@ Two layers of EE gating:
    lives in the CE binary — these features rely on foundational schema that CE
    already contains (and grandfathers on expiry). `middleware.RequireFeature` /
    `license.Current().Has()` returns 403 / locks the UI unless the license grants
-   the feature. Expiry reverts to CE limits; existing data is grandfathered (see
-   §Expiry below).
+   the feature. Expiry switches the feature off; existing data is grandfathered
+   (see §Expiry below).
 2. **Code-separated** (`external_idp`, `scim`, `form_fill`): the implementation lives ONLY in the
    private `mxid-ee` repo. EE feature packages register into `pkg/ee/registry`
    from their `init()`; the CE binary imports none, so the code is *physically
@@ -186,7 +186,7 @@ token being reused across many deployments, issue an **install-bound** license:
 
 | Resource | CE | EE |
 |----------|----|----|
-| Users | **100** (`CEMaxUsers`) | unlimited (or the license's `max_users`) |
+| Users | unlimited | unlimited, unless the license sets `max_users` |
 | Apps / orgs / groups / roles / API tokens | unlimited | unlimited |
 | Audit retention | unlimited (default 365d, console-configurable) | unlimited |
 | SMS OTP · step-up MFA | ✅ | ✅ |
@@ -195,11 +195,11 @@ token being reused across many deployments, issue an **install-bound** license:
 | Control | Source | Enforced |
 |---------|--------|----------|
 | Feature set | signed `features[]` | route gates + UI + (code-separated) absence from the CE binary |
-| Expiry | signed `exp` + grace (`grace_days`, default 30, at most 90) | checked on every request, so it takes effect without a restart; past expiry and grace → reverts to CE limits (see below) |
+| Expiry | signed `exp` + grace (`grace_days`, default 30, at most 90) | checked on every request, so it takes effect without a restart; past expiry and grace → reverts to CE: EE features off, no user cap (see below) |
 | Signing key | signed `kid` | selects one of the vendor keys compiled into the binary; an unknown `kid` is rejected. Absent = the original key |
 | License kind | signed `kind` | `trial` or commercial. Same features; a trial-only signing key cannot issue a commercial license |
 | Product binding | signed `product` | a license for another product is rejected |
-| User cap | edition (`license.Current()`) | create and restore blocked at the cap; existing rows grandfathered. If the user count cannot be read, the operation is refused |
+| User cap | signed `max_users`, only while the license is active | create and restore blocked at the cap; existing rows grandfathered. If the user count cannot be read, the operation is refused. CE and a lapsed license have no cap |
 
 ### Expiry — grace period, then graceful downgrade
 
@@ -213,16 +213,17 @@ to be restarted or re-saved for either to take effect, and all replicas change
 over at the same moment.
 
 Once grace has run out the license does **not** delete anything or break
-logins. The instance reverts to **CE limits**, and existing data over those
-limits is grandfathered:
+logins. The instance reverts to **CE**: Enterprise features switch off, and
+existing data is grandfathered:
 
 - Logins / SSO / token issuance keep working — unaffected.
-- User count ≤ 100 → you can still create up to 100. Count already > 100 (grown
-  under EE) → all existing users keep working, but **no new users** until renewal.
+- No user limit: CE does not cap users, and the lapsed license's `max_users` no
+  longer applies. An EE license that sets `max_users` is enforced only while it
+  is active.
 - External IdPs configured under EE keep functioning; you can't create new ones.
   Applied branding stays; you can't edit it.
 
-Renew by pasting a fresh token in the console — the cap/features lift instantly.
+Renew by pasting a fresh token in the console — the features return instantly.
 Offline by design: no online revocation; bound risk with `-exp` + renewal.
 
 ## Issuing licenses (vendor)
