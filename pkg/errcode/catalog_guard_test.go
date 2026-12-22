@@ -263,6 +263,7 @@ func constNameFor(num int) string {
 		errcode.NumClientMetadataDisabled: "NumClientMetadataDisabled", errcode.NumClientIDTaken: "NumClientIDTaken",
 		errcode.NumClientMetadataRejected: "NumClientMetadataRejected", errcode.NumSAMLRelayStateInvalid: "NumSAMLRelayStateInvalid",
 		errcode.NumSAMLSessionTTLInvalid: "NumSAMLSessionTTLInvalid", errcode.NumSAMLStaticAttributesInvalid: "NumSAMLStaticAttributesInvalid", errcode.NumSAMLMetadataFetchFailed: "NumSAMLMetadataFetchFailed", errcode.NumSAMLEncryptNeedsCert: "NumSAMLEncryptNeedsCert",
+		errcode.NumLicenseInvalid: "NumLicenseInvalid", errcode.NumLicenseExpired: "NumLicenseExpired", errcode.NumLicenseMismatch: "NumLicenseMismatch",
 		errcode.NumSelfApproval: "NumSelfApproval", errcode.NumApproverNotEligible: "NumApproverNotEligible",
 		errcode.NumBadGroupRule: "NumBadGroupRule", errcode.NumInvalidClientType: "NumInvalidClientType",
 		errcode.NumCaptchaRequired: "NumCaptchaRequired", errcode.NumUnauthenticated: "NumUnauthenticated",

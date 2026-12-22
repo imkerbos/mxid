@@ -154,6 +154,15 @@ export interface License {
   key_set?: boolean
   // Read-only: this installation's fingerprint (for requesting a bound license).
   install_id?: string
+  // Read-only, computed from the live license on every read.
+  // "trial" for an evaluation license.
+  kind?: string
+  // Days until expiry, or until the end of grace when in_grace. Absent when
+  // there is no countdown (Community, perpetual, lapsed).
+  days_left?: number
+  // Past expiry but still Enterprise until grace_ends_at.
+  in_grace?: boolean
+  grace_ends_at?: string
 }
 
 export const settingsApi = {
@@ -225,6 +234,8 @@ export const settingsApi = {
   getLicense: () => client.get<ApiResponse<License>>('/settings/license').then(r => r.data.data),
   putLicense: (v: License) =>
     client.put<ApiResponse<{ saved: boolean }>>('/settings/license', v).then(r => r.data),
+  deleteLicense: () =>
+    client.delete<ApiResponse<{ removed: boolean }>>('/settings/license').then(r => r.data),
 
   // External URLs
   getExternalURLs: () =>

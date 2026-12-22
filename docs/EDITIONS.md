@@ -110,7 +110,7 @@ COMPOSE_FILE=deploy/compose/docker-compose.yml:deploy/compose/docker-compose.ee.
 # self-contained (containerized Postgres + Redis):
 # COMPOSE_FILE=deploy/compose/docker-compose.yml:deploy/compose/docker-compose.standalone.yml:deploy/compose/docker-compose.ee.yml
 
-MXID_TAG=v1.8.0
+MXID_TAG=v1.18.2
 ```
 
 ```bash
@@ -147,9 +147,14 @@ verified, stored in the database, and the edition flips immediately (hot-reload,
 no restart). Being DB-persisted, it survives image swaps and restarts — pull a
 new image, it reads the same license. There is no env/file activation.
 
-The console License page shows the resolved edition, customer, expiry, and
-unlocked features. Only the token is editable; everything else is derived from
-the verified signature.
+The console License page shows the resolved edition, customer, expiry, days
+left, and unlocked features. Only the token is editable; everything else is
+derived from the verified signature.
+
+A token that does not verify — malformed, forged, for another product, expired
+past its grace period, or bound to another installation — is **refused, and the
+license already in place is kept**. Saving with the field empty also keeps it.
+To go back to Community Edition, use **Remove license** on the same page.
 
 `GET /api/v1/system/info` exposes `edition` + `features`. The `features` list
 reflects only what the running binary actually contains: code-separated features
@@ -190,14 +195,26 @@ token being reused across many deployments, issue an **install-bound** license:
 | Control | Source | Enforced |
 |---------|--------|----------|
 | Feature set | signed `features[]` | route gates + UI + (code-separated) absence from the CE binary |
-| Expiry | signed `exp` | expired → reverts to CE limits (see below) |
+| Expiry | signed `exp` + grace (`grace_days`, default 30, at most 90) | checked on every request, so it takes effect without a restart; past expiry and grace → reverts to CE limits (see below) |
+| Signing key | signed `kid` | selects one of the vendor keys compiled into the binary; an unknown `kid` is rejected. Absent = the original key |
+| License kind | signed `kind` | `trial` or commercial. Same features; a trial-only signing key cannot issue a commercial license |
 | Product binding | signed `product` | a license for another product is rejected |
-| User cap | edition (`license.Current()`) | create blocked at the cap; existing rows grandfathered |
+| User cap | edition (`license.Current()`) | create and restore blocked at the cap; existing rows grandfathered. If the user count cannot be read, the operation is refused |
 
-### Expiry — graceful downgrade, data grandfathered
+### Expiry — grace period, then graceful downgrade
 
-An expired license does **not** delete anything or break logins. The instance
-reverts to **CE limits**, and existing data over those limits is grandfathered:
+From 30 days before expiry the console License page warns, and again more
+loudly from 7 days. After the expiry date the license enters its **grace
+period** (30 days unless the token says otherwise): everything Enterprise keeps
+working, and the License page counts down to the end of grace.
+
+Expiry and grace are evaluated against the clock on every request. Nothing has
+to be restarted or re-saved for either to take effect, and all replicas change
+over at the same moment.
+
+Once grace has run out the license does **not** delete anything or break
+logins. The instance reverts to **CE limits**, and existing data over those
+limits is grandfathered:
 
 - Logins / SSO / token issuance keep working — unaffected.
 - User count ≤ 100 → you can still create up to 100. Count already > 100 (grown

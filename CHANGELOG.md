@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An expired Enterprise license kept every Enterprise feature unlocked until
+  the server was restarted: validity was decided once, when the license was
+  loaded. It is now checked against the clock on every request, on every
+  replica. **Upgrade note:** a license that expired more than 30 days ago and
+  has been running as Enterprise since reverts to Community Edition limits on
+  upgrade. Logins and existing data are unaffected.
+- Saving a license token that does not verify replaced the working license
+  with it: the instance dropped to Community Edition and the good token could
+  not be recovered. Such a token is now refused with the reason (not valid,
+  expired, or issued for a different installation) and the current license is
+  kept.
+- The user cap allowed a new user whenever the user count could not be read.
+  It now refuses.
+- Restoring a deleted user was not counted against the user cap, so deleting
+  and restoring was a way past it.
+
+### Added
+
+- Licenses have a grace period after expiry: 30 days by default, during which
+  Enterprise features keep working. The console License page shows the days
+  left, warns from 30 days before expiry and again from 7, and counts down
+  through the grace period.
+- **Remove license** on the console License page returns the instance to
+  Community Edition. Before, the only way was to save an invalid token.
+- A license can name which vendor key signed it, so signing keys can be rotated
+  without invalidating licenses already issued, and can be marked as a trial.
+  Licenses issued before this keep working unchanged.
+
 ## [1.18.2] — 2026-12-18
 
 ### Fixed

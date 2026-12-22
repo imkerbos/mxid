@@ -568,26 +568,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// License quota — block user creation when MaxUsers is set and the
 	// global user count already meets the cap. Zero MaxUsers = unlimited
 	// (OSS / no license).
-	userModule.Service.SetLicenseQuotaCheck(func(ctx context.Context, tenantID int64) error {
-		// Cap from the verified license edition: CE (and expired EE) → CEMaxUsers
-		// (100); active EE → its MaxUsers (0 = unlimited). Existing users over the
-		// cap are grandfathered — we only block creating NEW ones past it.
-		cap := license.Current().UserCap()
-		if cap <= 0 {
-			return nil // unlimited
-		}
-		// Count is platform-wide (not scoped to the creating tenant); run under a
-		// cross-tenant escape so the isolation plugin doesn't narrow it.
-		ctx = tenantscope.WithCrossTenant(ctx)
-		n, err := userModule.Repo.CountAll(ctx)
-		if err != nil {
-			return nil
-		}
-		if n >= int64(cap) {
-			return user.ErrLicenseQuotaExceeded
-		}
-		return nil
-	})
+	userModule.Service.SetLicenseQuotaCheck(licenseQuotaCheck(userModule.Repo.CountAll))
 
 	// Welcome email — soft-fail subscriber on user.created. Logs on send
 	// failures (missing SMTP, missing email, template error) but never

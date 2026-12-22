@@ -13,7 +13,7 @@ const (
 // license's MaxUsers when active (0 = unlimited), else the CE cap. A return of
 // 0 means unlimited.
 func (m *Manager) UserCap() int {
-	if m != nil && m.valid {
+	if m.live() {
 		return m.MaxUsers() // EE: license value, 0 = unlimited
 	}
 	return CEMaxUsers // CE / expired

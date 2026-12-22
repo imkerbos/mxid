@@ -123,6 +123,10 @@ const LOCALIZED_CODES: Record<number, string> = {
   40056: 'errors.appSAMLStaticAttributes',
   40057: 'errors.appSAMLMetadataFetch',
   40058: 'errors.appSAMLEncryptNeedsCert',
+  // Saving a license token that does not verify. The stored license is kept.
+  40059: 'errors.licenseInvalid',
+  40060: 'errors.licenseExpired',
+  40061: 'errors.licenseMismatch',
 }
 
 // extractMessage pulls a human-readable error message from an axios / ApiError

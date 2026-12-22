@@ -40,6 +40,18 @@ func otherKeys(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	return priv.Public().(ed25519.PublicKey), priv
 }
 
+// singleKey resolves every key id to one test key, the shape of a binary that
+// embeds a single unrestricted vendor key.
+func singleKey(pub ed25519.PublicKey) keyResolver {
+	return func(string) (ed25519.PublicKey, bool, error) { return pub, false, nil }
+}
+
+// loadWith loads against a test key with the clock frozen at `now`, so a
+// Manager built for a 2023 instant is not judged against today's date.
+func loadWith(pub ed25519.PublicKey, token string, now time.Time) *Manager {
+	return loadResolved(singleKey(pub), token, now, func() time.Time { return now })
+}
+
 func mustSign(t *testing.T, priv ed25519.PrivateKey, p Payload) string {
 	t.Helper()
 	tok, err := Sign(priv, p)
@@ -160,10 +172,54 @@ func TestVerifyExpiry(t *testing.T) {
 	pub, priv := testKeys(t)
 	exp := time.Unix(1_700_000_000, 0)
 
-	t.Run("expired", func(t *testing.T) {
+	graceEnd := exp.Add(DefaultGraceDays * 24 * time.Hour)
+
+	// Past expiry but inside the grace period the token still verifies: a late
+	// renewal must not drop an install to CE gates without warning.
+	t.Run("past expiry inside grace still verifies", func(t *testing.T) {
 		tok := mustSign(t, priv, Payload{Customer: "ACME", ExpiresAt: exp.Unix()})
-		if _, err := verifyWith(pub, tok, exp.Add(time.Second)); !errors.Is(err, ErrExpired) {
+		if _, err := verifyWith(pub, tok, exp.Add(time.Second)); err != nil {
+			t.Fatalf("verify one second past expiry: %v", err)
+		}
+		if _, err := verifyWith(pub, tok, graceEnd); err != nil {
+			t.Fatalf("verify at the last grace second: %v", err)
+		}
+	})
+	t.Run("past grace is expired", func(t *testing.T) {
+		tok := mustSign(t, priv, Payload{Customer: "ACME", ExpiresAt: exp.Unix()})
+		if _, err := verifyWith(pub, tok, graceEnd.Add(time.Second)); !errors.Is(err, ErrExpired) {
 			t.Fatalf("err = %v, want ErrExpired", err)
+		}
+	})
+	t.Run("a token can shorten or drop its grace", func(t *testing.T) {
+		zero, seven := 0, 7
+		tok := mustSign(t, priv, Payload{ExpiresAt: exp.Unix(), GraceDays: &zero})
+		if _, err := verifyWith(pub, tok, exp.Add(time.Second)); !errors.Is(err, ErrExpired) {
+			t.Fatalf("grace_days=0: err = %v, want ErrExpired", err)
+		}
+		tok = mustSign(t, priv, Payload{ExpiresAt: exp.Unix(), GraceDays: &seven})
+		if _, err := verifyWith(pub, tok, exp.Add(7*24*time.Hour)); err != nil {
+			t.Fatalf("grace_days=7, day 7: %v", err)
+		}
+		if _, err := verifyWith(pub, tok, exp.Add(7*24*time.Hour+time.Second)); !errors.Is(err, ErrExpired) {
+			t.Fatalf("grace_days=7, past day 7: err = %v, want ErrExpired", err)
+		}
+	})
+	// grace_days is signed, but a signing slip must not make a license
+	// open-ended: it is clamped to [0, maxGraceDays].
+	t.Run("grace is clamped", func(t *testing.T) {
+		huge, neg := 100000, -5
+		tok := mustSign(t, priv, Payload{ExpiresAt: exp.Unix(), GraceDays: &huge})
+		capEnd := exp.Add(maxGraceDays * 24 * time.Hour)
+		if _, err := verifyWith(pub, tok, capEnd); err != nil {
+			t.Fatalf("at the cap: %v", err)
+		}
+		if _, err := verifyWith(pub, tok, capEnd.Add(time.Second)); !errors.Is(err, ErrExpired) {
+			t.Fatalf("past the cap: err = %v, want ErrExpired", err)
+		}
+		tok = mustSign(t, priv, Payload{ExpiresAt: exp.Unix(), GraceDays: &neg})
+		if _, err := verifyWith(pub, tok, exp.Add(time.Second)); !errors.Is(err, ErrExpired) {
+			t.Fatalf("negative grace: err = %v, want ErrExpired", err)
 		}
 	})
 	// The boundary is `now > exp`, so the expiry second itself is still valid.
@@ -269,7 +325,7 @@ func TestLoad(t *testing.T) {
 			{"malformed", "garbage", ErrMalformed, "invalid"},
 			{"foreign signature", mustSign(t, foreign, Payload{Customer: "X"}), ErrSignature, "invalid"},
 			{"wrong product", signRaw(t, priv, Payload{Product: "other"}), ErrProduct, "invalid"},
-			{"expired", mustSign(t, priv, Payload{ExpiresAt: now.Add(-time.Hour).Unix()}), ErrExpired, "expired"},
+			{"expired past grace", mustSign(t, priv, Payload{ExpiresAt: now.Add(-(DefaultGraceDays*24 + 1) * time.Hour).Unix()}), ErrExpired, "expired"},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
@@ -423,9 +479,14 @@ func TestInstallFingerprintAccessor(t *testing.T) {
 // not in this repo — but a key that fails to decode would make every license
 // fail at runtime with no local signal, so its shape is asserted.
 func TestEmbeddedPublicKeyIsWellFormed(t *testing.T) {
-	pub, err := publicKey()
+	pub, trialOnly, err := embeddedKey("")
 	if err != nil {
 		t.Fatalf("embedded public key does not load: %v", err)
+	}
+	// The legacy key signed commercial licenses; marking it trial-only would
+	// reject every one of them.
+	if trialOnly {
+		t.Fatal("the legacy key must not be trial-only")
 	}
 	if len(pub) != ed25519.PublicKeySize {
 		t.Fatalf("embedded key is %d bytes, want %d", len(pub), ed25519.PublicKeySize)
@@ -503,9 +564,9 @@ func TestLoadThroughTheEmbeddedKey(t *testing.T) {
 	if m := Load("garbage", now); !errors.Is(m.LoadErr(), ErrMalformed) {
 		t.Fatalf("LoadErr = %v, want ErrMalformed", m.LoadErr())
 	}
-	pub, err := publicKey()
+	pub, _, err := embeddedKey("")
 	if err != nil {
-		t.Fatalf("publicKey: %v", err)
+		t.Fatalf("embeddedKey: %v", err)
 	}
 	if _, err := verifyWith(pub, "garbage", now); !errors.Is(err, ErrMalformed) {
 		t.Fatalf("verifyWith = %v, want ErrMalformed", err)

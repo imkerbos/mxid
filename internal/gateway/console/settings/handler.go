@@ -102,6 +102,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 		// a license change flips features for the whole install. Restrict the
 		// writes to super_admin, not merely settings.manage.
 		g.PUT("/license", h.superAdminOnly(), h.putLicense)
+		g.DELETE("/license", h.superAdminOnly(), h.deleteLicense)
 
 		g.GET("/external-urls", h.getExternalURLs)
 		g.PUT("/external-urls", h.superAdminOnly(), h.putExternalURLs)
@@ -260,6 +261,7 @@ func (h *Handler) getSecurity(c *gin.Context) {
 	v := setting.DefaultSecurityPolicy()
 	h.genericGet(c, setting.KeySecurityPolicy, &v)
 }
+
 // putSecurity validates before saving: the remember-me duration sets how long
 // a remembered session lives server-side, so it is bounded.
 func (h *Handler) putSecurity(c *gin.Context) {
@@ -354,6 +356,7 @@ func (h *Handler) getAuditPolicy(c *gin.Context) {
 	v := setting.DefaultAuditPolicy()
 	h.genericGet(c, setting.KeyAuditPolicy, &v)
 }
+
 // putAuditPolicy is the one settings write that does not go straight through
 // genericPut: shortening audit retention destroys evidence, so the deployment
 // gets to set a floor beneath which an administrator cannot go. The refusal
@@ -478,6 +481,17 @@ func (h *Handler) getLicense(c *gin.Context) {
 	v.KeySet = v.Key != ""
 	v.Key = ""
 	v.InstallID = license.InstallFingerprint()
+	// Countdown and grace come from the live Manager, not the stored row: the
+	// row is written once at save, and these change every day.
+	cur := license.Current()
+	v.Kind = cur.Kind()
+	v.InGrace = cur.InGrace()
+	if days, ok := cur.DaysLeft(); ok {
+		v.DaysLeft = &days
+	}
+	if end := cur.GraceEndsAt(); !end.IsZero() {
+		v.GraceEndsAt = end.Format("2006-01-02")
+	}
 	response.OK(c, v)
 }
 
@@ -495,14 +509,30 @@ func (h *Handler) putLicense(c *gin.Context) {
 		return
 	}
 	key := strings.TrimSpace(body.Key)
-	if key == "" {
+	submitted := key != ""
+	if !submitted {
 		// Empty submit = keep the existing license (the UI never echoes the
 		// token back, so a blank field means "unchanged", not "deactivate").
+		// Removing a license is the explicit DELETE below.
+		// A failed read must stop here: carrying on with an empty key would
+		// write an empty license over the stored one and drop the install to CE.
 		existing := setting.DefaultLicense()
-		_ = h.platform.Get(c.Request.Context(), platformconfig.KeyLicense, &existing)
+		if err := h.platform.Get(c.Request.Context(), platformconfig.KeyLicense, &existing); err != nil && err != platformconfig.ErrNotFound {
+			response.InternalError(c, "", err)
+			return
+		}
 		key = existing.Key
 	}
 	mgr := license.Load(key, time.Now())
+	// A submitted token that does not verify is refused, and the stored license
+	// is left alone. This used to save it anyway: one bad paste replaced a
+	// working license, dropped the install to CE, and the good token was gone
+	// (the API never returns it, so it could not be pasted back).
+	if submitted && !mgr.IsEE() {
+		num, msg := licenseRejection(mgr.State())
+		response.BadRequest(c, num, msg)
+		return
+	}
 
 	derived := setting.License{
 		Key:          key,
@@ -539,6 +569,36 @@ func (h *Handler) putLicense(c *gin.Context) {
 		"features": mgr.EnabledFeatures(),
 		"error":    errStr,
 	})
+}
+
+// licenseRejection maps a failed license state to its error code. The message
+// is a fixed string per state (the SPA localizes by code); the verifier's own
+// error text is not passed through.
+func licenseRejection(state string) (num int, msg string) {
+	switch state {
+	case "expired":
+		return errcode.NumLicenseExpired, "license has expired"
+	case "mismatch":
+		return errcode.NumLicenseMismatch, "license was issued for a different installation"
+	default:
+		return errcode.NumLicenseInvalid, "not a valid license"
+	}
+}
+
+// deleteLicense removes the stored license and returns the install to CE. It
+// is the only way to deactivate: a blank PUT means "unchanged", and an invalid
+// token is refused rather than stored.
+func (h *Handler) deleteLicense(c *gin.Context) {
+	if err := h.platform.Set(c.Request.Context(), platformconfig.KeyLicense, setting.DefaultLicense()); err != nil {
+		response.InternalError(c, "", err)
+		return
+	}
+	license.SetCurrent(license.CE())
+	// Same best-effort fan-out as putLicense, so other replicas drop to CE too.
+	if h.rdb != nil {
+		_ = h.rdb.Publish(c.Request.Context(), licenseReloadChannel, "1").Err()
+	}
+	response.OK(c, gin.H{"removed": true})
 }
 
 func (h *Handler) getExternalURLs(c *gin.Context) {

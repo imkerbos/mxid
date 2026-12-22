@@ -151,6 +151,12 @@ const (
 	NumSAMLMetadataFetchFailed     = 40057 // errors.appSAMLMetadataFetch — detail carries the reason
 	NumSAMLEncryptNeedsCert        = 40058 // errors.appSAMLEncryptNeedsCert
 
+	// Saving a license token that does not verify. Refused, and the stored
+	// license is kept. One number per reason so each gets its own sentence.
+	NumLicenseInvalid  = 40059 // errors.licenseInvalid
+	NumLicenseExpired  = 40060 // errors.licenseExpired
+	NumLicenseMismatch = 40061 // errors.licenseMismatch
+
 	// Identity-rebind conflicts (40907-40909 were the next free numbers in the
 	// 409xx family; 40902-40906 were already taken — see the Generic Catalog
 	// entries around 40902 for what those mean). These three ARE localized:
@@ -234,9 +240,13 @@ var Catalog = map[int]struct {
 	NumSAMLStaticAttributesInvalid: {Localized, "static_attributes has an invalid or colliding entry"},
 	NumSAMLMetadataFetchFailed:     {Localized, "SP metadata URL refused or could not be fetched"},
 	NumSAMLEncryptNeedsCert:        {Localized, "encrypt_assertion needs sp_cert"},
-	NumBadGroupRule:                {Generic, "dynamic-group rule expression is invalid"},
-	NumInvalidClientType:           {Generic, "app client type is not valid for this operation"},
-	NumCaptchaRequired:             {Generic, "captcha required before this attempt"},
+
+	NumLicenseInvalid:    {Localized, "license token malformed, forged or for another product"},
+	NumLicenseExpired:    {Localized, "license token past expiry and grace"},
+	NumLicenseMismatch:   {Localized, "license token bound to another installation"},
+	NumBadGroupRule:      {Generic, "dynamic-group rule expression is invalid"},
+	NumInvalidClientType: {Generic, "app client type is not valid for this operation"},
+	NumCaptchaRequired:   {Generic, "captcha required before this attempt"},
 
 	40020: {Generic, "access: eligibility definition invalid"},
 	40021: {Generic, "access: request not allowed by eligibility"},

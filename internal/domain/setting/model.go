@@ -288,6 +288,16 @@ type License struct {
 	// InstallID is this installation's fingerprint (transient, read-only). The
 	// operator gives it to the vendor to request an install-bound license.
 	InstallID string `json:"install_id,omitempty"`
+	// The rest are transient and read-only too, computed by the GET handler
+	// from the live license: they change daily, so they are never stored.
+	// Kind is "trial" for an evaluation license.
+	Kind string `json:"kind,omitempty"`
+	// DaysLeft counts down to expiry, or to the end of grace when InGrace. Nil
+	// when there is no countdown (CE, perpetual, lapsed).
+	DaysLeft *int `json:"days_left,omitempty"`
+	// InGrace: past expiry, still Enterprise until GraceEndsAt.
+	InGrace     bool   `json:"in_grace,omitempty"`
+	GraceEndsAt string `json:"grace_ends_at,omitempty"`
 }
 
 /* ──────────────── Sensitive field registry ──────────────── */

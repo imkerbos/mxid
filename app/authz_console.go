@@ -53,6 +53,7 @@ var consoleProtectedRoutes = [][2]string{
 	{http.MethodDelete, "/api/v1/console/orgs/:id/members/:uid"},
 	{http.MethodDelete, "/api/v1/console/roles/:id"},
 	{http.MethodDelete, "/api/v1/console/roles/:id/members/:mid"},
+	{http.MethodDelete, "/api/v1/console/settings/license"},
 	{http.MethodDelete, "/api/v1/console/tenants/:id"},
 	{http.MethodDelete, "/api/v1/console/users/:id"},
 	{http.MethodDelete, "/api/v1/console/users/:id/identities/:iid"},

@@ -42,8 +42,8 @@ var (
 	ErrPasswordNeedLower   = fmt.Errorf("%w: needs a lowercase letter", ErrWeakPassword)
 	ErrPasswordNeedDigit   = fmt.Errorf("%w: needs a digit", ErrWeakPassword)
 	ErrPasswordNeedSpecial = fmt.Errorf("%w: needs a special character", ErrWeakPassword)
-	ErrDetailNotFound       = errors.New("user detail not found")
-	ErrIdentityNotFound     = errors.New("user identity not found")
+	ErrDetailNotFound      = errors.New("user detail not found")
+	ErrIdentityNotFound    = errors.New("user identity not found")
 	// ErrLastSuperAdmin blocks revoking the only remaining super_admin
 	// of a tenant — without it the tenant becomes unmanageable.
 	ErrLastSuperAdmin = errors.New("cannot revoke the last super admin of the tenant")
@@ -511,6 +511,14 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 // is a separate, separately-audited decision made per binding on the user
 // detail page (see RestoreIdentity).
 func (s *Service) RestoreUser(ctx context.Context, id int64) error {
+	// A restored user counts against the license like a created one. Without
+	// this, delete-then-restore was a way past the user cap. The check is
+	// platform-wide, so it takes no tenant.
+	if s.licenseQuota != nil {
+		if err := s.licenseQuota(ctx, 0); err != nil {
+			return err
+		}
+	}
 	if err := s.repo.RestoreUser(ctx, id); err != nil {
 		if dberr.IsNotFound(err) {
 			return ErrUserNotFound

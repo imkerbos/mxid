@@ -26,7 +26,7 @@ import {
   type MailTemplates,
   type ExternalURLs,
 } from '@mxid/shared'
-import { Field, Input, Select, Textarea, Button, Switch } from '../../components/ui'
+import { Field, Input, Select, Textarea, Button, Switch, ConfirmDialog } from '../../components/ui'
 import { toast, extractMessage } from '../../components/ui/toast'
 import { ImageUpload } from '../../components/ImageUpload'
 
@@ -469,12 +469,42 @@ export function LicensePage() {
   const { t } = useTranslation()
   const { features, isEE, state } = useEdition()
   const [lic, setLic] = useState<License | null>(null)
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const [removing, setRemoving] = useState(false)
   useEffect(() => { settingsApi.getLicense().then(setLic).catch(() => {}) }, [])
+
+  const handleRemove = async () => {
+    setRemoving(true)
+    try {
+      await settingsApi.deleteLicense()
+      toast.success(t('settings.licensePage.removedToast'))
+      window.location.reload()
+    } catch (e) {
+      toast.error(t('common.failed'), extractMessage(e))
+      setRemoving(false)
+      setConfirmRemove(false)
+    }
+  }
+
+  // Warn from 30 days out; the wording hardens at 7 days and again in grace.
+  const daysLeft = lic?.days_left
+  const expiring = isEE && !lic?.in_grace && daysLeft != null && daysLeft <= 30
 
   // Read-only derived status — everything except the token itself is computed
   // from the verified license, never editable.
   const banner = (
     <div className="space-y-2">
+      {isEE && lic?.in_grace && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {t('settings.licensePage.graceWarning', { date: lic.expires_at, days: daysLeft ?? 0, graceEnd: lic.grace_ends_at })}
+        </div>
+      )}
+      {expiring && (
+        <div className={cn('rounded-lg border px-4 py-3 text-sm',
+          daysLeft! <= 7 ? 'border-red-200 bg-red-50 text-red-700' : 'border-amber-200 bg-amber-50 text-amber-800')}>
+          {t('settings.licensePage.expiringWarning', { days: daysLeft, date: lic?.expires_at, graceEnd: lic?.grace_ends_at })}
+        </div>
+      )}
       {(state === 'expired' || state === 'invalid' || state === 'mismatch') && (
         <div className={cn('rounded-lg border px-4 py-3 text-sm',
           state === 'invalid' ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-red-200 bg-red-50 text-red-700')}>
@@ -491,7 +521,7 @@ export function LicensePage() {
               : state === 'invalid' ? 'bg-amber-100 text-amber-800'
               : state === 'ce' ? 'bg-surface-muted text-muted'
               : 'bg-red-100 text-red-700')}>
-            {isEE ? 'Enterprise'
+            {isEE ? (lic?.kind === 'trial' ? `Enterprise · ${t('settings.licensePage.kindTrial')}` : 'Enterprise')
               : state === 'expired' ? t('settings.licensePage.stateExpired')
               : state === 'mismatch' ? t('settings.licensePage.stateMismatch')
               : state === 'invalid' ? t('settings.licensePage.stateInvalid') : 'Community'}
@@ -500,7 +530,10 @@ export function LicensePage() {
         {isEE && (
           <>
             <div><span className="text-muted">{t('settings.licensePage.registeredTo')}:</span> {lic?.registered_to || '—'}</div>
-            <div><span className="text-muted">{t('settings.licensePage.expiresAt')}:</span> {lic?.expires_at || t('settings.licensePage.perpetual')}</div>
+            <div>
+              <span className="text-muted">{t('settings.licensePage.expiresAt')}:</span> {lic?.expires_at || t('settings.licensePage.perpetual')}
+              {daysLeft != null && <span className="ml-2 text-muted">({t('settings.licensePage.daysLeft', { days: daysLeft })})</span>}
+            </div>
             <div><span className="text-muted">{t('settings.licensePage.features')}:</span> {features.join(', ') || '—'}</div>
           </>
         )}
@@ -511,7 +544,21 @@ export function LicensePage() {
             <div className="mt-0.5 text-[11px] text-faint">{t('settings.licensePage.installIdHint')}</div>
           </div>
         )}
+        {lic?.key_set && (
+          <div className="border-t border-border pt-2">
+            <Button variant="danger" onClick={() => setConfirmRemove(true)}>{t('settings.licensePage.remove')}</Button>
+          </div>
+        )}
       </div>
+      <ConfirmDialog
+        open={confirmRemove}
+        title={t('settings.licensePage.removeTitle')}
+        desc={t('settings.licensePage.removeDesc')}
+        confirmText={t('settings.licensePage.remove')}
+        loading={removing}
+        onConfirm={handleRemove}
+        onCancel={() => setConfirmRemove(false)}
+      />
     </div>
   )
 
