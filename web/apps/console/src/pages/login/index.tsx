@@ -77,10 +77,6 @@ export default function LoginPage() {
     externalIdpApi.consoleListPublic().then(setIdps).catch(() => {})
   }, [])
 
-  // Surface the reason when an external-IdP login bounced back (e.g. the user
-  // isn't authorized for the console, or is the built-in admin). Map the known
-  // backend reason strings to friendly localized copy; fall back to the raw
-  // reason (still informative) then a generic message.
   // Bounced here by an expired session rather than by signing out. Say so —
   // the page otherwise appears for no reason, with whatever was being typed
   // gone and nothing to explain it.
@@ -93,12 +89,21 @@ export default function LoginPage() {
   useEffect(() => {
     const p = new URLSearchParams(window.location.search)
     if (p.get('err') === 'external') {
+      // Surface why an external-IdP login bounced back. The backend sends a
+      // slug from a closed set (console_handler.go, consoleFailureSlug); map
+      // the known ones and show the generic sentence for anything else. Never
+      // render the parameter itself: a crafted link would put its text here.
       const reason = p.get('reason') || ''
       const friendly: Record<string, string> = {
+        console_not_authorized: t('login.externalNoConsoleAccess'),
+        builtin_local_only: t('login.externalBuiltinLocalOnly'),
+        external_user_deleted: t('errors.externalUserDeleted'),
+        link_ambiguous: t('errors.linkAmbiguous'),
+        // Reasons older backends sent verbatim.
         'not authorized for console': t('login.externalNoConsoleAccess'),
         'builtin account must use local login': t('login.externalBuiltinLocalOnly'),
       }
-      setError(friendly[reason] || reason || t('login.externalFailed'))
+      setError(Object.hasOwn(friendly, reason) ? friendly[reason] : t('login.externalFailed'))
     }
   }, [t])
 

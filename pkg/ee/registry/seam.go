@@ -101,6 +101,14 @@ var (
 	ErrExternalLinkRequired = errors.New("external identity matches an existing account and must be linked")
 )
 
+// Console-gate refusals. ConsoleGate implementations return these so the
+// console callback can pick a fixed failure slug with errors.Is instead of
+// putting the error's text in the redirect.
+var (
+	ErrConsoleNotAuthorized  = errors.New("not authorized for console")
+	ErrConsoleBuiltinAccount = errors.New("builtin account must use local login")
+)
+
 // ExternalLinkRequired reports that an external identity has no binding, but a
 // local account carrying the same email does exist — the shape of a provider
 // migration, where someone's second IdP meets the account their first one

@@ -1182,12 +1182,12 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		ConsoleGate: func(ctx context.Context, tenantID, userID int64) error {
 			// Break-glass guard: seeded built-in accounts never federate.
 			if u, err := userModule.Repo.GetByID(ctx, userID); err == nil && u != nil && u.IsBuiltin {
-				return fmt.Errorf("builtin account must use local login")
+				return registry.ErrConsoleBuiltinAccount
 			}
 			// Admin authorization: must hold at least one console permission.
 			perms, err := authzSvc.PermissionsForUser(ctx, tenantID, userID)
 			if err != nil || len(perms) == 0 {
-				return fmt.Errorf("not authorized for console")
+				return registry.ErrConsoleNotAuthorized
 			}
 			return nil
 		},

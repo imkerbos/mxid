@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A failed external sign-in to the console put the internal error text in the
+  address bar (and so in browser history and access logs), and the console
+  login page displayed whatever reason a link carried. The redirect now
+  carries only a fixed reason code, the cause is logged on the server, and the
+  page shows a known message or a generic one.
+
 - An expired Enterprise license kept every Enterprise feature unlocked until
   the server was restarted: validity was decided once, when the license was
   loaded. It is now checked against the clock on every request, on every
@@ -27,6 +33,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Generic OpenID Connect upstream login in Community Edition: any provider
+  that publishes OIDC discovery can be an external IdP of type `oidc`, with no
+  license. Its configuration is the issuer (https), client ID and client
+  secret, and optionally the scopes (`openid profile email` by default), the
+  claim used as the username (`preferred_username` by default), and whether to
+  accept an email address the provider has not marked verified (off by
+  default: such an address is not used). Sign-in uses the authorization code
+  flow with PKCE and a nonce; the ID token must be signed RS256 or ES256 by a
+  key from the provider's published key set. A linked account is tied to the
+  issuer as well as the provider's user id, so pointing an IdP at a different
+  issuer never signs its users into accounts linked through the old one.
+- The external IdP admin API reports, per connector type, whether it needs a
+  license (`GET /api/v1/console/external-idps/type-info`).
 - Licenses have a grace period after expiry: 30 days by default, during which
   Enterprise features keep working. The console License page shows the days
   left, warns from 30 days before expiry and again from 7, and counts down
@@ -44,8 +63,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `max_users` is still enforced while it is active.
 - The external identity provider framework (IdP configuration, upstream login,
   account binding and linking) now ships in Community Edition. The Lark
-  (Feishu) and Teams connectors remain Enterprise, and no connector is
-  available in Community Edition yet.
+  (Feishu) and Teams connectors remain Enterprise.
+- The external IdP license is checked per connector type: creating, or
+  enabling, a Lark (Feishu) or Teams IdP needs the `external_idp` feature;
+  generic OIDC does not. As before, an IdP set up under a license that has
+  lapsed keeps signing people in and can still be disabled or deleted.
+- The login pages no longer list external IdPs whose type the running build
+  has no connector for, such as Lark rows left by an Enterprise install when
+  Community Edition is running; they would only fail. The admin list still
+  shows them.
 
 ## [1.18.2] — 2026-12-18
 

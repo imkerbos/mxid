@@ -66,7 +66,8 @@ pkg/                         ~30 reusable libs; the load-bearing ones:
 ├── tenantctx/               effective tenant_id from gin.Context
 ├── authz/                   role + scope check primitives (authz.Require / authz.Protect)
 ├── externalidp/             external-IdP login framework: IdP CRUD, OAuth state, login / bind / link
-│                            flows; connectors register into its DefaultRegistry (CE ships none)
+│                            flows; connectors register into its DefaultRegistry
+│   └── oidc/                generic OIDC upstream connector (free, both editions)
 ├── dlock/                   Postgres advisory-lock leader election for single-writer jobs
 ├── ratelimit/               Redis-backed brute-force limiter keyed by (purpose, identifier)
 ├── secure/                  wrapper types that suppress secrets in String()/encoding
@@ -93,7 +94,34 @@ pkg/                         ~30 reusable libs; the load-bearing ones:
 Note: the external-IdP **framework** (`pkg/externalidp`) ships in CE: `app` imports it and it mounts
 its routes through `registry.RegisterInit`. It sits under `pkg/` because the EE module, a separate Go
 module, registers its Lark and Teams connectors (`mxid-ee/features/externalidp/providers`) into
-`externalidp.DefaultRegistry`. CE registers no connector type yet.
+`externalidp.DefaultRegistry`. CE registers one connector, `pkg/externalidp/oidc`, which `app` also
+imports, so both editions carry it.
+
+- **Per-type license flag.** A connector registers with `Register` (free) or `RegisterLicensed`
+  (needs the `external_idp` feature); `Registry.RequiresLicense` answers from that, so no list of
+  type names exists anywhere else. `Service.requireTypeLicense` is the one rule: creating an IdP
+  of a licensed type, or enabling one, without the feature returns `ErrLicenseRequired`, which the
+  admin handlers send as the same 403 / `NumEEFeatureRequired` the `RequireFeature` middleware
+  does. Login, bind, disable and delete never check it, so an IdP set up under a lapsed license
+  keeps working. `GET /external-idps/type-info` lists each type with `requires_license`.
+- **Connector state.** `Authorize` may return a few bounded key/values
+  (`AuthorizeResponse.ConnectorState`); `Service.start` stores them inside the same single-use
+  Redis state entry, written once after `Authorize`, and `FinishLogin` hands them back in
+  `CallbackRequest.ConnectorState`. The OIDC connector keeps its nonce and PKCE verifier there,
+  never in the browser.
+- **Generic OIDC connector.** Authorization code + PKCE S256 + nonce. Discovery is fetched by the
+  connector (issuer must match the configured one exactly), the ID token is verified with
+  zitadel/oidc's `rp` verifier against the discovered `jwks_uri` with an RS256 / ES256 allow-list,
+  and userinfo, when discovered, must name the same `sub`. All calls go through `safehttp`; bodies
+  read through the connector's client fail past 1 MiB (the token response is instead truncated at
+  1 MiB by oauth2 and fails to parse). Discovery and the key set are cached in-process per IdP row
+  and config hash for 10 minutes; a failed discovery is remembered for 15 seconds so an
+  unreachable OP is not called on every click. `iat` may run up to 60 s ahead. The identity's
+  `ExternalID` is `<first 32 hex of sha256(issuer)>:<sub>`, so a binding belongs to one issuer;
+  a `sub` longer than the column allows (223 bytes) fails the login rather than being truncated.
+  An email reaches the identity only when the same source (ID token, else userinfo) marks it
+  verified, unless the IdP sets `trust_unverified_email`.
+- **Public lists** (`ListPublic`) skip rows whose type this binary has no connector for.
 
 ### Why this shape
 
@@ -847,12 +875,13 @@ extension's poll fills the form without a reload.
 
 ## Extending — add a new external IdP connector
 
-The framework is `pkg/externalidp`; a connector is a separate package. The existing ones (Lark,
-Teams) live in `mxid-ee/features/externalidp/providers/`.
+The framework is `pkg/externalidp`; a connector is a separate package. Generic OIDC is
+`pkg/externalidp/oidc`; Lark and Teams live in `mxid-ee/features/externalidp/providers/`.
 
 1. Implement `externalidp.Provider` and a `Factory` that builds it from the IdP row's config.
-2. Register it from the connector's `init()` with `externalidp.DefaultRegistry.Register(type, factory)`;
-   list any secret config keys for the type in `sensitiveConfigKeys` (`pkg/externalidp/service.go`).
+2. Register it from the connector's `init()` with `externalidp.DefaultRegistry.Register(type, factory)`
+   for a free type or `RegisterLicensed(type, factory)` for one that needs the `external_idp`
+   feature; list any secret config keys for the type in `sensitiveConfigKeys` (`pkg/externalidp/service.go`).
 3. Add UI: the IdP CRUD page (`web/apps/console/src/pages/idps`) picks up the new `type` from the API automatically; add an icon + label only if you want them branded.
 
 ## Extending — add a new protocol
@@ -892,14 +921,14 @@ packages, and runs the same `app.Run()`.
     startup via `pkg/ee/registry` (`RegisterConsole` for route mounting,
     `RegisterInit` / `InitContext` for the DI seam). The CE binary contains none
     of their code; their routes return 404 on CE. For `external_idp` only the
-    connectors are EE: the framework and its routes ship in CE, which offers no
-    connector type. Further keys (`webauthn`,
+    connectors are EE: the framework, its routes and the generic OIDC connector
+    ship in CE; the Lark / Feishu and Teams connectors are licensed per type. Further keys (`webauthn`,
     `sms`, `advanced_stepup`, `multi_tenant`) are reserved in the catalog but
     never grant — SMS OTP and step-up MFA actually ship in CE, ungated.
     `ImplementedFeatures` in `pkg/ee/license` is the single source of truth.
 - **Feature advertisement** (`/api/v1/system/info`): the endpoint reports only
   the features actually registered in the running binary. CE binaries do not list
-  `external_idp` (no connector is registered there). EE binaries list it because
+  `external_idp` (no licensed connector is registered there; generic OIDC needs no key). EE binaries list it because
   the connector package's `init()` calls `registry.MarkFeature`. This prevents clients from relying on a feature
   that the current binary cannot serve.
 

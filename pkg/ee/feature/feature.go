@@ -23,12 +23,18 @@ import (
 func RequireFeature(f license.Feature) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !license.Current().Has(f) {
-			// Dedicated code (not the generic 40301) so the frontend can localize
-			// this specific case. The English text is only a fallback.
-			response.Forbidden(c, errcode.NumEEFeatureRequired, "this feature requires an Enterprise Edition license")
+			Deny(c)
 			c.Abort()
 			return
 		}
 		c.Next()
 	}
+}
+
+// Deny writes the 403 an unlicensed EE capability returns. Exported so a gate
+// that is not this middleware (e.g. a per-type check in a handler) sends the
+// same wire contract. Dedicated code (not the generic 40301) so the frontend
+// can localize this specific case; the English text is only a fallback.
+func Deny(c *gin.Context) {
+	response.Forbidden(c, errcode.NumEEFeatureRequired, "this feature requires an Enterprise Edition license")
 }

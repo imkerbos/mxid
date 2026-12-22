@@ -28,6 +28,13 @@ export interface ExternalIDP {
   updated_at: string
 }
 
+// ExternalIDPTypeInfo — one registered provider type and whether creating or
+// enabling an IdP of it needs the external_idp license feature.
+export interface ExternalIDPTypeInfo {
+  type: string
+  requires_license: boolean
+}
+
 // PublicIDP — what the portal login page fetches. Identical shape except
 // `config` is intentionally blank so secrets never reach the browser.
 export type PublicIDP = ExternalIDP
@@ -36,6 +43,8 @@ export const externalIdpApi = {
   // Console (admin)
   list: () => client.get<ApiResponse<ExternalIDP[]>>('/external-idps').then(r => r.data.data),
   types: () => client.get<ApiResponse<string[]>>('/external-idps/types').then(r => r.data.data),
+  typeInfo: () =>
+    client.get<ApiResponse<ExternalIDPTypeInfo[]>>('/external-idps/type-info').then(r => r.data.data),
   get: (id: string) => client.get<ApiResponse<ExternalIDP>>(`/external-idps/${id}`).then(r => r.data.data),
   create: (data: Record<string, unknown>) =>
     client.post<ApiResponse<ExternalIDP>>('/external-idps', data).then(r => r.data.data),

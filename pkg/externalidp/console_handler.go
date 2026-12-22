@@ -2,6 +2,7 @@ package externalidp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 
@@ -16,8 +17,9 @@ import (
 )
 
 // ConsoleGate authorizes a resolved external identity for console access.
-// Returns nil to allow; a non-nil error's message becomes the login-page
-// failure reason. It must reject (a) users without admin authorization and
+// Returns nil to allow; a refusal should be registry.ErrConsoleNotAuthorized
+// or registry.ErrConsoleBuiltinAccount so the login page can say which. It
+// must reject (a) users without admin authorization and
 // (b) is_builtin break-glass accounts (which are local-login only).
 type ConsoleGate func(ctx context.Context, tenantID, userID int64) error
 
@@ -219,6 +221,27 @@ func (h *ConsoleHandler) failureRedirect(ctx context.Context) string {
 	return h.frontendOrigin(ctx) + h.failurePath
 }
 
+// consoleFailureSlug maps a console callback failure to a reason from a closed
+// set; the login page localizes each and shows a generic sentence for anything
+// else. Never the error's text: that put internal errors in the address bar and
+// let a crafted link show arbitrary text on the login page.
+func consoleFailureSlug(err error) string {
+	switch {
+	case errors.Is(err, registry.ErrConsoleNotAuthorized):
+		return "console_not_authorized"
+	case errors.Is(err, registry.ErrConsoleBuiltinAccount):
+		return "builtin_local_only"
+	default:
+		return authFailureSlug(err)
+	}
+}
+
+// fail logs the cause server-side and bounces to the login page with a slug.
+func (h *ConsoleHandler) fail(c *gin.Context, msg string, err error) {
+	h.logger.Warn(msg, zap.Error(err))
+	c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context())+"&reason="+consoleFailureSlug(err))
+}
+
 func (h *ConsoleHandler) start(c *gin.Context) {
 	code := c.Param("code")
 	finalURL := h.resolveReturnTo(c.Request.Context(), c.Query("return_to"))
@@ -244,7 +267,7 @@ func (h *ConsoleHandler) callback(c *gin.Context) {
 	cbCode := c.Query("code")
 	idp, identity, finalURL, _, err := h.svc.FinishLogin(c.Request.Context(), state, cbCode)
 	if err != nil {
-		c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context())+"&reason="+url.QueryEscape(err.Error()))
+		h.fail(c, "external console login: callback failed", err)
 		return
 	}
 
@@ -269,7 +292,7 @@ func (h *ConsoleHandler) callback(c *gin.Context) {
 		DefaultOrgID: idp.DefaultOrgID,
 	})
 	if err != nil {
-		c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context())+"&reason="+url.QueryEscape(err.Error()))
+		h.fail(c, "external console login: identity resolution failed", err)
 		return
 	}
 
@@ -277,7 +300,7 @@ func (h *ConsoleHandler) callback(c *gin.Context) {
 	// is_builtin account before a console session exists.
 	if h.gate != nil {
 		if gErr := h.gate(c.Request.Context(), idp.TenantID, userID); gErr != nil {
-			c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context())+"&reason="+url.QueryEscape(gErr.Error()))
+			h.fail(c, "external console login: refused by console gate", gErr)
 			return
 		}
 	}

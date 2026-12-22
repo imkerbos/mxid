@@ -8,7 +8,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/imkerbos/mxid/pkg/authz"
 	"github.com/imkerbos/mxid/pkg/ee/feature"
-	"github.com/imkerbos/mxid/pkg/ee/license"
 	"github.com/imkerbos/mxid/pkg/errcode"
 	"github.com/imkerbos/mxid/pkg/response"
 	"github.com/imkerbos/mxid/pkg/tenantctx"
@@ -35,8 +34,10 @@ func (h *AdminHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	{
 		g.GET("", authz.Require("idp.read", nil), h.List)
 		g.GET("/types", authz.Require("idp.read", nil), h.ListTypes)
-		// External IdP login is licensed — gate creation behind the license.
-		g.POST("", authz.Require("idp.create", nil), feature.RequireFeature(license.FeatureExternalIDP), h.Create)
+		g.GET("/type-info", authz.Require("idp.read", nil), h.ListTypeInfo)
+		// The license is checked per provider type inside the service, not
+		// here: generic OIDC is free, the vendor connectors are licensed.
+		g.POST("", authz.Require("idp.create", nil), h.Create)
 		g.GET("/:id", authz.Require("idp.read", nil), h.Get)
 		g.PUT("/:id", authz.Require("idp.update", nil), h.Update)
 		g.DELETE("/:id", authz.Require("idp.delete", nil), h.Delete)
@@ -51,6 +52,7 @@ func (h *AdminHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	const base = "/api/v1/console/external-idps"
 	authz.Protect(http.MethodGet, base, "idp.read")
 	authz.Protect(http.MethodGet, base+"/types", "idp.read")
+	authz.Protect(http.MethodGet, base+"/type-info", "idp.read")
 	authz.Protect(http.MethodPost, base, "idp.create")
 	authz.Protect(http.MethodGet, base+"/:id", "idp.read")
 	authz.Protect(http.MethodPut, base+"/:id", "idp.update")
@@ -72,6 +74,13 @@ func (h *AdminHandler) ListTypes(c *gin.Context) {
 	response.OK(c, DefaultRegistry.Types())
 }
 
+// ListTypeInfo is ListTypes with each type's license requirement, so the UI
+// can mark the types this license cannot create. /types keeps its string[]
+// shape for the shipped frontend.
+func (h *AdminHandler) ListTypeInfo(c *gin.Context) {
+	response.OK(c, h.svc.registry.TypeInfos())
+}
+
 func (h *AdminHandler) Create(c *gin.Context) {
 	var req CreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -80,6 +89,10 @@ func (h *AdminHandler) Create(c *gin.Context) {
 	}
 	idp, err := h.svc.Create(c.Request.Context(), tenantctx.FromContext(c, h.tenantID), &req)
 	if err != nil {
+		if errors.Is(err, ErrLicenseRequired) {
+			feature.Deny(c)
+			return
+		}
 		if errors.Is(err, ErrIDPCodeExists) {
 			response.Error(c, http.StatusConflict, errcode.NumConflict, err.Error(), "")
 			return
@@ -123,6 +136,10 @@ func (h *AdminHandler) Update(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, ErrIDPNotFound) {
 			response.NotFound(c, errcode.NumNotFound, err.Error())
+			return
+		}
+		if errors.Is(err, ErrLicenseRequired) {
+			feature.Deny(c)
 			return
 		}
 		response.BadRequest(c, errcode.NumInvalidInput, err.Error())

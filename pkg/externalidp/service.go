@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/imkerbos/mxid/pkg/crypto"
+	"github.com/imkerbos/mxid/pkg/ee/license"
 	"github.com/imkerbos/mxid/pkg/event"
 	"github.com/imkerbos/mxid/pkg/snowflake"
 	"github.com/imkerbos/mxid/pkg/tenantscope"
@@ -93,13 +94,16 @@ var (
 	ErrIDPNotFound   = errors.New("external idp not found")
 	ErrIDPDisabled   = errors.New("external idp is disabled")
 	ErrIDPCodeExists = errors.New("idp code already exists")
+	// ErrLicenseRequired: the IdP's type was registered as licensed and the
+	// external_idp feature is not active.
+	ErrLicenseRequired = errors.New("provider type requires an Enterprise Edition license")
 )
 
 // Service orchestrates CRUD for external IdPs plus the per-login state cache.
 //
 // State cache: each Authorize() call mints a random opaque token, persists
-// (idp_id, redirect_uri) under it in Redis with a short TTL, and embeds the
-// token as the `state` query parameter. Callback handler retrieves+deletes
+// (idp_id, redirect_uri, connector state) under it in Redis with a short TTL,
+// and embeds the token as the `state` query parameter. Callback handler retrieves+deletes
 // the entry to defeat CSRF.
 type Service struct {
 	repo      Repository
@@ -108,6 +112,9 @@ type Service struct {
 	rdb       *redis.Client
 	eventBus  *event.Bus
 	masterKey *crypto.MasterKey
+	// hasFeature answers license questions; nil means license.Current().
+	// A field so tests can stand in for a signed license.
+	hasFeature func(license.Feature) bool
 }
 
 // NewService builds a Service. registry defaults to DefaultRegistry.
@@ -116,6 +123,24 @@ func NewService(repo Repository, idGen *snowflake.Generator, rdb *redis.Client, 
 		registry = DefaultRegistry
 	}
 	return &Service{repo: repo, registry: registry, idGen: idGen, rdb: rdb, eventBus: eventBus, masterKey: masterKey}
+}
+
+// requireTypeLicense is the single license rule for IdP configuration: a type
+// registered as licensed needs the external_idp feature to be created or
+// enabled. Logins, binds, disabling and deleting deliberately never call it —
+// an IdP set up under a license that later lapsed keeps working.
+func (s *Service) requireTypeLicense(idpType string) error {
+	if !s.registry.RequiresLicense(idpType) {
+		return nil
+	}
+	has := s.hasFeature
+	if has == nil {
+		has = license.Current().Has
+	}
+	if !has(license.FeatureExternalIDP) {
+		return ErrLicenseRequired
+	}
+	return nil
 }
 
 /* ──────────────── Config secret crypto ──────────────── */
@@ -282,6 +307,9 @@ type UpdateRequest struct {
 // config compiles into a Provider so admins get immediate feedback on bad
 // credentials instead of discovering at first login.
 func (s *Service) Create(ctx context.Context, tenantID int64, req *CreateRequest) (*ExternalIDP, error) {
+	if err := s.requireTypeLicense(req.Type); err != nil {
+		return nil, err
+	}
 	if _, err := s.repo.GetByCode(ctx, tenantID, req.Code); err == nil {
 		return nil, ErrIDPCodeExists
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -368,6 +396,14 @@ func (s *Service) Update(ctx context.Context, id int64, req *UpdateRequest) (*Ex
 		idp.Config = datatypes.JSON(raw)
 	}
 	if req.Status != nil {
+		// Type is not patchable (UpdateRequest has no Type), so enabling is the
+		// only update that can need a license. Re-sending "enabled" for a row
+		// that already is enabled changes nothing and stays allowed.
+		if *req.Status == StatusEnabled && idp.Status != StatusEnabled {
+			if err := s.requireTypeLicense(idp.Type); err != nil {
+				return nil, err
+			}
+		}
 		idp.Status = *req.Status
 	}
 	if req.AutoCreate != nil {
@@ -475,8 +511,12 @@ func (s *Service) List(ctx context.Context, tenantID int64, enabledOnly bool) ([
 	return s.repo.List(ctx, tenantID, enabledOnly)
 }
 
-// ListPublic returns the IdPs to expose on the portal login page (status=enabled).
+// ListPublic returns the IdPs to expose on the login pages (status=enabled).
 // The Config field is stripped — secrets must never reach the browser.
+//
+// Rows whose type this binary has no connector for are skipped: their button
+// could only ever fail (e.g. rows an EE install left behind, now served by a
+// CE binary). The admin list still shows them.
 func (s *Service) ListPublic(ctx context.Context, tenantID int64) ([]*ExternalIDP, error) {
 	all, err := s.repo.List(ctx, tenantID, true)
 	if err != nil {
@@ -484,6 +524,9 @@ func (s *Service) ListPublic(ctx context.Context, tenantID int64) ([]*ExternalID
 	}
 	out := make([]*ExternalIDP, 0, len(all))
 	for _, idp := range all {
+		if !s.registry.Has(idp.Type) {
+			continue
+		}
 		clone := *idp
 		clone.Config = datatypes.JSON([]byte("{}"))
 		out = append(out, &clone)
@@ -510,6 +553,22 @@ type stateEntry struct {
 	// anonymous visitor signing in. The callback must never take it from the
 	// query string — it is pinned here at start time and read back from Redis.
 	BindUserID int64 `json:"bind_user_id,omitempty"`
+	// ConnectorState is AuthorizeResponse.ConnectorState, kept server-side
+	// for the matching Exchange.
+	ConnectorState map[string]string `json:"connector_state,omitempty"`
+}
+
+// validConnectorState enforces the AuthorizeResponse.ConnectorState bounds.
+func validConnectorState(cs map[string]string) error {
+	if len(cs) > MaxConnectorStateKeys {
+		return fmt.Errorf("connector state: too many keys")
+	}
+	for k, v := range cs {
+		if k == "" || len(k) > MaxConnectorStateKey || len(v) > MaxConnectorStateValue {
+			return fmt.Errorf("connector state: entry out of bounds")
+		}
+	}
+	return nil
 }
 
 // StartLogin generates an authorize URL for the given IdP code. The caller
@@ -558,21 +617,30 @@ func (s *Service) start(ctx context.Context, tenantID int64, code, redirectURI, 
 		return "", err
 	}
 
+	// Authorize first so its connector state goes into the one state entry;
+	// the URL is only handed out once that entry is stored.
+	auth, err := provider.Authorize(ctx, &AuthorizeRequest{State: state, RedirectURI: redirectURI})
+	if err != nil {
+		return "", err
+	}
+	if err := validConnectorState(auth.ConnectorState); err != nil {
+		return "", err
+	}
+
 	entry := stateEntry{
 		IdpID:          idp.ID,
 		TenantID:       tenantID,
 		RedirectURI:    redirectURI,
 		FinalReturnURL: finalReturnURL,
 		BindUserID:     bindUserID,
+		ConnectorState: auth.ConnectorState,
 	}
-	raw, _ := json.Marshal(entry)
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return "", fmt.Errorf("encode state: %w", err)
+	}
 	if err := s.rdb.Set(ctx, statePrefix+state, raw, stateTTL).Err(); err != nil {
 		return "", fmt.Errorf("persist state: %w", err)
-	}
-
-	auth, err := provider.Authorize(ctx, &AuthorizeRequest{State: state, RedirectURI: redirectURI})
-	if err != nil {
-		return "", err
 	}
 	return auth.URL, nil
 }
@@ -611,9 +679,10 @@ func (s *Service) FinishLogin(ctx context.Context, state, code string) (*Externa
 		return nil, nil, "", 0, err
 	}
 	identity, err := provider.Exchange(ctx, &CallbackRequest{
-		Code:        code,
-		State:       state,
-		RedirectURI: entry.RedirectURI,
+		Code:           code,
+		State:          state,
+		RedirectURI:    entry.RedirectURI,
+		ConnectorState: entry.ConnectorState,
 	})
 	if err != nil {
 		return nil, nil, "", 0, err

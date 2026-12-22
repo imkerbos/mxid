@@ -15,7 +15,8 @@ with a signed license.
 | SMS OTP login | ✅ | ✅ |
 | Step-up MFA (sudo mode for high-risk operations) | ✅ | ✅ |
 | **Single-tenant** (one identity domain per deployment) | ✅ | ✅ |
-| **External IdP login** (social / enterprise SSO) | ❌ | ✅ |
+| **External IdP login — generic OIDC** (any OpenID Connect provider with discovery) | ✅ | ✅ |
+| **External IdP connectors — Lark / Feishu, Teams** | ❌ | ✅ |
 | **Branding / white-label** (logo, colors, login page) | ❌ | ✅ |
 | **Conditional access** (risk signals: new country, impossible travel, unseen device — recorded and audited for password sign-ins that complete without a second factor and for federated sign-ins; **not yet used to force a second factor**) | ❌ | ✅ |
 | **JIT privileged access** (eligibility → request → approval → time-boxed elevation; gated via `conditional_access`) | ❌ | ✅ |
@@ -81,10 +82,11 @@ Two layers of EE gating:
    absent* from it — there is nothing to patch out. The EE binary is built with
    `garble` (symbol + control-flow obfuscation) as a further anti-tamper measure.
    For `external_idp` the split is finer: the framework (`pkg/externalidp` — IdP
-   configuration, upstream login, account binding) ships in CE, while the
-   connector types (Lark / Feishu, Teams) ship only in EE and need the
-   `external_idp` license feature. A CE binary has no connector type, so no
-   external IdP can be configured there yet.
+   configuration, upstream login, account binding) and the generic OIDC
+   connector ship in CE and need no license. The Lark / Feishu and Teams
+   connector types ship only in EE and need the `external_idp` license feature:
+   each connector type is registered as free or licensed, and creating or
+   enabling an IdP of a licensed type without the feature is refused (403).
 
 The license signature is the hard control: it is verified against an embedded
 Ed25519 **public** key, so an operator cannot forge or edit a license. The
@@ -130,9 +132,9 @@ license unlocks them at runtime.
 > **CE image + EE license** unlocks the *runtime-gated* features
 > (`branding` / `conditional_access`), but NOT the
 > code-separated ones. `scim` and `form_fill` do not exist in the CE binary at
-> all; accessing them returns 404. The external-IdP routes do exist in CE, but
-> the CE binary has no connector type, so no external IdP can be configured.
-> EE customers run `mxid-ee`.
+> all; accessing them returns 404. The external-IdP routes do exist in CE, with
+> the generic OIDC connector only; the Lark / Feishu and Teams connectors are not
+> in the CE binary. EE customers run `mxid-ee`.
 
 > **Switching CE → EE** means pulling the `mxid-ee` image. The license is stored
 > in the database and survives the image swap untouched — no re-activation needed.
@@ -167,7 +169,8 @@ reflects only what the running binary actually contains: code-separated features
 running, because their registration happens in `pkg/ee/registry` at `init()` time
 — if the code is absent, the feature is never registered and never listed. For
 `external_idp` it is the EE connector package that registers the key, so a CE
-binary — framework present, no connector type — does not list it.
+binary — framework and generic OIDC present, no licensed connector — does not
+list it.
 Activating an EE license on the CE image does *not* cause `external_idp` to
 appear in `/system/info`.
 
@@ -197,7 +200,8 @@ token being reused across many deployments, issue an **install-bound** license:
 | Apps / orgs / groups / roles / API tokens | unlimited | unlimited |
 | Audit retention | unlimited (default 365d, console-configurable) | unlimited |
 | SMS OTP · step-up MFA | ✅ | ✅ |
-| External IdP · branding · conditional access (incl. JIT privileged access) · SCIM deprovisioning · form-fill SSO | ❌ | ✅ |
+| External IdP via generic OIDC | ✅ | ✅ |
+| Lark / Feishu and Teams IdP connectors · branding · conditional access (incl. JIT privileged access) · SCIM deprovisioning · form-fill SSO | ❌ | ✅ |
 
 | Control | Source | Enforced |
 |---------|--------|----------|
@@ -227,7 +231,10 @@ existing data is grandfathered:
 - No user limit: CE does not cap users, and the lapsed license's `max_users` no
   longer applies. An EE license that sets `max_users` is enforced only while it
   is active.
-- External IdPs configured under EE keep functioning; you can't create new ones.
+- External IdPs configured under EE keep functioning, including signing in and
+  binding through them, and can still be disabled or deleted; you can't create
+  a new Lark / Feishu or Teams IdP or enable a disabled one. Generic OIDC IdPs
+  are not licensed and are unaffected.
   Applied branding stays; you can't edit it.
 
 Renew by pasting a fresh token in the console — the features return instantly.

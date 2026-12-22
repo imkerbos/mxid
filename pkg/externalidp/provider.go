@@ -31,7 +31,20 @@ type AuthorizeRequest struct {
 // with the form-post style yet.
 type AuthorizeResponse struct {
 	URL string
+	// ConnectorState is per-login data the connector needs back at Exchange
+	// (an OIDC nonce, a PKCE verifier). The service keeps it inside the
+	// server-side state entry, never in the browser. Bounded by
+	// MaxConnectorStateKeys / MaxConnectorStateValue; nil for most connectors.
+	ConnectorState map[string]string
 }
+
+// Bounds on AuthorizeResponse.ConnectorState. A connector that needs more is
+// a design problem, not a reason to grow the Redis entry.
+const (
+	MaxConnectorStateKeys  = 4
+	MaxConnectorStateKey   = 32
+	MaxConnectorStateValue = 256
+)
 
 // CallbackRequest is the data the gateway extracts from the IdP's callback
 // query string and hands to the provider for token exchange.
@@ -39,6 +52,10 @@ type CallbackRequest struct {
 	Code        string
 	State       string
 	RedirectURI string
+	// ConnectorState is what this connector's Authorize returned for the same
+	// login, read back from the single-use state entry. Empty when it
+	// returned none.
+	ConnectorState map[string]string
 }
 
 // ExternalIdentity is the normalised user profile returned by Provider.Exchange.
