@@ -33,7 +33,7 @@ MXID 是自托管、单租户的企业级 IAM 平台,面向商业级部署设计
 Keycloak / Auth0 / Okta / TopIAM。采用**开源核心(open core)**:社区版完整可用、
 AGPL 授权;企业版通过签名 license 解锁外部 IdP 登录、品牌定制等。
 
-> **v1.8.0** —— 最新稳定版。更新日志见 [releases](https://github.com/imkerbos/mxid/releases)。:tada:
+> **v1.18.2** —— 最新稳定版。更新日志见 [releases](https://github.com/imkerbos/mxid/releases)。:tada:
 
 <div align="center">
 
@@ -163,7 +163,7 @@ MXID 采用**开源核心**。社区版免费、完整可用;企业版通过 Ed2
 | 密码登录 + 策略(强度 / 历史 / 锁定 / 验证码) | ✅ | ✅ |
 | TOTP MFA + 恢复码 | ✅ | ✅ |
 | 邮件魔法链接(免密) | ✅ | ✅ |
-| 外部 IdP 登录(Lark / 飞书 / Teams) | ❌ | ✅ |
+| 外部 IdP 登录(GitHub / Lark(飞书)/ Teams) | ❌ | ✅ |
 | 短信 OTP 登录 | ✅ | ✅ |
 | Step-up MFA(sudo 模式) | ✅ | ✅ |
 | 条件访问 / 风险准入 —— 对未经第二因素的口令登录和外部身份源登录采集风险信号(陌生国家、不可能的行程、未知设备);门控 JIT 临时提权(自助申请、限时提权 + 审批)。信号只做记录和审计,**尚未用于强制二次验证** | ❌ | ✅ |

@@ -35,7 +35,7 @@ TopIAM. It ships as **open core**: a fully usable Community Edition under AGPL,
 plus an Enterprise Edition that unlocks external IdP login, white-label branding
 and more via a signed license.
 
-> **v1.8.0** — latest stable release. See the [releases](https://github.com/imkerbos/mxid/releases) for the changelog. :tada:
+> **v1.18.2** — latest stable release. See the [releases](https://github.com/imkerbos/mxid/releases) for the changelog. :tada:
 
 <div align="center">
 
@@ -170,7 +170,7 @@ activation and limits: **[docs/EDITIONS.md](docs/EDITIONS.md)**.
 | Password login + policy (strength / history / lockout / captcha) | ✅ | ✅ |
 | TOTP MFA + recovery codes | ✅ | ✅ |
 | Magic-link (passwordless) | ✅ | ✅ |
-| External IdP login (Lark / Feishu / Teams) | ❌ | ✅ |
+| External IdP login (GitHub / Lark (Feishu) / Teams) | ❌ | ✅ |
 | SMS OTP login | ✅ | ✅ |
 | Step-up MFA (sudo mode) | ✅ | ✅ |
 | Conditional / risk-based access — risk signals (new country, impossible travel, unseen device) recorded for password sign-ins that complete without a second factor and for federated sign-ins; gates JIT privileged access (self-service time-bound elevation with approvals). Signals are recorded and audited, **not yet used to force a second factor** | ❌ | ✅ |
