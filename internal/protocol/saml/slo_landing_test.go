@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
+	"gorm.io/gorm"
 
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
 	"github.com/imkerbos/mxid/pkg/urlswap"
@@ -47,7 +48,8 @@ func codeOnlyApps(t *testing.T, cfgs map[string]map[string]any) resolver.AppReso
 		id++
 		apps[code] = &resolver.AppConfig{ID: id, TenantID: 1, Protocol: "saml", Code: code, Status: 1, ProtocolConfig: raw}
 	}
-	errNoApp := errors.New("no such app")
+	// What the repository returns for a missing row.
+	errNoApp := fmt.Errorf("get app by code: %w", gorm.ErrRecordNotFound)
 	idpCert := testSigningCert(t, 1)
 	return resolver.NewAppResolver(
 		func(_ context.Context, _ int64, code string) (*resolver.AppConfig, error) {

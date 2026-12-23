@@ -7,9 +7,10 @@ import (
 )
 
 // The redirect-binding signature is recomputed over the raw bytes selected by
-// parseRawRedirectParam, but the handlers that act on the message read it with
-// c.Query(), which decodes parameter NAMES. If those two can select different
-// occurrences, the signature covers bytes nobody acts on.
+// parseRawRedirectParam, but the handlers that acted on the message read it with
+// c.Query(), which decodes parameter NAMES. If those two could select different
+// occurrences, the signature covered bytes nobody acted on. SLO now uses only
+// the verified values, and a repeated name is refused either way.
 //
 // Measured before the fix:
 //
@@ -26,8 +27,8 @@ import (
 // selects must be what the handler would act on.
 func assertAgreesWithHandler(t *testing.T, rawQuery, key string) {
 	t.Helper()
-	verified, ok := parseRawRedirectParam(rawQuery, key)
-	if !ok {
+	verified, ok, err := parseRawRedirectParam(rawQuery, key)
+	if !ok || err != nil {
 		return // refusing outright is a safe outcome; the divergence is what is not
 	}
 	decoded, err := url.QueryUnescape(verified)
@@ -53,7 +54,7 @@ func mustParseQuery(t *testing.T, raw string) url.Values {
 func TestParseRawRedirectParam_RejectsAnEncodedNameAlias(t *testing.T) {
 	const q = "SAMLReque%73t=ATTACKER&SAMLRequest=SIGNED&SigAlg=alg&Signature=c2ln"
 
-	if got, ok := parseRawRedirectParam(q, "SAMLRequest"); ok {
+	if got, _, err := parseRawRedirectParam(q, "SAMLRequest"); err == nil {
 		t.Fatalf("accepted a query carrying SAMLRequest twice (once percent-encoded) and returned %q; "+
 			"the handler would act on the other copy", got)
 	}
@@ -63,7 +64,7 @@ func TestParseRawRedirectParam_RejectsAnEncodedNameAlias(t *testing.T) {
 func TestParseRawRedirectParam_RejectsPlainDuplicates(t *testing.T) {
 	const q = "SAMLRequest=FIRST&SAMLRequest=SECOND&SigAlg=alg"
 
-	if got, ok := parseRawRedirectParam(q, "SAMLRequest"); ok {
+	if got, _, err := parseRawRedirectParam(q, "SAMLRequest"); err == nil {
 		t.Fatalf("accepted a duplicated SAMLRequest and returned %q; which copy is authoritative "+
 			"is precisely the ambiguity being exploited", got)
 	}
@@ -79,8 +80,8 @@ func TestParseRawRedirectParam_StillSelectsWhatTheHandlerUses(t *testing.T) {
 		"relay state with plus":    "SAMLRequest=a%2Bb&RelayState=x+y&SigAlg=alg&Signature=c2ln",
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, ok := parseRawRedirectParam(q, "SAMLRequest")
-			if !ok {
+			got, ok, err := parseRawRedirectParam(q, "SAMLRequest")
+			if !ok || err != nil {
 				t.Fatal("a well-formed query must still yield its SAMLRequest")
 			}
 			// The raw bytes must survive: the signature is computed over them.

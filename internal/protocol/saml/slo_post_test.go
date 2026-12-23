@@ -367,21 +367,17 @@ func TestSLOPost_UnusableRegisteredCertificateFailsClosed(t *testing.T) {
 	}
 }
 
-// What verification returns is what the handler acts on, so it must be the
-// signed content and nothing else of the posted document.
+// What verification returns is what the handler acts on, so it must come from
+// the signed content and nothing else of the posted document.
 func TestVerifyPostSignatureReturnsTheSignedContent(t *testing.T) {
 	sp := newTestCert(t)
-	xml := "<!-- outside -->" + elXML(t, signEl(t, logoutRequestEl("req-7", sloSPEntityID), sp))
-	encoded, err := verifyPostSignature(b64(xml), sp.certPEM)
+	xml := "<!-- outside -->" + elXML(t, signEl(t, logoutRequestEl("req-7", sloSPEntityID), sp)) + `<LogoutRequest ID="evil"/>`
+	got, err := verifyPostSignature(b64(xml), sp.certPEM)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s := string(got); strings.Contains(s, "Signature") || strings.Contains(s, "outside") || !strings.Contains(s, `ID="req-7"`) {
-		t.Fatalf("not the signed content: %s", s)
+	if want := (samlRequestHead{ID: "req-7", Issuer: sloSPEntityID}); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
 

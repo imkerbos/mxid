@@ -20,22 +20,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or phone the identity provider reports already belongs to a disabled or locked
   account.
 - SAML sign-out requests sent by POST are now verified like those sent by
-  redirect, when the app has a signing certificate. A request with a missing or
-  invalid signature is refused and changes nothing. **Upgrade note:** an SP
+  redirect, when the app has a signing certificate. On both, the request must
+  also name the app's own entity ID as its issuer, a redirect may carry each
+  SAML parameter only once, and the server acts only on the values it verified.
+  A request that fails is refused and changes nothing. **Upgrade note:** an SP
   whose app has a certificate on file and which sends sign-out requests by POST
   must sign them: an XML signature by that certificate, which must not have
   expired, with RSA-SHA256, a SHA-256 digest and exclusive canonicalization. If
   such an SP cannot sign, remove its certificate from the app — unless the app
-  encrypts assertions, which needs it. Apps without a certificate behave as
-  before.
-- In release mode the server refuses to start when `server.portal_url` points
-  at localhost or a loopback address, as it already did for the issuer, and the
-  external URLs setting refuses such a portal URL. **Upgrade note:** a release
-  deployment stops starting if it sets `MXID_SERVER_PORTAL_URL` to localhost, or
-  never sets it and runs on the localhost value of `configs/config.yaml` (the
-  production config is not loaded). Set the variable to the portal's public URL;
-  the shipped Compose file and Helm chart already do. A localhost portal URL
-  already saved in the console settings is not detected; correct it there.
+  encrypts assertions, which needs it. For either method, check that the entity
+  ID on file is exactly the one the SP sends. Apps without a certificate behave
+  as before.
+- A SAML sign-out request is now refused, and the user stays signed in, when the
+  server cannot look up the app or cannot read the app's SAML settings.
+  **Upgrade note:** settings holding a value of the wrong type, such as text
+  where a number belongs, are unreadable in this sense; saving the app with the
+  value corrected fixes it.
+- Saving a SAML app now refuses an SP certificate (`sp_cert`) that is not a valid
+  certificate, whether or not assertions are encrypted. **Upgrade note:** an app
+  already holding such a value must have it corrected or removed before its other
+  SAML settings can be changed.
+- SAML sign-in and sign-out requests are limited to 64 KB of XML, however they
+  are compressed, and a document type declaration is refused wherever it stands.
+- A SAML sign-out return address (`RelayState`) with a user name in front of the
+  host is no longer followed; the portal opens instead.
+- In release mode the issuer, portal and console URLs can no longer be localhost
+  or a loopback address: the server refuses to start on such an issuer or
+  `server.portal_url`, and the external URLs setting refuses all three. Each must
+  be an absolute `http(s)` URL. The replacement of a localhost URL's host by the
+  one in the request, meant for development, is now off in release mode.
+  **Upgrade note:** a release deployment stops starting if its issuer or portal
+  URL has no `http://` or `https://` in front, if it sets `MXID_SERVER_PORTAL_URL`
+  to localhost, or if it never sets it and runs on the localhost value of
+  `configs/config.yaml` (the production config is not loaded). Set the variable to
+  the portal's public URL; the shipped Compose file and Helm chart already do. A
+  localhost URL already saved in the console's external URLs setting does not stop
+  the server, but is now used as it is: sign-in redirects lead to that localhost
+  address, which browsers elsewhere cannot open, and SAML and CAS publish it as
+  their address. Before upgrading, open the setting and enter the public URLs, or
+  clear them to use the server configuration.
 - Changing a user's e-mail address in the console now clears its verified mark,
   as changing one's own address in the portal does, so OIDC `email_verified` is
   true only for an address its holder confirmed. Changing only upper or lower

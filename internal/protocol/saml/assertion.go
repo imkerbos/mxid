@@ -3,6 +3,7 @@ package saml
 import (
 	"bytes"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
@@ -35,4 +36,15 @@ func pemCertBytes(certPEM string) ([]byte, error) {
 		return nil, fmt.Errorf("not a PEM certificate and not base64: %w", err)
 	}
 	return der, nil
+}
+
+// ValidateSPCert checks an sp_cert the way the handlers read it: a PEM block, or
+// its base64 body alone, holding an X.509 certificate.
+func ValidateSPCert(certPEM string) error {
+	der, err := pemCertBytes(certPEM)
+	if err != nil {
+		return err
+	}
+	_, err = x509.ParseCertificate(der)
+	return err
 }

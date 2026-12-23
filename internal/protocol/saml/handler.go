@@ -1,18 +1,14 @@
 package saml
 
 import (
-	"bytes"
-	"compress/flate"
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
+	"github.com/imkerbos/mxid/pkg/dberr"
 	"github.com/imkerbos/mxid/pkg/errcode"
 	"github.com/imkerbos/mxid/pkg/response"
 	"github.com/imkerbos/mxid/pkg/ssoflow"
@@ -490,6 +487,18 @@ func (h *Handler) emitCrewjamResponse(c *gin.Context, appCode string, appID, use
 
 	var req *crewjam.IdpAuthnRequest
 	if requestID != "" && hasRawRequest {
+		// ssoRedirect/ssoPost bounded the blob already; /resume, which has no use
+		// for one, did not. The library's own limit is far looser.
+		raw := c.Query("SAMLRequest")
+		if c.Request.Method == http.MethodPost {
+			raw = c.PostForm("SAMLRequest")
+		}
+		if _, err := extractRequestID(raw); err != nil {
+			h.logger.Warn("saml sso: decode SAMLRequest failed",
+				zap.String("app_code", appCode), zap.Int64("app_id", appID), zap.Error(err))
+			response.BadRequest(c, errcode.NumBadRequest, "invalid SAMLRequest")
+			return
+		}
 		// SP-initiated with the AuthnRequest in hand: parse + validate it.
 		req, err = crewjam.NewIdpAuthnRequest(idp, c.Request)
 		if err != nil {
@@ -609,6 +618,14 @@ func (h *Handler) idpInitiatedSSO(c *gin.Context, appCode, relayState string) {
 	h.processSSO(c, appCode, "", relayState)
 }
 
+// errSLOUnavailable marks a LogoutRequest that could not be judged because the
+// app lookup failed, errSLOConfig one whose app has an unreadable config. Both
+// are faults on this side, not the sender's.
+var (
+	errSLOUnavailable = errors.New("app lookup failed")
+	errSLOConfig      = errors.New("app protocol_config cannot be parsed")
+)
+
 // slo handles Single Logout.
 //
 // Open-redirect hardening: RelayState is attacker-controlled, so it is followed
@@ -616,15 +633,14 @@ func (h *Handler) idpInitiatedSSO(c *gin.Context, appCode, relayState string) {
 // the app this endpoint belongs to, AND it shares scheme and host with that
 // app's registered SLO or ACS URL. Everything else lands on the portal.
 func (h *Handler) slo(c *gin.Context) {
-	// Authenticate an SP-initiated LogoutRequest BEFORE tearing down the SSO
-	// session or emitting a signed LogoutResponse. When the SP has a signing
-	// cert on file, a valid signature is mandatory on both bindings — a
-	// forged/unsigned LogoutRequest must not log the user out (logout CSRF) or
-	// elicit a signed LogoutResponse we could be tricked into reflecting.
+	// A LogoutRequest is authenticated BEFORE the SSO session is torn down or a
+	// signed LogoutResponse is emitted: when the SP has a signing cert on file, a
+	// request that does not verify changes nothing. This is not logout-CSRF
+	// protection. A call without a SAMLRequest, or for an SP without a cert,
+	// ends the session on the cookie alone.
 	req, err := h.logoutRequest(c)
 	if err != nil {
-		h.logger.Warn("saml slo: LogoutRequest refused", zap.String("app_code", c.Param("app_code")), zap.Error(err))
-		response.BadRequest(c, errcode.NumSignatureFailed, "invalid LogoutRequest signature")
+		h.refuseSLO(c, err)
 		return
 	}
 
@@ -636,25 +652,18 @@ func (h *Handler) slo(c *gin.Context) {
 		c.SetCookie("mxid_proto_sid", "", -1, "/", "", false, true)
 	}
 
-	relayState := c.Query("RelayState")
-	// A verified query signature covers the query's RelayState, or its absence;
-	// one in the body next to it is nobody's.
-	if relayState == "" && (req == nil || !req.querySigned) {
-		relayState = c.PostForm("RelayState")
-	}
-
 	// SP-initiated SLO: a LogoutRequest is present. Answer with a signed
 	// SAML LogoutResponse posted to the SP's SLS (HTTP-Redirect binding) so
 	// the SP completes its own logout instead of hanging on the request.
-	if redirectURL, ok := h.sloResponseRedirect(c, req, relayState); ok {
+	if redirectURL, ok := h.sloResponseRedirect(c, req); ok {
 		c.Redirect(http.StatusFound, redirectURL)
 		return
 	}
 
-	// IdP-initiated / plain logout, or an SP with no SLO URL. Honour a safe
-	// RelayState redirect, else land on the portal.
-	if relayState != "" && h.isAllowedSLORedirect(req, relayState) {
-		c.Redirect(http.StatusFound, relayState)
+	// An SP with no SLO URL. Honour a safe RelayState redirect, else, as for a
+	// plain logout, land on the portal.
+	if h.isAllowedSLORedirect(req) {
+		c.Redirect(http.StatusFound, req.relayState)
 		return
 	}
 
@@ -666,73 +675,141 @@ func (h *Handler) slo(c *gin.Context) {
 	response.OK(c, gin.H{"message": "logged out"})
 }
 
-// sloRequest is the LogoutRequest an SLO call acts on. The app and the message
-// fields are read once, here, so that what was authenticated is what is used.
-type sloRequest struct {
-	app    *resolver.AppConfig
-	cfg    *SAMLConfig
-	id     string // empty when the message has none or cannot be parsed
-	issuer string // same
-	// querySigned: authenticated by a redirect-binding signature, which covers
-	// the query string only.
-	querySigned bool
+// refuseSLO answers an SLO call that must not change anything.
+func (h *Handler) refuseSLO(c *gin.Context, err error) {
+	appCode := zap.String("app_code", c.Param("app_code"))
+	switch {
+	case errors.Is(err, errSLOUnavailable):
+		h.logger.Error("saml slo: resolve app failed", appCode, zap.Error(err))
+		response.Error(c, http.StatusServiceUnavailable, errcode.NumDependencyDown, "service temporarily unavailable", "")
+	case errors.Is(err, errSLOConfig):
+		h.logger.Error("saml slo: LogoutRequest refused", appCode, zap.Error(err))
+		response.InternalError(c, "")
+	default:
+		h.logger.Warn("saml slo: LogoutRequest refused", appCode, zap.Error(err))
+		response.BadRequest(c, errcode.NumSignatureFailed, "invalid LogoutRequest signature")
+	}
 }
 
-// logoutRequest returns the request's LogoutRequest, authenticated when the SP
-// has a signing cert on file; a missing or invalid signature is then an error.
-// An SP without a cert has nothing to verify against and is let through (legacy
-// SPs that don't sign logout). It returns nil when there is no LogoutRequest,
-// the app is unknown or the payload is unusable: a plain logout, which neither
-// answers the SP nor follows a RelayState.
+// sloRequest is the LogoutRequest an SLO call acts on. Everything taken from the
+// message is read once, on the way in, so that what was authenticated is what is
+// used: past logoutRequest nothing reads the query or the body.
+type sloRequest struct {
+	app *resolver.AppConfig
+	cfg *SAMLConfig
+	samlRequestHead
+	// relayState is covered by the signature on the redirect binding only. On
+	// HTTP-POST SAML leaves it unsigned (saml-bindings §3.5.3).
+	relayState string
+}
+
+// logoutRequest returns the call's LogoutRequest, authenticated when the SP has
+// a signing cert on file: the signature must verify and the Issuer must be the
+// SP's own entity ID. An SP without a cert has nothing to verify against and is
+// let through (legacy SPs that don't sign logout). It returns nil when there is
+// no LogoutRequest, the app does not exist or, without a cert, the payload is
+// unusable: a plain logout, which neither answers the SP nor follows a
+// RelayState.
 func (h *Handler) logoutRequest(c *gin.Context) (*sloRequest, error) {
 	query, body := c.Query("SAMLRequest"), c.PostForm("SAMLRequest")
+	// Any copy counts here, or an empty first one would hide the others.
+	if body == "" && strings.Join(c.QueryArray("SAMLRequest"), "") == "" {
+		return nil, nil
+	}
+	app, err := h.appRes.GetApp(c.Request.Context(), c.Param("app_code"))
+	if err != nil && !dberr.IsNotFound(err) {
+		return nil, fmt.Errorf("%w: %w", errSLOUnavailable, err)
+	}
+	if err != nil || app == nil {
+		h.logger.Warn("saml slo: unknown app", zap.String("app_code", c.Param("app_code")))
+		return nil, nil
+	}
+	cfg, err := decodeSAMLConfig(app.ProtocolConfig)
+	if err != nil {
+		// Without its config there is no telling whether the SP has a cert.
+		return nil, fmt.Errorf("%w: %w", errSLOConfig, err)
+	}
+
+	req := &sloRequest{app: app, cfg: cfg}
+	if cfg.SPCert != "" {
+		req.samlRequestHead, req.relayState, err = authenticateLogout(c, query, body, cfg)
+		if err != nil {
+			return nil, err
+		}
+		return req, nil
+	}
+
 	encoded := query
 	if encoded == "" {
 		encoded = body
 	}
-	if encoded == "" {
+	xmlBytes, err := decodeSAMLRequest(encoded)
+	if err != nil {
 		return nil, nil
 	}
-	app, err := h.appRes.GetApp(c.Request.Context(), c.Param("app_code"))
-	if err != nil || app == nil {
-		h.logger.Warn("saml slo: resolve app failed", zap.String("app_code", c.Param("app_code")), zap.Error(err))
+	if req.samlRequestHead, err = parseSAMLRequestHead(xmlBytes); err != nil {
 		return nil, nil
 	}
-	req := &sloRequest{app: app, cfg: h.parseSAMLConfig(app.ProtocolConfig)}
-	sizeErr := checkLogoutRequestSize(encoded)
+	req.relayState = firstRelayState(c)
+	return req, nil
+}
 
+// authenticateLogout verifies a LogoutRequest from an SP with a cert on file and
+// returns what the handler may use of it.
+func authenticateLogout(c *gin.Context, query, body string, cfg *SAMLConfig) (head samlRequestHead, relayState string, err error) {
+	rawQuery := c.Request.URL.RawQuery
 	switch {
-	case req.cfg.SPCert == "":
-		if sizeErr != nil {
-			return nil, nil
-		}
-	case sizeErr != nil:
-		return nil, sizeErr
 	case query != "" && body != "" && query != body:
 		// Which one counts is exactly the ambiguity an attacker would use.
-		return nil, errors.New("different SAMLRequest in query and body")
+		return samlRequestHead{}, "", errors.New("different SAMLRequest in query and body")
 	case query != "":
-		if err := verifyRedirectSignature(c.Request.URL.RawQuery, req.cfg.SPCert); err != nil {
-			return nil, err
+		verified, err := verifyRedirectSignature(rawQuery, cfg.SPCert)
+		if err != nil {
+			return samlRequestHead{}, "", err
 		}
-		req.querySigned = true
+		xmlBytes, err := decodeSAMLRequest(verified.samlRequest)
+		if err != nil {
+			return samlRequestHead{}, "", err
+		}
+		if head, err = parseSAMLRequestHead(xmlBytes); err != nil {
+			// The cause quotes the message, and this error is logged.
+			return samlRequestHead{}, "", errors.New("signed LogoutRequest is not usable XML")
+		}
+		relayState = verified.relayState
 	default:
-		if encoded, err = verifyPostSignature(body, req.cfg.SPCert); err != nil {
-			return nil, err
+		// A query with a repeated parameter may be a redirect-binding message
+		// whose SAMLRequest hides behind an empty copy.
+		for _, key := range redirectParams {
+			if _, _, err := parseRawRedirectParam(rawQuery, key); err != nil {
+				return samlRequestHead{}, "", err
+			}
 		}
+		if head, err = verifyPostSignature(body, cfg.SPCert); err != nil {
+			return samlRequestHead{}, "", err
+		}
+		relayState = firstRelayState(c)
 	}
+	// The key alone does not name the sender: one cert may serve several SPs.
+	if head.Issuer == "" || head.Issuer != cfg.SPEntityID {
+		return samlRequestHead{}, "", errors.New("Issuer is not the SP's entity ID")
+	}
+	return head, relayState, nil
+}
 
-	req.id, _ = extractRequestID(encoded)
-	req.issuer, _ = extractRequestIssuer(encoded)
-	return req, nil
+// firstRelayState reads a RelayState that no signature covers.
+func firstRelayState(c *gin.Context) string {
+	if rs := c.Query("RelayState"); rs != "" {
+		return rs
+	}
+	return c.PostForm("RelayState")
 }
 
 // sloResponseRedirect builds the SP SLS redirect URL carrying a signed SAML
 // LogoutResponse for an SP-initiated SLO. Returns ("", false) when there is no
 // LogoutRequest to answer, or the SP / signing material can't be resolved — the
 // caller then falls back to a plain logout.
-func (h *Handler) sloResponseRedirect(c *gin.Context, req *sloRequest, relayState string) (string, bool) {
-	if req == nil || req.id == "" || req.cfg.SLOURL == "" {
+func (h *Handler) sloResponseRedirect(c *gin.Context, req *sloRequest) (string, bool) {
+	if req == nil || req.ID == "" || req.cfg.SLOURL == "" {
 		return "", false
 	}
 
@@ -742,7 +819,7 @@ func (h *Handler) sloResponseRedirect(c *gin.Context, req *sloRequest, relayStat
 	}
 
 	issuer := h.resolveURLs(c.Request.Context(), c.Request.Host).Issuer
-	redirectURL, err := buildLogoutResponseRedirect(req.cfg.SLOURL, issuer, req.id, relayState, key)
+	redirectURL, err := buildLogoutResponseRedirect(req.cfg.SLOURL, issuer, req.ID, req.relayState, key)
 	if err != nil {
 		return "", false
 	}
@@ -751,17 +828,16 @@ func (h *Handler) sloResponseRedirect(c *gin.Context, req *sloRequest, relayStat
 
 // isAllowedSLORedirect runs the RelayState check described on slo(). req has
 // already passed authentication where the SP has a cert on file.
-func (h *Handler) isAllowedSLORedirect(req *sloRequest, relayState string) bool {
-	target, err := url.Parse(relayState)
-	if err != nil || !isSafeSLORedirect(relayState) {
-		return false
-	}
-
+func (h *Handler) isAllowedSLORedirect(req *sloRequest) bool {
 	// FAIL-CLOSED: without a LogoutRequest issued by this app there is nothing
 	// to bind RelayState to — an attacker could otherwise just omit the
 	// SAMLRequest (plain GET /slo?RelayState=https://evil), or send another
 	// app's.
-	if req == nil || req.issuer == "" || req.issuer != req.cfg.SPEntityID {
+	if req == nil || req.Issuer == "" || req.Issuer != req.cfg.SPEntityID {
+		return false
+	}
+	target, err := url.Parse(req.relayState)
+	if err != nil || !isSafeSLORedirect(req.relayState) {
 		return false
 	}
 
@@ -781,35 +857,6 @@ func (h *Handler) isAllowedSLORedirect(req *sloRequest, relayState string) bool 
 	return false
 }
 
-// extractRequestIssuer decodes a SAML LogoutRequest / AuthnRequest and
-// returns the saml:Issuer string. Same encoding sandwich as
-// extractRequestID — pulls a different element. Returns empty when the
-// payload does not carry an issuer.
-func extractRequestIssuer(encoded string) (string, error) {
-	decoded, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		if decoded, err = base64.RawStdEncoding.DecodeString(encoded); err != nil {
-			if decoded, err = base64.URLEncoding.DecodeString(encoded); err != nil {
-				if decoded, err = base64.RawURLEncoding.DecodeString(encoded); err != nil {
-					return "", fmt.Errorf("decode SAMLRequest base64: %w", err)
-				}
-			}
-		}
-	}
-	xmlBytes := decoded
-	if inflated, ierr := io.ReadAll(flate.NewReader(bytes.NewReader(decoded))); ierr == nil && len(inflated) > 0 {
-		xmlBytes = inflated
-	}
-	type request struct {
-		Issuer string `xml:"Issuer"`
-	}
-	var req request
-	if err := safeXMLDecode(xmlBytes, &req); err != nil {
-		return "", fmt.Errorf("parse LogoutRequest: %w", err)
-	}
-	return strings.TrimSpace(req.Issuer), nil
-}
-
 // isSafeSLORedirect rejects schemes / shapes that turn the SLO endpoint
 // into an open-redirect oracle. Shape only: that the target belongs to the SP
 // is isAllowedSLORedirect's job.
@@ -819,6 +866,10 @@ func isSafeSLORedirect(raw string) bool {
 		return false
 	}
 	if u.Fragment != "" || strings.Contains(raw, "#") {
+		return false
+	}
+	// "https://evil.example@sp.example.com/" reads as another host.
+	if u.User != nil {
 		return false
 	}
 	switch u.Scheme {
@@ -833,11 +884,20 @@ func isSafeSLORedirect(raw string) bool {
 
 // Helper methods
 
-func (h *Handler) parseSAMLConfig(raw json.RawMessage) *SAMLConfig {
+// decodeSAMLConfig applies a stored protocol_config over the defaults. On error
+// the returned config still holds every key that could be read.
+func decodeSAMLConfig(raw json.RawMessage) (*SAMLConfig, error) {
 	cfg := Defaults()
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, cfg)
+	if len(raw) == 0 {
+		return cfg, nil
 	}
+	return cfg, json.Unmarshal(raw, cfg)
+}
+
+// parseSAMLConfig is decodeSAMLConfig for sign-in and metadata, which carry on
+// with the keys that could be read.
+func (h *Handler) parseSAMLConfig(raw json.RawMessage) *SAMLConfig {
+	cfg, _ := decodeSAMLConfig(raw)
 	return cfg
 }
 
@@ -921,45 +981,17 @@ func (h *Handler) redirectToLogin(c *gin.Context, appCode, requestID, relayState
 }
 
 // extractRequestID decodes a SAMLRequest and extracts the ID attribute.
-//
-// Encoding sandwich per SAML 2.0 bindings (§3.4.4.1 for HTTP-Redirect,
-// §3.5.4 for HTTP-POST):
-//
-//	HTTP-Redirect: DEFLATE → base64 → URL-encode
-//	HTTP-POST:     base64 → form-encode (no DEFLATE)
-//
-// We try multiple base64 alphabets (std + URL + raw) so a buggy SP that
-// chose the wrong variant still works. After base64-decode we attempt
-// DEFLATE inflate; if it fails we treat the bytes as the raw XML (POST
-// binding path) and parse directly.
 func extractRequestID(encoded string) (string, error) {
-	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	xmlBytes, err := decodeSAMLRequest(encoded)
 	if err != nil {
-		if decoded, err = base64.RawStdEncoding.DecodeString(encoded); err != nil {
-			if decoded, err = base64.URLEncoding.DecodeString(encoded); err != nil {
-				if decoded, err = base64.RawURLEncoding.DecodeString(encoded); err != nil {
-					return "", fmt.Errorf("decode SAMLRequest base64: %w", err)
-				}
-			}
-		}
+		return "", err
 	}
-
-	// Try DEFLATE inflate (HTTP-Redirect). flate.NewReader expects raw
-	// deflate stream with no zlib wrapper — exactly what SAML 2.0 specifies.
-	xmlBytes := decoded
-	if inflated, ierr := io.ReadAll(flate.NewReader(bytes.NewReader(decoded))); ierr == nil && len(inflated) > 0 {
-		xmlBytes = inflated
-	}
-
-	type AuthnRequest struct {
-		ID string `xml:"ID,attr"`
-	}
-	var req AuthnRequest
-	if err := safeXMLDecode(xmlBytes, &req); err != nil {
+	head, err := parseSAMLRequestHead(xmlBytes)
+	if err != nil {
 		return "", fmt.Errorf("parse AuthnRequest: %w", err)
 	}
-	if req.ID == "" {
+	if head.ID == "" {
 		return "", fmt.Errorf("AuthnRequest missing ID attribute")
 	}
-	return req.ID, nil
+	return head.ID, nil
 }

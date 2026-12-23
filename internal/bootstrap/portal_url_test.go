@@ -5,9 +5,8 @@ import (
 	"testing"
 )
 
-// A localhost portal URL is the condition under which
-// urlswap.SwapLocalhostHost substitutes the request's Host header, so in
-// release it would send login redirects wherever that header says.
+// Every login redirect is built on the portal URL; a localhost one is a
+// development value that reaches no user.
 
 func TestValidateSecrets_ReleaseRejectsALocalhostPortal(t *testing.T) {
 	t.Setenv("MXID_ISSUER", "")
@@ -20,6 +19,13 @@ func TestValidateSecrets_ReleaseRejectsALocalhostPortal(t *testing.T) {
 		"IPv6, no port":       "http://[::1]/",
 		"no scheme":           "localhost:3501",
 		"surrounding space":   " http://localhost:3501 ",
+		"scheme-relative":     "//localhost:3501",
+		"IPv4-mapped IPv6":    "http://[::ffff:127.0.0.1]:3501",
+		"other loopback":      "http://127.0.0.2:3501",
+		// Not localhost, but not a URL a browser can be sent to either.
+		"public, no scheme": "id.example.com",
+		"relative":          "/portal",
+		"blank":             "  ",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := releaseConfigWithGoodIssuer()

@@ -442,6 +442,9 @@ func LoadConfig(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("config secrets: %w", err)
 	}
 
+	// Set here, with the mode in hand and before anything can serve a request.
+	urlswap.AllowLocalhostSwap(!cfg.Server.IsRelease())
+
 	return &cfg, nil
 }
 
@@ -493,7 +496,8 @@ var leakedDevKEKs = map[string]struct{}{
 //     (the default)
 //   - session.cookie_secure is true (cookies must be Secure over the
 //     public internet)
-//   - the effective issuer and, when set, server.portal_url are not localhost
+//   - the effective issuer and, when set, server.portal_url are absolute
+//     http(s) URLs and not localhost
 //
 // Debug mode allows the placeholders so `make dev` keeps working.
 func (c *Config) validateSecrets() error {
@@ -536,18 +540,14 @@ func (c *Config) validateSecrets() error {
 	// the field alone left the override unguarded: the dev compose file carries
 	// MXID_ISSUER=${MXID_ISSUER:-http://localhost:3500}, and a deployment
 	// derived from it keeps a localhost issuer in release however carefully
-	// MXID_SERVER_ISSUER_URL was set. That is not merely a wrong issuer — a
-	// localhost base is what makes urlswap.SwapLocalhostHost substitute the
-	// request's Host header, handing SAML EntityID and CAS service URLs to
-	// whoever sets that header.
-	iss := strings.TrimSpace(c.Server.ResolveBootIssuer(os.Getenv("MXID_ISSUER")))
-	if iss == "" || strings.Contains(iss, "localhost") || strings.Contains(iss, "127.0.0.1") {
-		return fmt.Errorf("the effective issuer must be an externally-reachable URL in release mode (not empty/localhost); set MXID_SERVER_ISSUER_URL, and unset MXID_ISSUER if it is carrying a localhost value from a dev compose file")
+	// MXID_SERVER_ISSUER_URL was set.
+	if !urlswap.AllowedInRelease(c.Server.ResolveBootIssuer(os.Getenv("MXID_ISSUER"))) {
+		return fmt.Errorf("the effective issuer must be an absolute, externally-reachable http(s) URL in release mode (not empty/localhost); set MXID_SERVER_ISSUER_URL, and unset MXID_ISSUER if it is carrying a localhost value from a dev compose file")
 	}
-	// Same Host-header substitution for the portal: every login redirect is
-	// built on it. Empty is fine — it falls back to the issuer checked above.
-	if urlswap.IsLocalhost(c.Server.PortalURL) {
-		return fmt.Errorf("server.portal_url must be an externally-reachable URL in release mode (not localhost); set MXID_SERVER_PORTAL_URL")
+	// Every login redirect is built on the portal URL. Empty is fine — it falls
+	// back to the issuer checked above.
+	if c.Server.PortalURL != "" && !urlswap.AllowedInRelease(c.Server.PortalURL) {
+		return fmt.Errorf("server.portal_url must be an absolute, externally-reachable http(s) URL in release mode (not localhost); set MXID_SERVER_PORTAL_URL")
 	}
 	return nil
 }

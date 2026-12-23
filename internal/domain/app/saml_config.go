@@ -29,7 +29,13 @@ var ErrBadSAMLStaticAttributes = saml.ErrBadStaticAttributes
 // no key to encrypt to, and the assertion would silently go out in the clear.
 var ErrSAMLEncryptNeedsCert = errors.New("encrypt_assertion needs sp_cert")
 
+// ErrBadSAMLSPCert rejects an sp_cert that is not a string holding an X.509
+// certificate. The SSO and logout handlers could not use it.
+var ErrBadSAMLSPCert = errors.New("sp_cert is not a certificate")
+
 func init() {
+	// The generic code: there is no localized one for this.
+	errcode.Bind(ErrBadSAMLSPCert, errcode.Code{HTTP: 400, Num: errcode.NumInvalidInput})
 	errcode.Bind(ErrSAMLEncryptNeedsCert, errcode.Code{HTTP: 400, Num: errcode.NumSAMLEncryptNeedsCert})
 	errcode.Bind(ErrBadSAMLRelayState, errcode.Code{HTTP: 400, Num: errcode.NumSAMLRelayStateInvalid})
 	errcode.Bind(ErrBadSAMLSessionTTL, errcode.Code{HTTP: 400, Num: errcode.NumSAMLSessionTTLInvalid})
@@ -67,12 +73,17 @@ func validateSAMLConfig(protocol string, cfg map[string]any) error {
 			return err
 		}
 	}
+	cert, isString := cfg["sp_cert"].(string)
+	if cfg["sp_cert"] != nil && !isString {
+		return ErrBadSAMLSPCert
+	}
 	// Checked on the whole document: every caller passes the config as it will
 	// be stored, so clearing sp_cert while encryption is on is caught too.
-	if encrypt, _ := cfg["encrypt_assertion"].(bool); encrypt {
-		if cert, _ := cfg["sp_cert"].(string); strings.TrimSpace(cert) == "" {
-			return ErrSAMLEncryptNeedsCert
-		}
+	if encrypt, _ := cfg["encrypt_assertion"].(bool); encrypt && strings.TrimSpace(cert) == "" {
+		return ErrSAMLEncryptNeedsCert
+	}
+	if cert != "" && saml.ValidateSPCert(cert) != nil {
+		return ErrBadSAMLSPCert
 	}
 	return nil
 }

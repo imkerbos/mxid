@@ -557,11 +557,17 @@ func (h *Handler) putExternalURLs(c *gin.Context) {
 		response.BadRequest(c, errcode.NumBadRequest, "invalid request body")
 		return
 	}
-	// Same rule as the boot check on server.portal_url: a localhost portal would
-	// send login redirects to whatever host the client names.
-	if h.releaseMode && urlswap.IsLocalhost(v.PortalURL) {
-		response.BadRequest(c, errcode.NumInvalidInput, "portal_url must not be localhost in release mode")
-		return
+	// Same rule as the boot checks. Empty clears the override.
+	if h.releaseMode {
+		for _, u := range []struct{ field, value string }{
+			{"issuer_url", v.IssuerURL}, {"portal_url", v.PortalURL}, {"console_url", v.ConsoleURL},
+		} {
+			if u.value != "" && !urlswap.AllowedInRelease(u.value) {
+				response.BadRequest(c, errcode.NumInvalidInput,
+					u.field+" must be an absolute http(s) URL and not localhost in release mode")
+				return
+			}
+		}
 	}
 	if err := h.service.Set(c.Request.Context(), setting.KeyExternalURLs, h.tenantID(c), &v, h.userID(c)); err != nil {
 		response.InternalError(c, "", err)

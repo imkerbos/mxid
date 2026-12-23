@@ -12,7 +12,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"strings"
 	"time"
@@ -30,11 +29,6 @@ const sha256DigestAlg = "http://www.w3.org/2001/04/xmlenc#sha256"
 
 const samlProtocolNS = "urn:oasis:names:tc:SAML:2.0:protocol"
 
-// maxLogoutRequestXML bounds a decoded LogoutRequest; a signed one is a few KB.
-// It must not exceed the prefix containsDoctype scans, or a DOCTYPE could hide
-// behind padding.
-const maxLogoutRequestXML = 64 << 10
-
 // randomHex returns n random bytes as a hex string, for SAML message IDs.
 func randomHex(n int) string {
 	b := make([]byte, n)
@@ -42,41 +36,32 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// redirectParams are the query parameters of a signed redirect-binding message.
+var redirectParams = []string{"SAMLRequest", "RelayState", "SigAlg", "Signature"}
+
 // parseRawRedirectParam returns the raw, still-percent-encoded value of key from
 // a redirect-binding query string, preserving the exact bytes the SP signed.
 // url.ParseQuery would percent-decode (and reorder) the value, breaking the
 // byte-for-byte signature recomputation, so we scan the raw pairs instead.
 //
-// It matches on the DECODED parameter name and refuses a query carrying the
-// name more than once. Both matter, and for the same reason: this function
-// decides which bytes get authenticated, while the handlers that act on the
-// message read it with c.Query(), which decodes names. Matching the raw name
-// only, and taking the first hit, let those two disagree —
-//
-//	SAMLReque%73t=<attacker>&SAMLRequest=<a captured, validly signed request>
-//
-// verified the signed one and processed the attacker's. A signature over bytes
-// nobody acts on is not a signature.
-func parseRawRedirectParam(rawQuery, key string) (string, bool) {
-	var value string
-	var found bool
+// It matches on the DECODED parameter name, as every reader of the query does,
+// and a name carried more than once is an error, never "absent": which copy
+// counts is the ambiguity an attacker would use, and a copy left out of the
+// signed string is one nobody authenticated.
+func parseRawRedirectParam(rawQuery, key string) (value string, found bool, err error) {
+	seen := false
 	for _, pair := range strings.Split(rawQuery, "&") {
-		eq := strings.IndexByte(pair, '=')
-		if eq < 0 {
+		rawName, v, hasValue := strings.Cut(pair, "=")
+		name, uerr := url.QueryUnescape(rawName)
+		if uerr != nil || name != key {
 			continue
 		}
-		name, err := url.QueryUnescape(pair[:eq])
-		if err != nil || name != key {
-			continue
+		if seen {
+			return "", false, fmt.Errorf("repeated %s", key)
 		}
-		if found {
-			// Duplicate. SAML carries each parameter once; which copy is
-			// authoritative is exactly the ambiguity being exploited.
-			return "", false
-		}
-		value, found = pair[eq+1:], true
+		seen, value, found = true, v, hasValue
 	}
-	return value, found
+	return value, found, nil
 }
 
 // rsaPublicKeyFromCertPEM parses a PEM X.509 certificate and returns its RSA
@@ -97,6 +82,13 @@ func rsaPublicKeyFromCertPEM(certPEM string) (*rsa.PublicKey, error) {
 	return pub, nil
 }
 
+// verifiedRedirect holds the decoded values a redirect-binding signature was
+// checked over. relayState is empty when none was sent.
+type verifiedRedirect struct {
+	samlRequest string
+	relayState  string
+}
+
 // verifyRedirectSignature authenticates an incoming HTTP-Redirect binding SAML
 // message (an SP-initiated LogoutRequest) against the SP's configured signing
 // certificate. Per SAML bindings §3.4.4.1 the SP signs the octet string
@@ -104,136 +96,110 @@ func rsaPublicKeyFromCertPEM(certPEM string) (*rsa.PublicKey, error) {
 // percent-encoding it transmitted, so the signed string is reconstructed from
 // the raw query pairs (not url.ParseQuery, which would decode/reorder them).
 // Only RSA-SHA256 is accepted — the single SigAlg this IdP advertises and signs.
-func verifyRedirectSignature(rawQuery, certPEM string) error {
-	sigRaw, ok := parseRawRedirectParam(rawQuery, "Signature")
-	if !ok {
-		return fmt.Errorf("missing Signature")
+//
+// The caller must act on the returned values and not read the query again.
+func verifyRedirectSignature(rawQuery, certPEM string) (verifiedRedirect, error) {
+	raw := map[string]string{} // absent parameters have no entry
+	for _, key := range redirectParams {
+		v, ok, err := parseRawRedirectParam(rawQuery, key)
+		if err != nil {
+			return verifiedRedirect{}, err
+		}
+		if ok {
+			raw[key] = v
+		} else if key != "RelayState" {
+			return verifiedRedirect{}, fmt.Errorf("missing %s", key)
+		}
 	}
-	sigB64, err := url.QueryUnescape(sigRaw)
-	if err != nil {
-		return fmt.Errorf("decode Signature: %w", err)
-	}
-	sig, err := base64.StdEncoding.DecodeString(sigB64)
-	if err != nil {
-		return fmt.Errorf("base64 Signature: %w", err)
+	decoded := map[string]string{}
+	for key, v := range raw {
+		d, err := url.QueryUnescape(v)
+		if err != nil {
+			return verifiedRedirect{}, fmt.Errorf("%s is not percent-encoded", key)
+		}
+		decoded[key] = d
 	}
 
-	sigAlgRaw, ok := parseRawRedirectParam(rawQuery, "SigAlg")
-	if !ok {
-		return fmt.Errorf("missing SigAlg")
-	}
-	sigAlg, err := url.QueryUnescape(sigAlgRaw)
+	sig, err := base64.StdEncoding.DecodeString(decoded["Signature"])
 	if err != nil {
-		return fmt.Errorf("decode SigAlg: %w", err)
+		return verifiedRedirect{}, fmt.Errorf("base64 Signature: %w", err)
 	}
-	if sigAlg != rsaSHA256SigAlg {
+	if decoded["SigAlg"] != rsaSHA256SigAlg {
 		// The value is the sender's and unbounded; this error is logged.
-		return fmt.Errorf("unsupported SigAlg")
+		return verifiedRedirect{}, fmt.Errorf("unsupported SigAlg")
 	}
 
-	reqRaw, ok := parseRawRedirectParam(rawQuery, "SAMLRequest")
-	if !ok {
-		return fmt.Errorf("missing SAMLRequest")
-	}
 	// Canonical signed order: SAMLRequest, RelayState (if sent), SigAlg.
-	signed := "SAMLRequest=" + reqRaw
-	if rsRaw, ok := parseRawRedirectParam(rawQuery, "RelayState"); ok {
-		signed += "&RelayState=" + rsRaw
+	signed := "SAMLRequest=" + raw["SAMLRequest"]
+	if rs, ok := raw["RelayState"]; ok {
+		signed += "&RelayState=" + rs
 	}
-	signed += "&SigAlg=" + sigAlgRaw
+	signed += "&SigAlg=" + raw["SigAlg"]
 
 	pub, err := rsaPublicKeyFromCertPEM(certPEM)
 	if err != nil {
-		return err
+		return verifiedRedirect{}, err
 	}
 	sum := sha256.Sum256([]byte(signed))
-	return rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig)
-}
-
-// decodeSAMLBase64 accepts the base64 variants extractRequestID accepts.
-func decodeSAMLBase64(encoded string) ([]byte, error) {
-	for _, enc := range []*base64.Encoding{
-		base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
-	} {
-		if decoded, err := enc.DecodeString(encoded); err == nil {
-			return decoded, nil
-		}
+	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig); err != nil {
+		return verifiedRedirect{}, err
 	}
-	return nil, errors.New("SAMLRequest is not base64")
-}
-
-// checkLogoutRequestSize refuses a payload whose XML, plain or inflated, is over
-// maxLogoutRequestXML. The extractors inflate into memory without a limit, so
-// it has to run before them.
-func checkLogoutRequestSize(encoded string) error {
-	if len(encoded) > 2*maxLogoutRequestXML {
-		return errors.New("LogoutRequest too large")
-	}
-	decoded, err := decodeSAMLBase64(encoded)
-	if err != nil {
-		return err
-	}
-	// The error is ignored: a POST payload is not deflated at all.
-	inflated, _ := io.Copy(io.Discard, io.LimitReader(flate.NewReader(bytes.NewReader(decoded)), maxLogoutRequestXML+1))
-	if len(decoded) > maxLogoutRequestXML || inflated > maxLogoutRequestXML {
-		return errors.New("LogoutRequest too large")
-	}
-	return nil
+	return verifiedRedirect{samlRequest: decoded["SAMLRequest"], relayState: decoded["RelayState"]}, nil
 }
 
 // verifyPostSignature authenticates an HTTP-POST binding LogoutRequest by its
-// enveloped XML signature against the SP's registered certificate. It returns
-// the signed content, encoded like the input. The caller must act on that and
-// not on what was posted: it is rebuilt from the very bytes that were digested,
-// so nothing outside the signature can reach the handler.
+// enveloped XML signature against the SP's registered certificate. The returned
+// fields are read from the very bytes that were digested, so nothing outside the
+// signature can reach the handler. The caller must act on them and not on what
+// was posted.
 //
 // Errors are logged, so none carries text from the message.
-func verifyPostSignature(encoded, certPEM string) (string, error) {
+func verifyPostSignature(encoded, certPEM string) (samlRequestHead, error) {
 	raw, err := decodeSAMLBase64(encoded)
 	if err != nil {
-		return "", err
+		return samlRequestHead{}, err
 	}
 	if containsDoctype(raw) {
-		return "", ErrXMLForbiddenDoctype
+		return samlRequestHead{}, ErrXMLForbiddenDoctype
 	}
 	doc := etree.NewDocument()
 	if err := doc.ReadFromBytes(raw); err != nil || doc.Root() == nil {
-		return "", errors.New("LogoutRequest is not well-formed XML")
+		return samlRequestHead{}, errors.New("LogoutRequest is not well-formed XML")
 	}
 	root := doc.Root()
 	if err := checkEnvelopedSignature(root); err != nil {
-		return "", err
+		return samlRequestHead{}, err
 	}
 
 	der, err := pemCertBytes(certPEM)
 	if err != nil {
-		return "", err
+		return samlRequestHead{}, err
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return "", fmt.Errorf("parse SP cert: %w", err)
+		return samlRequestHead{}, fmt.Errorf("parse SP cert: %w", err)
 	}
 	// dsig enforces this too; checked here so the log says what to fix.
 	if now := time.Now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
-		return "", errors.New("SP cert is outside its validity period")
+		return samlRequestHead{}, errors.New("SP cert is outside its validity period")
 	}
 
 	signed, err := dsig.NewDefaultValidationContext(
 		&dsig.MemoryX509CertificateStore{Roots: []*x509.Certificate{cert}}).Validate(root)
 	if err != nil {
-		return "", errors.New("XML signature does not verify against the SP cert")
+		return samlRequestHead{}, errors.New("XML signature does not verify against the SP cert")
 	}
 	// A signature the SP made over another kind of message is not a logout.
 	if signed.Tag != "LogoutRequest" || signed.NamespaceURI() != samlProtocolNS {
-		return "", errors.New("signed element is not a LogoutRequest")
+		return samlRequestHead{}, errors.New("signed element is not a LogoutRequest")
 	}
 	out := etree.NewDocument()
 	out.SetRoot(signed.Copy())
 	xmlBytes, err := out.WriteToBytes()
 	if err != nil {
-		return "", errors.New("serialize the signed LogoutRequest")
+		return samlRequestHead{}, errors.New("serialize the signed LogoutRequest")
 	}
-	return base64.StdEncoding.EncodeToString(xmlBytes), nil
+	return parseSAMLRequestHead(xmlBytes)
 }
 
 // checkEnvelopedSignature admits only the one signature shape SAML allows
@@ -291,8 +257,10 @@ func checkEnvelopedSignature(root *etree.Element) error {
 	return nil
 }
 
-// soleAttr returns the attribute named key, refusing an element that has the
-// name twice under different prefixes: parsers disagree on which one counts.
+// soleAttr returns the attribute named key. The rule for a repeated name, under
+// whatever prefixes, is to refuse the element: parsers disagree on which one
+// counts, so the one checked here may not be the one read later. A namespace
+// declaration for a prefix called key counts as well.
 func soleAttr(el *etree.Element, key string) (string, bool) {
 	var value string
 	n := 0
