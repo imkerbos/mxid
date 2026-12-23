@@ -7,13 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.18.4] — 2026-12-23
+## [1.18.5] — 2026-12-23
 
 ### Security
 
-- CAS sign-in now enforces app access policies, as OIDC and SAML do, and so does
-  issuing CAS proxy tickets. **Upgrade note:** a CAS app with no access policy
-  is now denied to everyone — add a policy before upgrading.
 - Signing in through an external identity provider, with an SMS code or with an
   emailed link now refuses disabled and locked accounts, as password sign-in
   does. So does the second step of password sign-in, for an account disabled or
@@ -21,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Automatic account creation on external sign-in is now refused when the email
   or phone the identity provider reports already belongs to a disabled or locked
   account.
+
+## [1.18.4] — 2026-12-23
+
+### Security
+
+- CAS sign-in now enforces app access policies, as OIDC and SAML do, and so does
+  issuing CAS proxy tickets. **Upgrade note:** a CAS app with no access policy
+  is now denied to everyone — add a policy before upgrading.
 
 ### Fixed
 
@@ -2017,7 +2022,8 @@ Initial public preview. Two integrations verified end-to-end: **Grafana (OIDC)**
 - pnpm workspaces (`console` / `portal` / `shared`).
 - Tailwind v4 monorepo `@source` directive so shared package UI compiles into both SPAs.
 
-[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.4...HEAD
+[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.5...HEAD
+[1.18.5]: https://github.com/imkerbos/mxid/compare/v1.18.4...v1.18.5
 [1.18.4]: https://github.com/imkerbos/mxid/compare/v1.18.3...v1.18.4
 [1.18.3]: https://github.com/imkerbos/mxid/compare/v1.18.2...v1.18.3
 [1.18.2]: https://github.com/imkerbos/mxid/compare/v1.18.1...v1.18.2
