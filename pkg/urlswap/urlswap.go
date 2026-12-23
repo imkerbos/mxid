@@ -18,6 +18,7 @@ package urlswap
 
 import (
 	"context"
+	"net"
 	"net/url"
 	"strings"
 
@@ -82,6 +83,23 @@ func PortalHome(ctx context.Context, provider Provider, defaults URLs) (home str
 	}
 	home, err := saferedirect.ValidateShape(strings.TrimRight(base, "/") + "/")
 	return home, err == nil
+}
+
+// IsLocalhost reports whether raw, with or without a scheme, points at
+// localhost or a loopback address. A release deployment must not have such a
+// base URL: SwapLocalhostHost would replace its host with the one the client
+// sent.
+func IsLocalhost(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") {
+		raw = "//" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
 
 // SwapLocalhostHost rewrites base.Host to reqHost.Hostname when base

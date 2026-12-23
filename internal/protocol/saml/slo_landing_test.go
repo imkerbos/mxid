@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -31,6 +32,42 @@ type sloEnv struct {
 	sid    string
 }
 
+// codeOnlyApps resolves apps by app code and nothing else, as the production
+// resolver does. A stub that answers for any identifier hides a lookup by the
+// wrong key.
+func codeOnlyApps(t *testing.T, cfgs map[string]map[string]any) resolver.AppResolver {
+	t.Helper()
+	apps := map[string]*resolver.AppConfig{}
+	id := int64(100)
+	for code, cfg := range cfgs {
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id++
+		apps[code] = &resolver.AppConfig{ID: id, TenantID: 1, Protocol: "saml", Code: code, Status: 1, ProtocolConfig: raw}
+	}
+	errNoApp := errors.New("no such app")
+	idpCert := testSigningCert(t, 1)
+	return resolver.NewAppResolver(
+		func(_ context.Context, _ int64, code string) (*resolver.AppConfig, error) {
+			if app, ok := apps[code]; ok {
+				return app, nil
+			}
+			return nil, errNoApp
+		},
+		func(context.Context, int64) (*resolver.AppConfig, error) { return nil, errNoApp },
+		func(context.Context, string) (*resolver.AppConfig, error) { return nil, errNoApp },
+		func(context.Context, int64, string) (*resolver.CertConfig, error) { return idpCert, nil },
+		func(context.Context, int64) ([]*resolver.CertConfig, error) {
+			return []*resolver.CertConfig{idpCert}, nil
+		},
+		func(context.Context) ([]*resolver.CertConfig, error) { return nil, nil },
+		func(context.Context, int64) (*resolver.CertConfig, error) { return idpCert, nil },
+		func(context.Context) ([]string, error) { return nil, nil },
+	)
+}
+
 func newSLOEnv(t *testing.T, issuer, portal, spCert string) *sloEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -42,10 +79,10 @@ func newSLOEnv(t *testing.T, issuer, portal, spCert string) *sloEnv {
 	}
 	// No slo_url: the SP has nowhere to receive a LogoutResponse, so even a
 	// recognised LogoutRequest reaches the RelayState rule.
-	appRes := relayTestHandler(t, map[string]any{
-		"sp_entity_id": "sp", "acs_url": sloTestACS, "sp_cert": spCert,
-	}).appRes
-	h := NewHandler(issuer, portal, appRes, nil, sessions, nil, nil, nil)
+	apps := codeOnlyApps(t, map[string]map[string]any{
+		"aws": {"sp_entity_id": "sp", "acs_url": sloTestACS, "sp_cert": spCert},
+	})
+	h := NewHandler(issuer, portal, apps, nil, sessions, nil, nil, nil)
 	engine := gin.New()
 	h.RegisterRoutes(engine.Group("/protocol"))
 	return &sloEnv{engine: engine, rdb: rdb, h: h, sid: sess.ID}

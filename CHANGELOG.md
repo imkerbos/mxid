@@ -7,7 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.18.6] — 2026-12-24
+### Security
+
+- CAS sign-in now enforces app access policies, as OIDC and SAML do, and so does
+  issuing CAS proxy tickets. **Upgrade note:** a CAS app with no access policy
+  is now denied to everyone — add a policy before upgrading.
+- Signing in through an external identity provider, with an SMS code or with an
+  emailed link now refuses disabled and locked accounts, as password sign-in
+  does. So does the second step of password sign-in, for an account disabled or
+  locked after its password was accepted.
+- Automatic account creation on external sign-in is now refused when the email
+  or phone the identity provider reports already belongs to a disabled or locked
+  account.
+- SAML sign-out requests sent by POST are now verified like those sent by
+  redirect, when the app has a signing certificate. A request with a missing or
+  invalid signature is refused and changes nothing. **Upgrade note:** an SP
+  whose app has a certificate on file and which sends sign-out requests by POST
+  must sign them: an XML signature by that certificate, which must not have
+  expired, with RSA-SHA256, a SHA-256 digest and exclusive canonicalization. If
+  such an SP cannot sign, remove its certificate from the app — unless the app
+  encrypts assertions, which needs it. Apps without a certificate behave as
+  before.
+- In release mode the server refuses to start when `server.portal_url` points
+  at localhost or a loopback address, as it already did for the issuer, and the
+  external URLs setting refuses such a portal URL. **Upgrade note:** a release
+  deployment stops starting if it sets `MXID_SERVER_PORTAL_URL` to localhost, or
+  never sets it and runs on the localhost value of `configs/config.yaml` (the
+  production config is not loaded). Set the variable to the portal's public URL;
+  the shipped Compose file and Helm chart already do. A localhost portal URL
+  already saved in the console settings is not detected; correct it there.
 
 ### Fixed
 
@@ -15,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the sign-out link carried no return address (`service` or `RelayState`), or
   one the app does not have registered. It now opens the portal instead.
   Registered return addresses are still followed as before.
+- Signing in to a CAS app whose service address has a query of its own
+  (`?a=1&b=2`) lost everything after the first `&` on the way through the login
+  page, so the sign-in failed or returned to the wrong address. The address now
+  arrives intact.
+- SAML sign-out ignored the SP's return address (`RelayState`) and opened the
+  portal whenever the SP's entity ID differed from the app code, which is nearly
+  always. It is now followed when the request names the app's own entity ID and
+  the address is on the host of its registered sign-out or ACS URL.
 - E-mail addresses no longer depend on upper or lower case. An account stored
   as `Alice@Example.com` never received a magic link or password-reset mail and
   could not sign in as `alice@example.com`, while a second account could take the

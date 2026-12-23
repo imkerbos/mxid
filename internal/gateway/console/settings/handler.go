@@ -25,6 +25,7 @@ import (
 	"github.com/imkerbos/mxid/pkg/mailer"
 	"github.com/imkerbos/mxid/pkg/response"
 	"github.com/imkerbos/mxid/pkg/tenantctx"
+	"github.com/imkerbos/mxid/pkg/urlswap"
 )
 
 // licenseReloadChannel mirrors app.licenseReloadChannel ("license:reload").
@@ -39,7 +40,12 @@ type Handler struct {
 	mailer     *mailer.Mailer
 	defaultTID int64
 	rdb        *redis.Client
+	// releaseMode refuses settings that are only safe in development.
+	releaseMode bool
 }
+
+// SetReleaseMode tells the handler it runs in a production deployment.
+func (h *Handler) SetReleaseMode(release bool) { h.releaseMode = release }
 
 func NewHandler(svc *setting.Service, platform *platformconfig.Service, mailer *mailer.Mailer, defaultTID int64, rdb *redis.Client) *Handler {
 	return &Handler{service: svc, platform: platform, mailer: mailer, defaultTID: defaultTID, rdb: rdb}
@@ -547,5 +553,19 @@ func (h *Handler) getExternalURLs(c *gin.Context) {
 }
 func (h *Handler) putExternalURLs(c *gin.Context) {
 	var v setting.ExternalURLs
-	h.genericPut(c, setting.KeyExternalURLs, &v)
+	if err := c.ShouldBindJSON(&v); err != nil {
+		response.BadRequest(c, errcode.NumBadRequest, "invalid request body")
+		return
+	}
+	// Same rule as the boot check on server.portal_url: a localhost portal would
+	// send login redirects to whatever host the client names.
+	if h.releaseMode && urlswap.IsLocalhost(v.PortalURL) {
+		response.BadRequest(c, errcode.NumInvalidInput, "portal_url must not be localhost in release mode")
+		return
+	}
+	if err := h.service.Set(c.Request.Context(), setting.KeyExternalURLs, h.tenantID(c), &v, h.userID(c)); err != nil {
+		response.InternalError(c, "", err)
+		return
+	}
+	response.OK(c, gin.H{"saved": true})
 }

@@ -27,6 +27,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
+	"go.uber.org/zap"
 )
 
 /* ───────────────────────── test certificate ──────────────────────────── */
@@ -582,22 +583,29 @@ func TestPemCertBytes(t *testing.T) {
 // a SAMLRequest an attacker reaches the "SP unknown" case with any RelayState
 // they like, so it has to refuse rather than fall back to the shape check.
 func TestIsAllowedSLORedirectFailsClosedWithoutAnSP(t *testing.T) {
-	h := &Handler{}
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodGet, "/slo?RelayState=https%3A%2F%2Fevil.example.com", nil)
+	h := &Handler{logger: zap.NewNop()}
+	requestFor := func(target string) *sloRequest {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+		h.appRes = codeOnlyApps(t, map[string]map[string]any{"": {"acs_url": "https://evil.example.com/acs"}})
+		req, err := h.logoutRequest(c)
+		if err != nil {
+			t.Fatalf("logoutRequest: %v", err)
+		}
+		return req
+	}
 
-	if h.isAllowedSLORedirect(c, "https://evil.example.com") {
+	plain := requestFor("/slo?RelayState=https%3A%2F%2Fevil.example.com")
+	if h.isAllowedSLORedirect(plain, "https://evil.example.com") {
 		t.Fatal("a plain GET with no SAMLRequest was allowed to pick the landing URL")
 	}
 	// Same conclusion by a different route: a SAMLRequest that does not decode
 	// leaves the SP unidentified.
-	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c2.Request = httptest.NewRequest(http.MethodGet, "/slo?SAMLRequest=%21%21%21", nil)
-	if h.isAllowedSLORedirect(c2, "https://evil.example.com") {
+	if h.isAllowedSLORedirect(requestFor("/slo?SAMLRequest=%21%21%21"), "https://evil.example.com") {
 		t.Fatal("an undecodable SAMLRequest was treated as a known SP")
 	}
 	// A target the shape check rejects must not reach the SP lookup at all.
-	if h.isAllowedSLORedirect(c, "javascript:alert(1)") {
+	if h.isAllowedSLORedirect(plain, "javascript:alert(1)") {
 		t.Fatal("a javascript: target was allowed")
 	}
 }

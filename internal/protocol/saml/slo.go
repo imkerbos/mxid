@@ -10,17 +10,30 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/beevik/etree"
 	crewjam "github.com/crewjam/saml"
+	dsig "github.com/russellhaering/goxmldsig"
 )
 
 // rsaSHA256SigAlg is the HTTP-Redirect binding SigAlg URI for RSA-SHA256.
 const rsaSHA256SigAlg = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
+
+// sha256DigestAlg is the only digest accepted in an enveloped XML signature.
+const sha256DigestAlg = "http://www.w3.org/2001/04/xmlenc#sha256"
+
+const samlProtocolNS = "urn:oasis:names:tc:SAML:2.0:protocol"
+
+// maxLogoutRequestXML bounds a decoded LogoutRequest; a signed one is a few KB.
+// It must not exceed the prefix containsDoctype scans, or a DOCTYPE could hide
+// behind padding.
+const maxLogoutRequestXML = 64 << 10
 
 // randomHex returns n random bytes as a hex string, for SAML message IDs.
 func randomHex(n int) string {
@@ -114,7 +127,8 @@ func verifyRedirectSignature(rawQuery, certPEM string) error {
 		return fmt.Errorf("decode SigAlg: %w", err)
 	}
 	if sigAlg != rsaSHA256SigAlg {
-		return fmt.Errorf("unsupported SigAlg %q", sigAlg)
+		// The value is the sender's and unbounded; this error is logged.
+		return fmt.Errorf("unsupported SigAlg")
 	}
 
 	reqRaw, ok := parseRawRedirectParam(rawQuery, "SAMLRequest")
@@ -134,6 +148,161 @@ func verifyRedirectSignature(rawQuery, certPEM string) error {
 	}
 	sum := sha256.Sum256([]byte(signed))
 	return rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig)
+}
+
+// decodeSAMLBase64 accepts the base64 variants extractRequestID accepts.
+func decodeSAMLBase64(encoded string) ([]byte, error) {
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		if decoded, err := enc.DecodeString(encoded); err == nil {
+			return decoded, nil
+		}
+	}
+	return nil, errors.New("SAMLRequest is not base64")
+}
+
+// checkLogoutRequestSize refuses a payload whose XML, plain or inflated, is over
+// maxLogoutRequestXML. The extractors inflate into memory without a limit, so
+// it has to run before them.
+func checkLogoutRequestSize(encoded string) error {
+	if len(encoded) > 2*maxLogoutRequestXML {
+		return errors.New("LogoutRequest too large")
+	}
+	decoded, err := decodeSAMLBase64(encoded)
+	if err != nil {
+		return err
+	}
+	// The error is ignored: a POST payload is not deflated at all.
+	inflated, _ := io.Copy(io.Discard, io.LimitReader(flate.NewReader(bytes.NewReader(decoded)), maxLogoutRequestXML+1))
+	if len(decoded) > maxLogoutRequestXML || inflated > maxLogoutRequestXML {
+		return errors.New("LogoutRequest too large")
+	}
+	return nil
+}
+
+// verifyPostSignature authenticates an HTTP-POST binding LogoutRequest by its
+// enveloped XML signature against the SP's registered certificate. It returns
+// the signed content, encoded like the input. The caller must act on that and
+// not on what was posted: it is rebuilt from the very bytes that were digested,
+// so nothing outside the signature can reach the handler.
+//
+// Errors are logged, so none carries text from the message.
+func verifyPostSignature(encoded, certPEM string) (string, error) {
+	raw, err := decodeSAMLBase64(encoded)
+	if err != nil {
+		return "", err
+	}
+	if containsDoctype(raw) {
+		return "", ErrXMLForbiddenDoctype
+	}
+	doc := etree.NewDocument()
+	if err := doc.ReadFromBytes(raw); err != nil || doc.Root() == nil {
+		return "", errors.New("LogoutRequest is not well-formed XML")
+	}
+	root := doc.Root()
+	if err := checkEnvelopedSignature(root); err != nil {
+		return "", err
+	}
+
+	der, err := pemCertBytes(certPEM)
+	if err != nil {
+		return "", err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return "", fmt.Errorf("parse SP cert: %w", err)
+	}
+	// dsig enforces this too; checked here so the log says what to fix.
+	if now := time.Now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return "", errors.New("SP cert is outside its validity period")
+	}
+
+	signed, err := dsig.NewDefaultValidationContext(
+		&dsig.MemoryX509CertificateStore{Roots: []*x509.Certificate{cert}}).Validate(root)
+	if err != nil {
+		return "", errors.New("XML signature does not verify against the SP cert")
+	}
+	// A signature the SP made over another kind of message is not a logout.
+	if signed.Tag != "LogoutRequest" || signed.NamespaceURI() != samlProtocolNS {
+		return "", errors.New("signed element is not a LogoutRequest")
+	}
+	out := etree.NewDocument()
+	out.SetRoot(signed.Copy())
+	xmlBytes, err := out.WriteToBytes()
+	if err != nil {
+		return "", errors.New("serialize the signed LogoutRequest")
+	}
+	return base64.StdEncoding.EncodeToString(xmlBytes), nil
+}
+
+// checkEnvelopedSignature admits only the one signature shape SAML allows
+// (saml-core §5.4): a single Signature, directly under root, with a single
+// reference to root's own ID. dsig alone would search the whole tree for a
+// signature and accept SHA-1. Names are matched in any namespace, which can
+// only refuse more. The Signature's KeyInfo is dropped: the key is the
+// registered certificate, whatever the message says.
+func checkEnvelopedSignature(root *etree.Element) error {
+	sigs := root.FindElements(".//Signature")
+	if len(sigs) == 0 {
+		return errors.New("LogoutRequest is not signed")
+	}
+	if len(sigs) != 1 || sigs[0].Parent() != root {
+		return errors.New("unexpected signature placement")
+	}
+	sig := sigs[0]
+	for _, keyInfo := range sig.SelectElements("KeyInfo") {
+		sig.RemoveChild(keyInfo)
+	}
+
+	id, ok := soleAttr(root, "ID")
+	if !ok || id == "" {
+		return errors.New("LogoutRequest has no ID")
+	}
+	for _, want := range []struct{ tag, attr, value string }{
+		{"Reference", "URI", "#" + id},
+		{"SignatureMethod", "Algorithm", rsaSHA256SigAlg},
+		{"DigestMethod", "Algorithm", sha256DigestAlg},
+		{"CanonicalizationMethod", "Algorithm", dsig.CanonicalXML10ExclusiveAlgorithmId.String()},
+	} {
+		els := sig.FindElements(".//" + want.tag)
+		if len(els) != 1 {
+			return fmt.Errorf("signature must have exactly one %s", want.tag)
+		}
+		if v, ok := soleAttr(els[0], want.attr); !ok || v != want.value {
+			return fmt.Errorf("unsupported signature %s", want.tag)
+		}
+	}
+	var enveloped, excC14N int
+	for _, tr := range sig.FindElements(".//Transform") {
+		alg, _ := soleAttr(tr, "Algorithm")
+		switch dsig.AlgorithmID(alg) {
+		case dsig.EnvelopedSignatureAltorithmId:
+			enveloped++
+		case dsig.CanonicalXML10ExclusiveAlgorithmId:
+			excC14N++
+		default:
+			return errors.New("unsupported signature Transform")
+		}
+	}
+	if enveloped != 1 || excC14N != 1 {
+		return errors.New("unsupported signature Transforms")
+	}
+	return nil
+}
+
+// soleAttr returns the attribute named key, refusing an element that has the
+// name twice under different prefixes: parsers disagree on which one counts.
+func soleAttr(el *etree.Element, key string) (string, bool) {
+	var value string
+	n := 0
+	for _, a := range el.Attr {
+		if a.Key == key {
+			value = a.Value
+			n++
+		}
+	}
+	return value, n == 1
 }
 
 // buildLogoutResponseRedirect assembles a SAML LogoutResponse for an SP-initiated

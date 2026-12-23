@@ -308,6 +308,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// unauthenticated. The service above is constructed early because other
 	// modules read config defaults from it during bootstrap.
 	settingsHandler := settings.NewHandler(settingService, platformConfigService, mailerSvc, a.Config.Tenant.DefaultID, a.Redis)
+	settingsHandler.SetReleaseMode(a.Config.Server.IsRelease())
 
 	// 1. Session manager
 	sessionMgr := session.NewManager(

@@ -643,7 +643,7 @@ func (h *Handler) redirectToLogin(c *gin.Context, appCode, service string) {
 		base = urls.Issuer
 	}
 	loginURL := fmt.Sprintf("%s/login?protocol=cas&app_code=%s&service=%s",
-		base, appCode, service)
+		base, url.QueryEscape(appCode), url.QueryEscape(service))
 	c.Redirect(http.StatusFound, loginURL)
 }
 

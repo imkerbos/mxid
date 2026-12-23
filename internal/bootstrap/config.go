@@ -8,6 +8,8 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/spf13/viper"
+
+	"github.com/imkerbos/mxid/pkg/urlswap"
 )
 
 // Config holds all application configuration.
@@ -491,6 +493,7 @@ var leakedDevKEKs = map[string]struct{}{
 //     (the default)
 //   - session.cookie_secure is true (cookies must be Secure over the
 //     public internet)
+//   - the effective issuer and, when set, server.portal_url are not localhost
 //
 // Debug mode allows the placeholders so `make dev` keeps working.
 func (c *Config) validateSecrets() error {
@@ -540,6 +543,11 @@ func (c *Config) validateSecrets() error {
 	iss := strings.TrimSpace(c.Server.ResolveBootIssuer(os.Getenv("MXID_ISSUER")))
 	if iss == "" || strings.Contains(iss, "localhost") || strings.Contains(iss, "127.0.0.1") {
 		return fmt.Errorf("the effective issuer must be an externally-reachable URL in release mode (not empty/localhost); set MXID_SERVER_ISSUER_URL, and unset MXID_ISSUER if it is carrying a localhost value from a dev compose file")
+	}
+	// Same Host-header substitution for the portal: every login redirect is
+	// built on it. Empty is fine — it falls back to the issuer checked above.
+	if urlswap.IsLocalhost(c.Server.PortalURL) {
+		return fmt.Errorf("server.portal_url must be an externally-reachable URL in release mode (not localhost); set MXID_SERVER_PORTAL_URL")
 	}
 	return nil
 }
