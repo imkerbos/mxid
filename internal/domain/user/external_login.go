@@ -35,6 +35,11 @@ type ExternalLoginInput struct {
 	AutoCreate bool
 	// DefaultOrgID auto-attaches new users to a department; nil = no attach.
 	DefaultOrgID *int64
+	// MaySignIn refuses an account that may not sign in, by the rule every
+	// sign-in uses. That rule belongs to authn, so the wiring passes it in
+	// rather than this package keeping a second one. It also records the
+	// refusal. Not part of registry.ResolverInput: no provider supplies it.
+	MaySignIn func(ctx context.Context, userID int64) error
 }
 
 // ErrExternalUserDeleted means the external identity maps to a local account
@@ -169,7 +174,10 @@ func (s *Service) findLinkCandidate(ctx context.Context, in *ExternalLoginInput)
 //	                                        identity was unbound, not the
 //	                                        account — never claim it was
 //	                                        deleted when it wasn't)
-//	no binding ever + auto               → create local user + identity row
+//	no binding ever + auto               → create local user + identity row,
+//	                                        unless the reported email or phone
+//	                                        belongs to an account that may not
+//	                                        sign in → ErrExternalUserNotLinked
 //	no binding ever + !auto              → ErrExternalUserNotLinked so the
 //	                                        caller renders a "no account,
 //	                                        contact admin" page
@@ -274,6 +282,9 @@ func (s *Service) ResolveExternalLogin(ctx context.Context, in *ExternalLoginInp
 	if !in.AutoCreate {
 		return nil, ErrExternalUserNotLinked
 	}
+	if err := s.refuseContactOfBlockedAccount(ctx, in); err != nil {
+		return nil, err
+	}
 
 	// Auto-provision a local user. Username collisions get a `-N` suffix so
 	// the operation is best-effort idempotent.
@@ -374,8 +385,42 @@ func (s *Service) ResolveExternalLogin(ctx context.Context, in *ExternalLoginInp
 	return user, nil
 }
 
+// refuseContactOfBlockedAccount refuses auto-creation when a live account that
+// may not sign in holds the email or phone the IdP reported. Soft-deleted
+// accounts do not count: an address may be reused after deletion.
+//
+// The refusal is the one auto_create off gives, so the browser learns nothing
+// about the account; MaySignIn records which one it was.
+func (s *Service) refuseContactOfBlockedAccount(ctx context.Context, in *ExternalLoginInput) error {
+	var holders []*User
+	if in.Email != "" {
+		// Every match, in any case: email uniqueness is case-sensitive, so
+		// several accounts can hold one address and any of them may be blocked.
+		found, err := s.repo.FindByEmailFold(ctx, in.TenantID, in.Email, -1)
+		if err != nil {
+			return fmt.Errorf("check email holder: %w", err)
+		}
+		holders = found
+	}
+	if in.Phone != "" {
+		u, err := s.repo.GetByPhone(ctx, in.TenantID, in.Phone)
+		switch {
+		case err == nil:
+			holders = append(holders, u)
+		case !dberr.IsNotFound(err):
+			return fmt.Errorf("check phone holder: %w", err)
+		}
+	}
+	for _, u := range holders {
+		if in.MaySignIn == nil || in.MaySignIn(ctx, u.ID) != nil {
+			return ErrExternalUserNotLinked
+		}
+	}
+	return nil
+}
+
 // ErrExternalUserNotLinked is returned when no local binding exists and the
-// IdP has auto_create disabled.
+// IdP has auto_create disabled, or auto-creation was refused.
 var ErrExternalUserNotLinked = errors.New("no local account linked to this external identity")
 
 // pickUsername chooses the best candidate username from the external profile.

@@ -51,6 +51,10 @@ type Repository interface {
 	// caller deciding whether to offer an account link must be able to SEE
 	// that ambiguity rather than silently act on whichever row sorted first.
 	FindByUsernameFold(ctx context.Context, tenantID int64, username string, limit int) ([]*User, error)
+	// FindByEmailFold returns the live users in the tenant whose email matches
+	// case-insensitively, capped at limit (-1 for all). The unique index is on
+	// the raw value, so GetByEmail misses an address stored in another case.
+	FindByEmailFold(ctx context.Context, tenantID int64, email string, limit int) ([]*User, error)
 	GetByPhone(ctx context.Context, tenantID int64, phone string) (*User, error)
 	Update(ctx context.Context, user *User) error
 	Delete(ctx context.Context, id int64) error

@@ -76,6 +76,14 @@ func (a *userExternalResolver) Resolve(ctx context.Context, in *registry.Resolve
 		ExternalID: in.ExternalID, Username: in.Username, DisplayName: in.DisplayName,
 		Email: in.Email, Phone: in.Phone, Avatar: in.Avatar, Raw: in.Raw,
 		AutoCreate: in.AutoCreate, DefaultOrgID: in.DefaultOrgID,
+		MaySignIn: func(ctx context.Context, holderID int64) error {
+			err := a.gate.check(ctx, in.TenantID, holderID, "", in.ProviderType, "login")
+			if err != nil {
+				a.gate.logger.Warn("external sign-in: account not created, the reported email or phone belongs to an account that may not sign in",
+					zap.Int64("holder_user_id", holderID), zap.String("provider", in.ProviderType))
+			}
+			return err
+		},
 	})
 	if err != nil {
 		return 0, "", translateSeamErr(err)

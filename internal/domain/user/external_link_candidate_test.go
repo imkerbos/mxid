@@ -152,7 +152,9 @@ func TestResolveExternalLogin_DifferentUsernameIsNotOffered(t *testing.T) {
 	svc, db := newLinkTestService(t)
 	seedLocalUser(t, db, 10, "someone-else", "alice@newdomain.example")
 
-	if _, err := svc.ResolveExternalLogin(context.Background(), teamsLogin("alice@newdomain.example")); err != nil {
+	in := teamsLogin("alice@newdomain.example")
+	in.MaySignIn = func(context.Context, int64) error { return nil } // the holder is active
+	if _, err := svc.ResolveExternalLogin(context.Background(), in); err != nil {
 		t.Fatalf("expected auto-create, got %v", err)
 	}
 	var users int64
@@ -300,5 +302,21 @@ func TestResolveExternalLogin_AutoCreateUsesTheBareUsername(t *testing.T) {
 	}
 	if created.Username != "alice" {
 		t.Fatalf("provisioned username = %q, want %q — the domain must not survive", created.Username, "alice")
+	}
+}
+
+// Without the sign-in rule nobody can say whether the holder of the reported
+// email may sign in, so no account is created.
+func TestResolveExternalLogin_HeldEmailWithoutSignInRuleRefuses(t *testing.T) {
+	svc, db := newLinkTestService(t)
+	seedLocalUser(t, db, 10, "bob", "alice@newdomain.example")
+
+	if _, err := svc.ResolveExternalLogin(context.Background(), teamsLogin("alice@newdomain.example")); !errors.Is(err, ErrExternalUserNotLinked) {
+		t.Fatalf("err = %v, want ErrExternalUserNotLinked", err)
+	}
+	var users int64
+	db.Model(&User{}).Count(&users)
+	if users != 1 {
+		t.Fatalf("users = %d, want 1", users)
 	}
 }

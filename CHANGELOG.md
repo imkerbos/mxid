@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   emailed link now refuses disabled and locked accounts, as password sign-in
   does. So does the second step of password sign-in, for an account disabled or
   locked after its password was accepted.
+- Automatic account creation on external sign-in is now refused when the email
+  or phone the identity provider reports already belongs to a disabled or locked
+  account.
 
 ### Fixed
 
