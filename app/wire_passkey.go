@@ -60,6 +60,9 @@ func wirePasskeys(
 
 	svc := passkey.NewService(passkeyServiceDeps(a, userModule, rp))
 	engine.SetPasskeyVerifier(svc.AuthnVerifier())
+	// A passkey-only account's step-up prompt offers a backup code only when
+	// there is one.
+	engine.SetBackupCodeCounter(userModule.Service.CountBackupCodes)
 	// TOTP removal keeps the backup codes while a passkey remains, and the user
 	// list counts a passkey as MFA.
 	userModule.Service.SetPasskeyLookups(svc.Has, svc.UsersWithPasskeys)

@@ -19,6 +19,7 @@ var (
 	codePhoneExists        = errcode.Code{HTTP: 409, Num: 40903}
 	codeLastSuperAdmin     = errcode.Code{HTTP: 409, Num: 40904}
 	codeMFAAlreadyExists   = errcode.Code{HTTP: 409, Num: 40901}
+	codeMFAFactorNotFound  = errcode.Code{HTTP: 404, Num: errcode.NumNotFound}
 	codePasswordAlreadySet = errcode.Code{HTTP: 409, Num: 40905}
 	// One per policy rule. All still wrap ErrWeakPassword, so handlers matching
 	// the umbrella keep working; errcode.Lookup returns the narrower binding.
@@ -60,6 +61,7 @@ func init() {
 	errcode.Bind(ErrPhoneExists, codePhoneExists)
 	errcode.Bind(ErrLastSuperAdmin, codeLastSuperAdmin)
 	errcode.Bind(ErrMFAAlreadyExists, codeMFAAlreadyExists)
+	errcode.Bind(ErrMFAFactorNotFound, codeMFAFactorNotFound)
 	errcode.Bind(ErrPasswordAlreadySet, codePasswordAlreadySet)
 	errcode.Bind(ErrExternalIDTaken, codeExternalIDTaken)
 	errcode.Bind(ErrIdentityAlreadyBound, codeIdentityAlreadyBound)

@@ -5,6 +5,12 @@ export default {
     verify: 'Verify',
     success: 'Verified',
     failed: 'Verification failed',
+    wrongPassword: 'Incorrect password',
+    wrongCode: 'Incorrect verification code',
+    wrongBackupCode: 'Incorrect backup code',
+    stillSignedIn: 'Check it and try again. You are still signed in.',
+    showPassword: 'Show password',
+    hidePassword: 'Hide password',
     notConfirmed: 'Your identity was not confirmed, so nothing was changed.',
     enrollRequired: 'This action requires two-step verification. Please set it up first.',
     // Password fallback: shown to accounts with no authenticator enrolled, so a
@@ -15,6 +21,9 @@ export default {
     // nothing to challenge against, so enrollment is the only way forward.
     noMethod: 'This action needs a fresh identity check, but your account has no authenticator or password to verify against. Set up two-step verification first.',
     setUpMfa: 'Set up two-step verification',
+    // The only factor is a passkey that cannot be used here, and no backup code
+    // is left. Not noMethod: this account does hold a factor.
+    passkeyUnusable: 'This action needs a fresh identity check, but your passkey cannot be used in this browser or at this address, and your account has no backup codes left. Use a browser or address that supports your passkey, or ask your administrator.',
     // Standalone /step-up page, opened by the browser extension when its sudo
     // window has lapsed.
     pageTitle: 'Identity check',

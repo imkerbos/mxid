@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/imkerbos/mxid/pkg/errcode"
 	"github.com/imkerbos/mxid/pkg/session"
@@ -363,5 +365,47 @@ func TestEnrollGateCountsPasskeys(t *testing.T) {
 	}, session.NamespacePortal)
 	if err != nil || resp.MFARequired || resp.SessionID == "" {
 		t.Fatalf("login with no factor: %+v %v", resp, err)
+	}
+}
+
+// backup_codes hides the backup-code input only when the server knows there is
+// no code left. Not knowing (a failed lookup, or none wired) must keep it.
+func TestStepUpReportsBackupCodes(t *testing.T) {
+	count := func(n int, err error) BackupCodeCounter {
+		return func(_ context.Context, userID int64) (int, error) {
+			if userID != 1 {
+				t.Errorf("asked for user %d, want the session's", userID)
+			}
+			return n, err
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		counter BackupCodeCounter
+		want    bool
+		warns   int
+	}{
+		{"codes left", count(3, nil), true, 0},
+		{"none left", count(0, nil), false, 0},
+		{"lookup fails", count(0, errors.New("db down")), true, 1},
+		{"not wired", nil, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newPasskeyEnv(t, false, &stubPasskeys{has: true, available: true})
+			core, logs := observer.New(zap.DebugLevel)
+			env.engine.SetLogger(zap.New(core))
+			env.engine.SetBackupCodeCounter(tc.counter)
+
+			w := env.route(http.MethodGet, "/step-up", "")
+			if !strings.Contains(w.Body.String(), `"backup_codes":`) {
+				t.Fatalf("field missing: %s", w.Body.String())
+			}
+			if got := stepUpMethodBody(t, w); got.BackupCodes != tc.want || got.Method != StepUpMethodWebAuthn {
+				t.Fatalf("got %+v, want backup_codes %v", got, tc.want)
+			}
+			if logs.Len() != tc.warns {
+				t.Fatalf("%d log entries, want %d", logs.Len(), tc.warns)
+			}
+		})
 	}
 }

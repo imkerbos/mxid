@@ -51,6 +51,9 @@ export const CODE_FORM_STEP_UP_REQUIRED = 40133
 export const CODE_MFA_ENROLL_REQUIRED = 40331
 export const CODE_EE_FEATURE_REQUIRED = 40332
 export const CODE_PASSWORD_CHANGE_REQUIRED = 40333
+// A step-up proof was refused (errcode.NumStepUpVerifyFailed). One code for
+// every proof; the prompt knows which one it asked for.
+export const CODE_STEP_UP_FAILED = 40334
 // Identity-rebind conflicts (errcode.NumExternalIDTaken / NumIdentityAlreadyBound /
 // NumExternalUserDeleted / NumIdentityOwnerDeleted). All four are registered
 // Localized in the catalog: extractMessage REPLACES the server's sentence with

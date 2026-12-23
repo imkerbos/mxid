@@ -1058,3 +1058,38 @@ func TestLastPasskeyKeepsBackupCodesWhenTheTOTPLookupFails(t *testing.T) {
 		t.Fatalf("%d backup codes left, want all (%v)", n, err)
 	}
 }
+
+// The step-up probe counts the account's real backup codes, on both surfaces.
+func TestStepUpProbeReportsBackupCodesAsWired(t *testing.T) {
+	e := newSelfEnv(t)
+	e.addPasskey()
+	probe := func(wantCodes bool) {
+		t.Helper()
+		for _, ns := range []string{session.NamespacePortal, session.NamespaceConsole} {
+			w := e.call(ns, e.session(ns), http.MethodGet, "/auth/step-up", ``)
+			want(t, "probe "+ns, w, http.StatusOK, 0)
+			if _, data := answer(t, w); data["backup_codes"] != wantCodes || data["method"] != "webauthn" {
+				t.Fatalf("%s: %v, want backup_codes %v", ns, data, wantCodes)
+			}
+		}
+	}
+	probe(false)
+	if _, err := e.users.Service.GenerateBackupCodes(context.Background(), selfUser); err != nil {
+		t.Fatal(err)
+	}
+	probe(true)
+}
+
+// Deleting a TOTP the account does not have, through the real store.
+func TestSelfDeleteMissingTOTPIs404(t *testing.T) {
+	for _, ns := range []string{session.NamespacePortal, session.NamespaceConsole} {
+		e := newSelfEnv(t)
+		e.addPasskey()
+		sid := e.session(ns)
+		wantStepUp(t, "stale "+ns, e.call(ns, sid, http.MethodDelete, "/security/mfa/totp", ``))
+		if err := e.mgr.MarkMFAVerified(context.Background(), ns, sid); err != nil {
+			t.Fatal(err)
+		}
+		want(t, "fresh "+ns, e.call(ns, sid, http.MethodDelete, "/security/mfa/totp", ``), http.StatusNotFound, errcode.NumNotFound)
+	}
+}

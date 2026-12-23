@@ -92,6 +92,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It now refuses.
 - Restoring a deleted user was not counted against the user cap, so deleting
   and restoring was a way past it.
+- The re-authentication prompts on the portal and the console now say what was
+  wrong (password, verification code or backup code) instead of one generic
+  sentence, and the password field has a show / hide button. An account whose
+  only factor is a passkey and that has no backup codes left is no longer
+  offered a backup-code field; if its passkey cannot be used there either, the
+  prompt says so. `GET /auth/step-up` on both surfaces reports this as
+  `backup_codes`.
+- Removing a second factor that does not exist, from the user administration
+  page's API or one's own security page, answered `500`. It now answers `404`
+  / `40401`, after the permission and re-authentication checks.
 
 ### Added
 

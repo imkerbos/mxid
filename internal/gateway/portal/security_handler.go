@@ -786,6 +786,10 @@ func (h *SecurityHandler) deleteTOTP(c *gin.Context) {
 	}
 
 	if err := h.mfaQuerier.DeleteTOTP(c.Request.Context(), userID); err != nil {
+		if errors.Is(err, user.ErrMFAFactorNotFound) {
+			response.MapError(c, err)
+			return
+		}
 		response.InternalError(c, "failed to delete totp", err)
 		return
 	}

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { authApi, passkeyApi, useTranslation, getPasskeyAssertion, isWebAuthnError, webAuthnErrorKey, webAuthnSupported, type StepUpMethod } from '@mxid/shared'
+import { authApi, passkeyApi, useTranslation, getPasskeyAssertion, isWebAuthnError, webAuthnErrorKey, webAuthnSupported, stepUpFailure, webauthnStepUpView, type StepUpMethod } from '@mxid/shared'
 import { Button, Field, Input } from '@mxid/shared/ui'
 import { toast, extractMessage } from '@mxid/shared/ui/toast'
-import { Fingerprint, Loader2 } from 'lucide-react'
+import { Eye, EyeOff, Fingerprint, Loader2 } from 'lucide-react'
 
 /**
  * StepUpPrompt — the portal's sudo-window challenge, shared by the global
@@ -18,7 +18,8 @@ import { Fingerprint, Loader2 } from 'lucide-react'
  *    a connected extension) was permanently unreachable for accounts that never
  *    enrolled MFA — the prompt demanded a code they had no way to produce.
  *  - 'webauthn' — the only factor is a passkey. The passkey button is the
- *    answer; the code input takes a backup code only.
+ *    answer; the code input takes a backup code only, and is left out when the
+ *    server says there is none.
  *  - 'none'     — external-IdP account with neither. Nothing to verify against,
  *    so we point them at enrollment instead of showing a dead input.
  *
@@ -36,8 +37,10 @@ export default function StepUpPrompt({
   const navigate = useNavigate()
   const [method, setMethod] = useState<StepUpMethod | null>(null)
   const [passkey, setPasskey] = useState(false)
+  const [backupCodes, setBackupCodes] = useState<boolean | undefined>()
   const [code, setCode] = useState('')
   const [password, setPassword] = useState('')
+  const [showPwd, setShowPwd] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
@@ -48,6 +51,7 @@ export default function StepUpPrompt({
         if (!alive) return
         setMethod(r.method)
         setPasskey(!!r.passkey && webAuthnSupported())
+        setBackupCodes(r.backup_codes)
       })
       // A failed probe must not strand the user on a spinner: fall back to the
       // strongest challenge and let the server refuse it if that was wrong.
@@ -72,12 +76,15 @@ export default function StepUpPrompt({
       toast.success(t('stepup.success'))
       setCode('')
       setPassword('')
+      setShowPwd(false)
       onVerified()
     } catch (e) {
       // A refused proof is no use for the retry, and must not stay on screen.
       setCode('')
       setPassword('')
-      toast.error(t('stepup.failed'), extractMessage(e))
+      setShowPwd(false)
+      const { title, detail } = stepUpFailure(e, method, t)
+      toast.error(title, detail)
     } finally {
       setSubmitting(false)
     }
@@ -93,6 +100,7 @@ export default function StepUpPrompt({
       toast.success(t('stepup.success'))
       setCode('')
       setPassword('')
+      setShowPwd(false)
       onVerified()
     } catch (e) {
       toast.error(t('stepup.failed'), isWebAuthnError(e) ? t(webAuthnErrorKey(e.kind)) : extractMessage(e))
@@ -112,6 +120,23 @@ export default function StepUpPrompt({
     return (
       <div className="flex items-center justify-center py-8">
         <Loader2 className="h-5 w-5 animate-spin text-primary" />
+      </div>
+    )
+  }
+
+  const webauthn = webauthnStepUpView(passkey, backupCodes)
+
+  if (method === 'webauthn' && webauthn.deadEnd) {
+    return (
+      <div className="space-y-4">
+        <p className="text-sm text-muted">{t('stepup.passkeyUnusable')}</p>
+        {onCancel && (
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={onCancel}>
+              {t('common.cancel')}
+            </Button>
+          </div>
+        )}
       </div>
     )
   }
@@ -155,7 +180,7 @@ export default function StepUpPrompt({
         </Button>
       )}
       {method === 'webauthn' ? (
-        <Field label={passkey ? t('passkey.stepup.backupLabel') : t('passkey.login.backupLabel')}>
+        webauthn.backupField && <Field label={passkey ? t('passkey.stepup.backupLabel') : t('passkey.login.backupLabel')}>
           <Input
             autoFocus={!passkey}
             autoComplete="one-time-code"
@@ -181,14 +206,26 @@ export default function StepUpPrompt({
         </>
       ) : (
         <Field label={t('stepup.passwordLabel')}>
-          <Input
-            autoFocus
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && submit()}
-          />
+          <div className="relative">
+            <Input
+              autoFocus
+              aria-label={t('stepup.passwordLabel')}
+              type={showPwd ? 'text' : 'password'}
+              autoComplete="current-password"
+              className="pr-10"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && submit()}
+            />
+            <button
+              type="button"
+              aria-label={showPwd ? t('stepup.hidePassword') : t('stepup.showPassword')}
+              onClick={() => setShowPwd(!showPwd)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-faint hover:text-muted"
+            >
+              {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
         </Field>
       )}
       <div className="flex justify-end gap-2">
@@ -197,13 +234,15 @@ export default function StepUpPrompt({
             {t('common.cancel')}
           </Button>
         )}
-        <Button
-          onClick={submit}
-          loading={submitting}
-          disabled={!codeReady}
-        >
-          {t('stepup.verify')}
-        </Button>
+        {(method !== 'webauthn' || webauthn.backupField) && (
+          <Button
+            onClick={submit}
+            loading={submitting}
+            disabled={!codeReady}
+          >
+            {t('stepup.verify')}
+          </Button>
+        )}
       </div>
     </div>
   )

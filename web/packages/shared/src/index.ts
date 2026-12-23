@@ -8,3 +8,4 @@ export { default as ForcePasswordChange } from './components/ForcePasswordChange
 export { default as ForceMfaEnroll } from './components/ForceMfaEnroll'
 export { default as PasskeysSection } from './components/PasskeysSection'
 export { factorErrorMessage } from './components/factorError'
+export { stepUpFailure, webauthnStepUpView } from './components/stepUpPrompt'

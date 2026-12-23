@@ -16,6 +16,7 @@ import (
 	"github.com/imkerbos/mxid/pkg/snowflake"
 	"github.com/imkerbos/mxid/pkg/tenantscope"
 	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
 )
 
 // Engine errors.
@@ -94,6 +95,8 @@ type Engine struct {
 	rdb            *redis.Client
 	mfaVerifier    MFAVerifier
 	passkeys       PasskeyVerifier
+	backupCodes    BackupCodeCounter
+	logger         *zap.Logger
 	mfaRateLimiter *MFARateLimiter
 	loginRecorder  LoginRecorder
 	loginLimiter   *ratelimit.Limiter
@@ -458,6 +461,36 @@ func (e *Engine) StepUpMethod(ctx context.Context, tenantID, userID int64) strin
 		return StepUpMethodPassword
 	}
 	return StepUpMethodNone
+}
+
+// BackupCodeCounter returns how many unused backup codes a user has left.
+type BackupCodeCounter func(ctx context.Context, userID int64) (int, error)
+
+var errBackupCodesUnwired = errors.New("backup code lookup not wired")
+
+// SetBackupCodeCounter wires the backup-code lookup behind HasBackupCodes.
+func (e *Engine) SetBackupCodeCounter(f BackupCodeCounter) { e.backupCodes = f }
+
+// SetLogger wires the engine's logger. nil logs nothing.
+func (e *Engine) SetLogger(l *zap.Logger) { e.logger = l }
+
+// HasBackupCodes reports whether the step-up prompt should offer a backup-code
+// input. Display only: the submitted code is verified regardless. When the
+// answer is unknown it is true, because hiding the only recovery path is worse
+// than showing an input that may refuse.
+func (e *Engine) HasBackupCodes(ctx context.Context, userID int64) bool {
+	err := errBackupCodesUnwired
+	if e.backupCodes != nil {
+		var n int
+		if n, err = e.backupCodes(ctx, userID); err == nil {
+			return n > 0
+		}
+	}
+	if e.logger != nil {
+		e.logger.Warn("step-up: backup code lookup failed, offering the input anyway",
+			zap.Int64("user_id", userID), zap.Error(err))
+	}
+	return true
 }
 
 // HasLocalPassword reports whether the user can authenticate with a local

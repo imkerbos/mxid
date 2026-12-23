@@ -22,6 +22,9 @@ var (
 	ErrMFAAlreadyExists = errors.New("totp already enrolled")
 	ErrMFANotEnrolled   = errors.New("totp not enrolled")
 	ErrMFAInvalidCode   = errors.New("invalid totp code")
+	// ErrMFAFactorNotFound — the factor to delete does not exist. Not
+	// ErrMFANotEnrolled: the route takes any factor type, not only totp.
+	ErrMFAFactorNotFound = errors.New("mfa factor not found")
 	// ErrMFACodeReused is a cryptographically-valid code whose time-step was
 	// already consumed (single-use replay). Distinct from ErrMFAInvalidCode so
 	// authenticated callers (enroll/re-verify) can tell the user to wait for the

@@ -47,6 +47,7 @@ func Register(
 	)
 	engine.RegisterProvider(localProvider)
 	engine.SetMFAVerifier(mfaVerifier)
+	engine.SetLogger(app.Logger)
 
 	// Create captcha service
 	captchaSvc := NewCaptchaService(app.Redis)

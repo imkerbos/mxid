@@ -16,6 +16,9 @@ export interface StepUpMethodInfo {
   methods?: string[]
   // true when the passkey step-up routes will accept this session.
   passkey?: boolean
+  // false when no unused backup code is left. Absent from an older server,
+  // which reads as true: never hide the recovery path on a guess.
+  backup_codes?: boolean
 }
 
 // StepUpProof carries exactly the field the resolved method asks for. The

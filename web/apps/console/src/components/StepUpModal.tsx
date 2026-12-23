@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { authApi, passkeyApi, setStepUpHandler, useTranslation, getPasskeyAssertion, isWebAuthnError, webAuthnErrorKey, webAuthnSupported, type StepUpMethod } from '@mxid/shared'
-import { Fingerprint } from 'lucide-react'
+import { authApi, passkeyApi, setStepUpHandler, useTranslation, getPasskeyAssertion, isWebAuthnError, webAuthnErrorKey, webAuthnSupported, stepUpFailure, webauthnStepUpView, type StepUpMethod } from '@mxid/shared'
+import { Eye, EyeOff, Fingerprint } from 'lucide-react'
 import { Modal, Input, Button, Field } from './ui'
 import { toast, extractMessage } from './ui/toast'
 
@@ -17,12 +17,14 @@ export default function StepUpModal() {
   const [open, setOpen] = useState(false)
   const [code, setCode] = useState('')
   const [password, setPassword] = useState('')
+  const [showPwd, setShowPwd] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   // What the session can answer with, probed each time the prompt opens.
   // Until the probe lands (or if it fails) the prompt is the TOTP one it has
   // always been; a 'webauthn' or 'password' account or passkey: true changes it.
   const [method, setMethod] = useState<StepUpMethod | null>(null)
   const [passkey, setPasskey] = useState(false)
+  const [backupCodes, setBackupCodes] = useState<boolean | undefined>()
   const pending = useRef<{ resolve: () => void; reject: () => void } | null>(null)
   // Guards the enrollment notice against firing once per failed request.
   const enrollAnnounced = useRef(false)
@@ -36,12 +38,14 @@ export default function StepUpModal() {
           setPassword('')
           setMethod(null)
           setPasskey(false)
+          setBackupCodes(undefined)
           setOpen(true)
           authApi
             .stepUpMethod()
             .then((r) => {
               setMethod(r.method)
               setPasskey(!!r.passkey && webAuthnSupported())
+              setBackupCodes(r.backup_codes)
             })
             .catch(() => {
               /* keep the TOTP prompt; the server refuses a wrong proof */
@@ -77,6 +81,7 @@ export default function StepUpModal() {
   const settle = (ok: boolean) => {
     setOpen(false)
     setPassword('')
+    setShowPwd(false)
     const p = pending.current
     pending.current = null
     if (!p) return
@@ -86,6 +91,9 @@ export default function StepUpModal() {
 
   // A passkey-only account's code input takes a backup code (XXXX-XXXX).
   const backupOnly = method === 'webauthn'
+  const webauthn = webauthnStepUpView(passkey, backupCodes)
+  const deadEnd = backupOnly && webauthn.deadEnd
+  const hasInput = !backupOnly || webauthn.backupField
   // An account with no factor yet proves itself with its password. Enrolling a
   // first factor asks for exactly that.
   const byPassword = method === 'password'
@@ -105,7 +113,9 @@ export default function StepUpModal() {
     } catch (e) {
       // A refused password is not kept in state either.
       setPassword('')
-      toast.error(t('stepup.failed'), extractMessage(e))
+      setShowPwd(false)
+      const { title, detail } = stepUpFailure(e, method, t)
+      toast.error(title, detail)
     } finally {
       setSubmitting(false)
     }
@@ -139,7 +149,7 @@ export default function StepUpModal() {
     <Modal open={open} title={t('stepup.title')} onClose={() => settle(false)} size="sm" elevated>
       <div className="space-y-4">
         <p className="text-sm text-muted">
-          {backupOnly ? (passkey ? t('passkey.stepup.hint') : t('passkey.login.backupOnlyHint')) : byPassword ? t('stepup.passwordHint') : t('stepup.hint')}
+          {deadEnd ? t('stepup.passkeyUnusable') : backupOnly ? (passkey ? t('passkey.stepup.hint') : t('passkey.login.backupOnlyHint')) : byPassword ? t('stepup.passwordHint') : t('stepup.hint')}
         </p>
         {passkey && (
           <Button
@@ -154,17 +164,29 @@ export default function StepUpModal() {
         )}
         {byPassword ? (
           <Field label={t('stepup.passwordLabel')}>
-            <Input
-              autoFocus
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && submit()}
-            />
+            <div className="relative">
+              <Input
+                autoFocus
+                aria-label={t('stepup.passwordLabel')}
+                type={showPwd ? 'text' : 'password'}
+                autoComplete="current-password"
+                className="pr-10"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submit()}
+              />
+              <button
+                type="button"
+                aria-label={showPwd ? t('stepup.hidePassword') : t('stepup.showPassword')}
+                onClick={() => setShowPwd(!showPwd)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-faint hover:text-muted"
+              >
+                {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </Field>
         ) : backupOnly ? (
-          <Field label={passkey ? t('passkey.stepup.backupLabel') : t('passkey.login.backupLabel')}>
+          webauthn.backupField && <Field label={passkey ? t('passkey.stepup.backupLabel') : t('passkey.login.backupLabel')}>
             <Input
               autoFocus={!passkey}
               autoComplete="one-time-code"
@@ -193,9 +215,11 @@ export default function StepUpModal() {
           <Button variant="secondary" onClick={() => settle(false)} disabled={submitting}>
             {t('common.cancel')}
           </Button>
-          <Button onClick={submit} loading={submitting} disabled={!codeReady}>
-            {t('stepup.verify')}
-          </Button>
+          {hasInput && (
+            <Button onClick={submit} loading={submitting} disabled={!codeReady}>
+              {t('stepup.verify')}
+            </Button>
+          )}
         </div>
       </div>
     </Modal>

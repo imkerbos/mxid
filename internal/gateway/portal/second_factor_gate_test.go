@@ -19,6 +19,7 @@ import (
 	"github.com/imkerbos/mxid/internal/domain/authn"
 	"github.com/imkerbos/mxid/internal/domain/user"
 	"github.com/imkerbos/mxid/pkg/errcode"
+	"github.com/imkerbos/mxid/pkg/event"
 )
 
 // countingMFAQuerier records which writes reached the factor store.
@@ -34,6 +35,7 @@ type countingMFAQuerier struct {
 	// sids are the sessions enrolment was asked for.
 	sids        []string
 	activateErr error
+	deleteErr   error
 }
 
 func (q *countingMFAQuerier) ListMFA(context.Context, int64) ([]*MFAInfo, error) {
@@ -61,7 +63,7 @@ func (q *countingMFAQuerier) ActivateTOTP(_ context.Context, _ int64, sid, _ str
 }
 func (q *countingMFAQuerier) DeleteTOTP(context.Context, int64) error {
 	q.deletes++
-	return nil
+	return q.deleteErr
 }
 func (q *countingMFAQuerier) GenerateBackupCodes(context.Context, int64) ([]string, error) {
 	q.generated++
@@ -291,6 +293,46 @@ func TestDeleteTOTPNeedsAFreshStepUp(t *testing.T) {
 	fresh := newGateEnv(true, false, true)
 	if w := fresh.do(http.MethodDelete, "/security/mfa/totp", ``); w.Code != http.StatusOK || fresh.mfa.deletes != 1 {
 		t.Fatalf("fresh session: %d %s (deletes %d)", w.Code, w.Body.String(), fresh.mfa.deletes)
+	}
+}
+
+// Deleting a TOTP that is not there is a 404 with no audit event, and only for
+// a caller past the step-up gate: a stale session must not learn it.
+func TestDeleteMissingTOTPIs404(t *testing.T) {
+	build := func(fresh bool) (*gateEnv, chan event.Event) {
+		env := newGateEnv(false, true, fresh)
+		env.mfa.deleteErr = user.ErrMFAFactorNotFound
+		env.h.bus = event.NewBus(nil)
+		published := make(chan event.Event, 1)
+		env.h.bus.Subscribe(event.MFADisabled, func(_ context.Context, ev event.Event) { published <- ev })
+		return env, published
+	}
+	stale, _ := build(false)
+	wantStepUp(t, "stale session", stale.do(http.MethodDelete, "/security/mfa/totp", ``))
+
+	env, published := build(true)
+	if w := env.do(http.MethodDelete, "/security/mfa/totp", ``); w.Code != http.StatusNotFound || bodyCode(t, w) != errcode.NumNotFound {
+		t.Fatalf("missing totp: %d %s", w.Code, w.Body.String())
+	}
+	select {
+	case <-published:
+		t.Fatal("audit event for a factor that was not there")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Any other failure is still a 500, and a real delete still publishes.
+	env.mfa.deleteErr = errors.New("db down")
+	if w := env.do(http.MethodDelete, "/security/mfa/totp", ``); w.Code != http.StatusInternalServerError {
+		t.Fatalf("store failure: %d %s", w.Code, w.Body.String())
+	}
+	env.mfa.deleteErr = nil
+	if w := env.do(http.MethodDelete, "/security/mfa/totp", ``); w.Code != http.StatusOK {
+		t.Fatalf("real delete: %d %s", w.Code, w.Body.String())
+	}
+	select {
+	case <-published:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a real delete published nothing")
 	}
 }
 

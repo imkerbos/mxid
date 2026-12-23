@@ -714,10 +714,12 @@ type StepUpRequest struct {
 // every account that existed before passkeys ("totp" whenever TOTP is
 // enrolled). Methods lists every proof the account can answer with here, and
 // Passkey says whether the passkey step-up routes will accept this session.
+// BackupCodes says whether an unused backup code is left (true when unknown).
 type StepUpMethodResponse struct {
-	Method  string   `json:"method"`
-	Methods []string `json:"methods"`
-	Passkey bool     `json:"passkey"`
+	Method      string   `json:"method"`
+	Methods     []string `json:"methods"`
+	Passkey     bool     `json:"passkey"`
+	BackupCodes bool     `json:"backup_codes"`
 }
 
 // stepUpSession resolves and validates the session behind a step-up request,
@@ -785,7 +787,10 @@ func (h *Handler) stepUpMethodHandler(namespace, cookieName string) gin.HandlerF
 		case StepUpMethodPassword:
 			methods = append(methods, StepUpMethodPassword)
 		}
-		response.OK(c, StepUpMethodResponse{Method: method, Methods: methods, Passkey: passkey})
+		response.OK(c, StepUpMethodResponse{
+			Method: method, Methods: methods, Passkey: passkey,
+			BackupCodes: h.engine.HasBackupCodes(ctx, sess.UserID),
+		})
 	}
 }
 

@@ -8,6 +8,12 @@ export default {
     verify: '验证',
     success: '已验证',
     failed: '验证失败',
+    wrongPassword: '密码不正确',
+    wrongCode: '验证码不正确',
+    wrongBackupCode: '备用恢复码不正确',
+    stillSignedIn: '请检查后重试，你的登录状态没有失效。',
+    showPassword: '显示密码',
+    hidePassword: '隐藏密码',
     notConfirmed: '未完成身份核验，未做任何修改。',
     enrollRequired: '此操作需要两步验证，请先完成绑定。',
     // Password fallback: shown to accounts with no authenticator enrolled, so a
@@ -18,6 +24,9 @@ export default {
     // nothing to challenge against, so enrollment is the only way forward.
     noMethod: '此操作需要重新核验身份，但你的账号既没有绑定认证器，也没有可用的登录密码。请先绑定两步验证。',
     setUpMfa: '去绑定两步验证',
+    // The only factor is a passkey that cannot be used here, and no backup code
+    // is left. Not noMethod: this account does hold a factor.
+    passkeyUnusable: '此操作需要重新核验身份，但当前浏览器或访问地址无法使用你的通行密钥，账号也没有可用的备用恢复码。请换用支持通行密钥的浏览器或访问地址，或联系管理员。',
     // Standalone /step-up page, opened by the browser extension when its sudo
     // window has lapsed.
     pageTitle: '身份核验',

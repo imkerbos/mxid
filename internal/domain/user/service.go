@@ -1053,11 +1053,14 @@ func (s *Service) DeleteMFA(ctx context.Context, userID int64, mfaType string) e
 		}
 		keepCodes = held
 	}
+	remove := s.repo.DeleteMFA
 	if mfaType == MFATypeTotp && !keepCodes {
-		if err := s.repo.DeleteMFATx(ctx, userID, mfaType); err != nil {
-			return fmt.Errorf("delete mfa: %w", err)
+		remove = s.repo.DeleteMFATx
+	}
+	if err := remove(ctx, userID, mfaType); err != nil {
+		if dberr.IsNotFound(err) {
+			return ErrMFAFactorNotFound
 		}
-	} else if err := s.repo.DeleteMFA(ctx, userID, mfaType); err != nil {
 		return fmt.Errorf("delete mfa: %w", err)
 	}
 	s.eventBus.Publish(ctx, event.Event{
