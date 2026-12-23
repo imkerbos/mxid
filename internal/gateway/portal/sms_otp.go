@@ -286,6 +286,12 @@ func (h *SMSOTPHandler) login(c *gin.Context) {
 		response.InternalError(c, "failed to create session", err)
 		return
 	}
+	// Lets a forced first-factor enrolment go ahead: the account may have a
+	// local password its owner does not know. A failure only means a prompt.
+	if err := h.sessionMgr.MarkLoginSMS(c.Request.Context(), session.NamespacePortal, sess.ID); err != nil {
+		h.logger.Warn("sms login: login proof not recorded",
+			zap.Int64("user_id", userID), zap.Error(err))
+	}
 	// Stamp last-login. Passwordless logins bypass the password engine's
 	// completeLogin (the only other UpdateLastLogin caller), so without this
 	// the user's "last login" never reflects an SMS OTP sign-in. Best-effort:

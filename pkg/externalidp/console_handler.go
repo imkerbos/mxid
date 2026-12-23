@@ -242,23 +242,28 @@ func (h *ConsoleHandler) fail(c *gin.Context, msg string, err error) {
 	c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context())+"&reason="+consoleFailureSlug(err))
 }
 
+func (h *ConsoleHandler) callbackURL(ctx context.Context, idpCode string) string {
+	return buildRedirectURI(callbackBase(ctx, h.urlProvider, h.tenantID, h.baseURL), consoleCallbackNamespace, idpCode)
+}
+
 func (h *ConsoleHandler) start(c *gin.Context) {
 	code := c.Param("code")
 	finalURL := h.resolveReturnTo(c.Request.Context(), c.Query("return_to"))
-	backend := callbackBase(c.Request.Context(), h.urlProvider, h.tenantID, h.baseURL)
-	redirectURI := buildRedirectURI(backend, consoleCallbackNamespace, code)
-	authURL, err := h.svc.StartLogin(c.Request.Context(), h.tenantID, code, redirectURI, finalURL)
+	redirectURI := h.callbackURL(c.Request.Context(), code)
+	started, err := h.svc.StartLogin(c.Request.Context(), h.tenantID, code, redirectURI, finalURL)
 	if err != nil {
 		c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context()))
 		return
 	}
-	c.Redirect(http.StatusFound, authURL)
+	http.SetCookie(c.Writer, startCookie(started.State, started.BrowserSecret, redirectURI, h.cookieDomain, h.cookieSecure, int(stateTTL.Seconds())))
+	c.Redirect(http.StatusFound, started.AuthorizeURL)
 }
 
 func (h *ConsoleHandler) callback(c *gin.Context) {
 	state := c.Query("state")
 	cbCode := c.Query("code")
-	idp, identity, finalURL, _, err := h.svc.FinishLogin(c.Request.Context(), state, cbCode)
+	secret := takeStartSecret(c, h.callbackURL(c.Request.Context(), c.Param("code")), h.cookieDomain, h.cookieSecure)
+	idp, identity, finalURL, _, err := h.svc.FinishLogin(c.Request.Context(), state, cbCode, secret)
 	if err != nil {
 		h.fail(c, "external console login: callback failed", err)
 		return
@@ -312,6 +317,8 @@ func (h *ConsoleHandler) callback(c *gin.Context) {
 		return
 	}
 	c.SetCookie(h.cookieName, sess.ID, 86400, "/", h.cookieDomain, h.cookieSecure, true)
+	// The console forces first-factor enrolment too (see mintExternalSessions).
+	_ = h.sessionMgr.MarkLoginFederated(c.Request.Context(), session.NamespaceConsole, sess.ID)
 
 	// Stamp last-login (see portal_handler.go): external logins bypass the
 	// password engine, so the stamp must happen here. Best-effort but logged.

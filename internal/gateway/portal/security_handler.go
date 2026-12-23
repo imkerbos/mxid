@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -57,6 +58,34 @@ type SecurityHandler struct {
 	// stepUpWindowFn resolves the tenant's configured sudo window. Optional:
 	// unset falls back to defaultStepUpWindow.
 	stepUpWindowFn func() time.Duration
+	// hasMFAFn is the engine's single "holds a second factor" definition (TOTP
+	// or passkey). Optional: unset, only a verified TOTP counts, which is what
+	// the engine itself answers when no passkey domain is wired.
+	hasMFAFn func(ctx context.Context, userID int64) (bool, error)
+	// hasLocalPasswordFn tells the enrolment gate whether a factor-less
+	// account can step up with a password (authn.EnrolGate). Optional: unset
+	// is read as "has a password", so the gate demands step-up.
+	hasLocalPasswordFn func(ctx context.Context, tenantID, userID int64) (bool, error)
+	// mfaRequiredFn reports whether the MFA policy obliges the user to hold a
+	// factor. Optional: unset, the login-time password never counts.
+	mfaRequiredFn func(ctx context.Context, tenantID, userID int64) (bool, error)
+}
+
+// SetMFARequired injects the MFA policy lookup, with its error kept.
+func (h *SecurityHandler) SetMFARequired(fn func(ctx context.Context, tenantID, userID int64) (bool, error)) {
+	h.mfaRequiredFn = fn
+}
+
+// SetHasLocalPassword injects the engine's fail-closed password lookup used
+// by the first-factor enrolment gate.
+func (h *SecurityHandler) SetHasLocalPassword(fn func(ctx context.Context, tenantID, userID int64) (bool, error)) {
+	h.hasLocalPasswordFn = fn
+}
+
+// SetHasMFA injects the engine's HasMFA, so a passkey-only account is treated
+// as holding a factor here exactly as it is at login and step-up.
+func (h *SecurityHandler) SetHasMFA(fn func(ctx context.Context, userID int64) (bool, error)) {
+	h.hasMFAFn = fn
 }
 
 // SetStepUpWindowProvider injects the runtime sudo window so this handler and
@@ -225,12 +254,16 @@ func (h *SecurityHandler) countBackupCodes(c *gin.Context) {
 	response.OK(c, gin.H{"remaining": n})
 }
 
-// hasVerifiedTOTP checks the MFA list for an active TOTP factor.
-// stepUpAlreadyFresh reports whether this session passed MFA recently enough
-// that a further challenge would be noise. Falls closed: no session id, no
-// querier or an unreadable session all mean "not fresh", so the TOTP path below
-// still runs.
-func (h *SecurityHandler) stepUpAlreadyFresh(c *gin.Context) bool {
+// stepUpAlreadyFresh reports whether this session passed a step-up proof
+// recently enough that a further challenge would be noise. hasFactor is whether
+// the account holds a second factor now (a password proof then does not count).
+// Falls closed: no session id, no querier or an unreadable session all mean
+// "not fresh", so the TOTP path below still runs.
+func (h *SecurityHandler) stepUpAlreadyFresh(c *gin.Context, hasFactor bool) bool {
+	return h.freshWithin(c, h.stepUpWindow(), hasFactor)
+}
+
+func (h *SecurityHandler) freshWithin(c *gin.Context, window time.Duration, hasFactor bool) bool {
 	if h.sessionQuerier == nil {
 		return false
 	}
@@ -238,7 +271,128 @@ func (h *SecurityHandler) stepUpAlreadyFresh(c *gin.Context) bool {
 	if sid == "" {
 		return false
 	}
-	return h.sessionQuerier.StepUpFreshWithin(c.Request.Context(), h.namespace, sid, h.stepUpWindow())
+	return h.sessionQuerier.StepUpFreshWithin(c.Request.Context(), h.namespace, sid, window, hasFactor)
+}
+
+// StepUpFresh is the same check for the gates that take only the request (TOTP
+// removal and the passkey routes on this surface), so every self-service gate
+// reads the sudo window the same way, including what a zero window means. The
+// factors are looked up here; a failed lookup reads as "not fresh".
+func (h *SecurityHandler) StepUpFresh(c *gin.Context) bool {
+	userID, ok := authn.GetUserID(c)
+	if !ok {
+		return false
+	}
+	anyFactor, _, err := h.secondFactors(c.Request.Context(), userID)
+	if err != nil {
+		return false
+	}
+	return h.stepUpAlreadyFresh(c, anyFactor)
+}
+
+// LoginProofForEnrolment is authn.EnrolGate.LoginProof for this surface, shared
+// with its passkey routes. The gate has already established that the account
+// holds no factor. A failed policy lookup reads as "not obliged": the user is
+// then prompted, never waved through.
+func (h *SecurityHandler) LoginProofForEnrolment(c *gin.Context) bool {
+	userID, ok := authn.GetUserID(c)
+	sid := c.GetString(authn.CtxSessionID)
+	if !ok || sid == "" || h.sessionQuerier == nil || h.mfaRequiredFn == nil {
+		return false
+	}
+	ctx := c.Request.Context()
+	if !h.sessionQuerier.LoginProofFreshWithin(ctx, h.namespace, sid, h.stepUpWindow()) {
+		return false
+	}
+	tid, _ := authn.GetTenantID(c)
+	required, err := h.mfaRequiredFn(ctx, tid, userID)
+	return err == nil && required
+}
+
+// secondFactors reports whether the user holds any second factor, and whether
+// one of them is a verified TOTP (the factor whose code the request bodies on
+// this handler may carry). Fails closed: a lookup error is returned, never
+// read as "no factor".
+func (h *SecurityHandler) secondFactors(ctx context.Context, userID int64) (anyFactor, totp bool, err error) {
+	if h.mfaQuerier == nil {
+		return false, false, errors.New("mfa querier not configured")
+	}
+	mfas, err := h.mfaQuerier.ListMFA(ctx, userID)
+	if err != nil {
+		return false, false, err
+	}
+	totp = hasVerifiedTOTP(mfas)
+	if h.hasMFAFn == nil {
+		return totp, totp, nil
+	}
+	anyFactor, err = h.hasMFAFn(ctx, userID)
+	if err != nil {
+		return false, false, err
+	}
+	return anyFactor || totp, totp, nil
+}
+
+// requireSecondFactorProof gates a write that a stolen session must not be
+// able to make on an account that holds a second factor. It returns true when
+// the request may proceed, having written the refusal otherwise.
+//
+//   - no factor at all: proceed (nothing to prove; first enrolment).
+//   - the session passed MFA inside the sudo window: proceed.
+//   - a verified TOTP: the TOTP code in the body is the proof, as before
+//     passkeys (rate-limited; a missing code is NumTOTPRequired, so the
+//     existing forms keep revealing their code field).
+//   - otherwise (a passkey-only account): 403 step_up_required, which the SPA
+//     interceptor answers with the step-up prompt and a single retry.
+func (h *SecurityHandler) requireSecondFactorProof(c *gin.Context, userID int64, totpCode string) bool {
+	ctx := c.Request.Context()
+	anyFactor, totp, err := h.secondFactors(ctx, userID)
+	if err != nil {
+		response.InternalError(c, "mfa status check failed", err)
+		return false
+	}
+	if !anyFactor || h.stepUpAlreadyFresh(c, anyFactor) {
+		return true
+	}
+	if !totp {
+		response.Forbidden(c, errcode.NumStepUpRequiredNum, "step-up mfa required for this operation")
+		return false
+	}
+	return h.requireTOTPCode(c, userID, totpCode)
+}
+
+// requireTOTPCode checks the TOTP code carried in a request body, having
+// written the refusal otherwise.
+func (h *SecurityHandler) requireTOTPCode(c *gin.Context, userID int64, totpCode string) bool {
+	ctx := c.Request.Context()
+	ip := c.ClientIP()
+	if err := h.mfaRateLimiter.Check(ctx, userID, ip); err != nil {
+		var rle *authn.MFARateLimitError
+		if errors.As(err, &rle) {
+			c.Header("Retry-After", strconv.Itoa(int(rle.RetryAfter.Seconds())))
+		}
+		response.Error(c, http.StatusTooManyRequests, errcode.NumTooManyAttempts, "mfa rate limited", err.Error())
+		return false
+	}
+	if totpCode == "" {
+		// 40007 (NOT 40005): 40005 is the user domain's password-reused
+		// code, which the frontend localizes as such — reusing it here
+		// made a missing-TOTP error render "password already used".
+		response.BadRequest(c, errcode.NumTOTPRequired, "totp code required")
+		return false
+	}
+	if err := h.mfaQuerier.VerifyTOTP(ctx, userID, totpCode); err != nil {
+		if errors.Is(err, user.ErrMFACodeReused) {
+			// The right digits, already spent: typically by the enrolment a moment
+			// ago. Not a guess, so it does not count towards the lockout.
+			response.BadRequest(c, errcode.NumTOTPCodeReused, "totp code already used, wait for the next one")
+			return false
+		}
+		h.mfaRateLimiter.RecordFailure(ctx, userID, ip)
+		response.BadRequest(c, errcode.NumInvalidCode, "invalid totp code")
+		return false
+	}
+	h.mfaRateLimiter.Reset(ctx, userID, ip)
+	return true
 }
 
 // stepUpWindow is the sudo window. Read from the injected provider when one is
@@ -255,6 +409,12 @@ func (h *SecurityHandler) stepUpWindow() time.Duration {
 
 const defaultStepUpWindow = 10 * time.Minute
 
+// backupCodeProofWindow is how recent a passkey-only account's factor proof
+// must be to mint backup codes: long enough for the SPA's prompt-then-retry,
+// far too short for a sudo window left open on an unattended session.
+const backupCodeProofWindow = 60 * time.Second
+
+// hasVerifiedTOTP checks the MFA list for an active TOTP factor.
 func hasVerifiedTOTP(items []*MFAInfo) bool {
 	for _, m := range items {
 		if m.Type == "totp" && m.Verified {
@@ -268,10 +428,6 @@ func hasVerifiedTOTP(items []*MFAInfo) bool {
 // The plaintext is returned ONCE — callers must surface them immediately
 // to the user; server-side only bcrypt hashes persist.
 //
-// Step-up not enforced here in this PR: the user already passed both the
-// password challenge (got the session) and TOTP (verified=true is the
-// gate for backup-codes mattering). Adding a fresh TOTP re-prompt is a
-// reasonable hardening for a follow-up PR.
 // RegenerateBackupCodesRequest carries the step-up TOTP code. Regenerate
 // is high-impact (invalidates all old codes) so we require a fresh proof
 // of possession even though the caller already has a valid session.
@@ -285,35 +441,38 @@ func (h *SecurityHandler) regenerateBackupCodes(c *gin.Context) {
 		response.Unauthorized(c, errcode.NumUnauthenticated, "not authenticated")
 		return
 	}
-	// Read step-up code; binding optional so unenrolled paths still 200
-	// (no TOTP yet → no challenge needed; the verify check below short-
-	// circuits in that case).
 	var req RegenerateBackupCodesRequest
 	_ = c.ShouldBindJSON(&req)
 
-	mfas, err := h.mfaQuerier.ListMFA(c.Request.Context(), userID)
-	if err == nil && hasVerifiedTOTP(mfas) {
-		ip := c.ClientIP()
-		if err := h.mfaRateLimiter.Check(c.Request.Context(), userID, ip); err != nil {
-			var rle *authn.MFARateLimitError
-			if errors.As(err, &rle) {
-				c.Header("Retry-After", strconv.Itoa(int(rle.RetryAfter.Seconds())))
-			}
-			response.Error(c, http.StatusTooManyRequests, errcode.NumTooManyAttempts, "mfa rate limited", err.Error())
+	// Backup codes only stand in for a factor the account holds. Minted on an
+	// account with none, they would survive a later enrolment and then answer
+	// login MFA and step-up: a stolen session could pre-plant its own recovery
+	// codes. Fails closed on a lookup error.
+	anyFactor, totp, err := h.secondFactors(c.Request.Context(), userID)
+	if err != nil {
+		response.InternalError(c, "mfa status check failed", err)
+		return
+	}
+	if !anyFactor {
+		response.Forbidden(c, errcode.NumBackupCodesNeedFactor, "backup codes need a second factor")
+		return
+	}
+
+	// Backup codes answer login MFA and step-up and outlive the session, so
+	// minting them needs a proof made for this request; the sudo window is not
+	// one:
+	//   - an account with TOTP sends a valid code every time.
+	//   - a passkey-only account has no code to send, so its session must have
+	//     proved a factor (passkey or backup code, never the password) within
+	//     backupCodeProofWindow. Otherwise it gets step_up_required, and the
+	//     SPA prompts and retries within that window.
+	if totp {
+		if !h.requireTOTPCode(c, userID, req.TOTPCode) {
 			return
 		}
-		if req.TOTPCode == "" {
-			// Was 40005 (password-reused). Same refusal as the change-password
-			// path below, so it carries the same code.
-			response.BadRequest(c, errcode.NumTOTPRequired, "totp code required")
-			return
-		}
-		if err := h.mfaQuerier.VerifyTOTP(c.Request.Context(), userID, req.TOTPCode); err != nil {
-			h.mfaRateLimiter.RecordFailure(c.Request.Context(), userID, ip)
-			response.BadRequest(c, errcode.NumInvalidCode, "invalid totp code")
-			return
-		}
-		h.mfaRateLimiter.Reset(c.Request.Context(), userID, ip)
+	} else if !h.freshWithin(c, backupCodeProofWindow, true) {
+		response.Forbidden(c, errcode.NumStepUpRequiredNum, "step-up mfa required for this operation")
+		return
 	}
 
 	codes, err := h.mfaQuerier.GenerateBackupCodes(c.Request.Context(), userID)
@@ -387,32 +546,12 @@ func (h *SecurityHandler) changePassword(c *gin.Context) {
 	// seeded administrator, or anyone an admin just reset — could not change it
 	// at all, and every other route is closed until they do. Same sudo-window
 	// rule the rest of the high-risk operations run under (authn.StepUpMiddleware).
-	if h.mfaQuerier != nil && !h.stepUpAlreadyFresh(c) {
-		mfas, err := h.mfaQuerier.ListMFA(c.Request.Context(), userID)
-		if err == nil && hasVerifiedTOTP(mfas) {
-			ip := c.ClientIP()
-			if err := h.mfaRateLimiter.Check(c.Request.Context(), userID, ip); err != nil {
-				var rle *authn.MFARateLimitError
-				if errors.As(err, &rle) {
-					c.Header("Retry-After", strconv.Itoa(int(rle.RetryAfter.Seconds())))
-				}
-				response.Error(c, http.StatusTooManyRequests, errcode.NumTooManyAttempts, "mfa rate limited", err.Error())
-				return
-			}
-			if req.TOTPCode == "" {
-				// 40007 (NOT 40005): 40005 is the user domain's password-reused
-				// code, which the frontend localizes as such — reusing it here
-				// made a missing-TOTP error render "password already used".
-				response.BadRequest(c, errcode.NumTOTPRequired, "totp code required")
-				return
-			}
-			if err := h.mfaQuerier.VerifyTOTP(c.Request.Context(), userID, req.TOTPCode); err != nil {
-				h.mfaRateLimiter.RecordFailure(c.Request.Context(), userID, ip)
-				response.BadRequest(c, errcode.NumInvalidCode, "invalid totp code")
-				return
-			}
-			h.mfaRateLimiter.Reset(c.Request.Context(), userID, ip)
-		}
+	// The demand is keyed on any second factor (TOTP or passkey). A TOTP
+	// account keeps answering with the code in the body; a passkey-only account
+	// is answered with step_up_required, which the SPA turns into the step-up
+	// prompt before retrying this same request.
+	if !h.requireSecondFactorProof(c, userID, req.TOTPCode) {
+		return
 	}
 
 	if err := h.userQuerier.ChangePassword(c.Request.Context(), userID, req.OldPassword, req.NewPassword); err != nil {
@@ -439,9 +578,7 @@ func (h *SecurityHandler) changePassword(c *gin.Context) {
 
 // setInitialPassword sets a first-time password for the authenticated user
 // when their account has none (provisioned via an external IdP such as Lark).
-// It needs no old password and no TOTP step-up: the account currently has no
-// local credential to protect, and the caller already proved identity via the
-// session established through the external IdP. The domain service refuses if a
+// It needs no old password, there being none. The domain service refuses if a
 // usable password already exists, forcing normal accounts through the
 // old-password-verifying changePassword path instead.
 func (h *SecurityHandler) setInitialPassword(c *gin.Context) {
@@ -454,6 +591,22 @@ func (h *SecurityHandler) setInitialPassword(c *gin.Context) {
 	var req SetPasswordRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, errcode.NumBadRequest, "invalid request body")
+		return
+	}
+
+	// A password is a lasting way in, so an account that holds a factor must
+	// prove it first, as for removing one: otherwise a stolen session could
+	// plant a password of its own. An account with neither factor nor password
+	// has nothing to prove with: the session is its only credential, so there
+	// that residual risk stays.
+	anyFactor, _, err := h.secondFactors(c.Request.Context(), userID)
+	if err != nil {
+		response.InternalError(c, "mfa status check failed", err)
+		return
+	}
+	if anyFactor && !authn.RequireFreshStepUpToRemoveFactor(c, func(c *gin.Context) bool {
+		return h.stepUpAlreadyFresh(c, true)
+	}) {
 		return
 	}
 
@@ -492,7 +645,16 @@ func (h *SecurityHandler) setupTOTP(c *gin.Context) {
 		return
 	}
 
-	secret, qrURL, err := h.mfaQuerier.SetupTOTP(c.Request.Context(), userID)
+	sid, _ := authn.GetSessionID(c)
+	if sid == "" {
+		response.Unauthorized(c, errcode.NumUnauthenticated, "not authenticated")
+		return
+	}
+	if _, _, ok := h.requireFreshForNewFactor(c, userID); !ok {
+		return
+	}
+
+	secret, qrURL, err := h.mfaQuerier.SetupTOTP(c.Request.Context(), userID, sid)
 	if err != nil {
 		response.MapError(c, err)
 		return
@@ -502,6 +664,32 @@ func (h *SecurityHandler) setupTOTP(c *gin.Context) {
 		"secret": secret,
 		"qr_url": qrURL,
 	})
+}
+
+// requireFreshForNewFactor gates TOTP enrolment through the shared enrolment
+// gate (authn.EnrolGate): an account holding another factor must step up with
+// it, and a factor-less account must step up with its password unless it has
+// none to step up with. An account whose TOTP is already verified is not
+// gated: setup then refuses on its own, and a verify is a code check against
+// the existing factor, itself the proof.
+//
+// hadFactor reports whether the account held any factor before this request,
+// hadTOTP whether TOTP was one of them.
+func (h *SecurityHandler) requireFreshForNewFactor(c *gin.Context, userID int64) (hadFactor, hadTOTP, ok bool) {
+	anyFactor, totp, err := h.secondFactors(c.Request.Context(), userID)
+	if err != nil {
+		response.InternalError(c, "mfa status check failed", err)
+		return false, false, false
+	}
+	if totp {
+		return true, true, true
+	}
+	gate := authn.EnrolGate{
+		StepUpFresh:      func(c *gin.Context) bool { return h.stepUpAlreadyFresh(c, anyFactor) },
+		LoginProof:       h.LoginProofForEnrolment,
+		HasLocalPassword: h.hasLocalPasswordFn,
+	}
+	return anyFactor, false, gate.Allow(c, userID, anyFactor)
 }
 
 // verifyTOTP verifies a TOTP code to complete enrollment. Shares the
@@ -519,6 +707,13 @@ func (h *SecurityHandler) verifyTOTP(c *gin.Context) {
 		response.BadRequest(c, errcode.NumBadRequest, "invalid request body")
 		return
 	}
+	// Re-checked at verify, which is where the factor becomes live: the window
+	// may have lapsed since setup.
+	hadFactor, hadTOTP, ok := h.requireFreshForNewFactor(c, userID)
+	if !ok {
+		return
+	}
+	sid, _ := authn.GetSessionID(c)
 
 	ip := c.ClientIP()
 	if err := h.mfaRateLimiter.Check(c.Request.Context(), userID, ip); err != nil {
@@ -530,7 +725,21 @@ func (h *SecurityHandler) verifyTOTP(c *gin.Context) {
 		return
 	}
 
-	if err := h.mfaQuerier.VerifyTOTP(c.Request.Context(), userID, req.Code); err != nil {
+	// An active factor is re-verified; otherwise this is the one place a
+	// pending enrollment can be activated, by the session that started it.
+	var err error
+	if hadTOTP {
+		err = h.mfaQuerier.VerifyTOTP(c.Request.Context(), userID, req.Code)
+	} else {
+		err = h.mfaQuerier.ActivateTOTP(c.Request.Context(), userID, sid, req.Code)
+	}
+	if err != nil {
+		if errors.Is(err, user.ErrMFANotEnrolled) {
+			// Nothing was guessed: there is no secret to guess against. The
+			// enrollment expired, was replaced, or belongs to another session.
+			response.BadRequest(c, errcode.NumInvalidInput, "totp enrollment expired, start again")
+			return
+		}
 		h.mfaRateLimiter.RecordFailure(c.Request.Context(), userID, ip)
 		if errors.Is(err, user.ErrMFACodeReused) {
 			// Common right after scanning: the same code was just used to finish a
@@ -544,11 +753,16 @@ func (h *SecurityHandler) verifyTOTP(c *gin.Context) {
 	}
 	h.mfaRateLimiter.Reset(c.Request.Context(), userID, ip)
 
-	// This verify already proved TOTP possession — treat it as a fresh step-up so
-	// a high-risk op right after enrolling doesn't demand another code (which
-	// would reuse this same TOTP window and get rejected as a replay). Best-effort.
-	if sid, ok := authn.GetSessionID(c); ok {
+	// Re-verifying the TOTP the account already had is a factor proof, so it
+	// opens the sudo window. Best-effort. Enrolling a factor (first or
+	// additional) is not: the code only proves the new secret, which whoever
+	// drives the session chose. It leaves the session's own window alone; a
+	// first factor also ends every window opened before it.
+	if hadTOTP {
 		_ = h.sessionQuerier.MarkStepUpFresh(c.Request.Context(), h.namespace, sid)
+	}
+	if !hadFactor {
+		h.sessionQuerier.ClearStepUpOfOthers(c.Request.Context(), userID, sid)
 	}
 
 	h.publish(c, event.MFAEnabled, map[string]any{
@@ -563,6 +777,11 @@ func (h *SecurityHandler) deleteTOTP(c *gin.Context) {
 	userID, ok := authn.GetUserID(c)
 	if !ok {
 		response.Unauthorized(c, errcode.NumUnauthenticated, "not authenticated")
+		return
+	}
+	// Same gate as passkey removal: a stolen session must not be able to
+	// strip the owner's TOTP and enrol its own.
+	if !authn.RequireFreshStepUpToRemoveFactor(c, h.StepUpFresh) {
 		return
 	}
 

@@ -115,6 +115,10 @@ export type MFAMode = 'off' | 'admin_only' | 'all'
 export interface MFAPolicy {
   mode: MFAMode
   step_up_window_seconds: number
+  // Passkey relying-party ID override. '' = the portal host; otherwise the
+  // portal host or a parent domain of it (the server validates). Optional so
+  // a server that predates passkeys still type-checks.
+  passkey_rp_id?: string
 }
 
 // ─── Conditional access (adaptive auth) ───

@@ -133,7 +133,13 @@ type Repository interface {
 	// CreateMFA inserts only if absent (ON CONFLICT DO NOTHING); the bool reports
 	// whether this call inserted (false = a concurrent enroll won the race).
 	CreateMFA(ctx context.Context, mfa *UserMFA) (bool, error)
-	UpdateMFA(ctx context.Context, mfa *UserMFA) error
+	// DeletePendingMFAByID removes that row only while it is unverified. A row
+	// already gone, or verified meanwhile, is not an error.
+	DeletePendingMFAByID(ctx context.Context, id int64) error
+	// ActivatePendingMFATx turns the pending row into the active factor, and
+	// deletes the user's backup codes with it when wipeBackupCodes is set.
+	// false when the row is no longer the pending one that was read.
+	ActivatePendingMFATx(ctx context.Context, mfa *UserMFA, wipeBackupCodes bool) (bool, error)
 	DeleteMFA(ctx context.Context, userID int64, mfaType string) error
 
 	// Login records

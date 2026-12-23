@@ -24,7 +24,8 @@ func TestRegister_WiresPortalSeams(t *testing.T) {
 		"AssessLoginRisk",      // device history + risky-sign-in record
 		"MFAChallengeRequired", // force-MFA policy on federated login
 		"VerifyStepUpTOTP",
-		"BindIdentity", // identity rebind round-trip
+		"FederatedPasskey", // passkey answer to the federated MFA / link steps
+		"BindIdentity",     // identity rebind round-trip
 		"StepUpFresh",
 		"SessionMgr",
 	})

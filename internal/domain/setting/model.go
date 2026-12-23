@@ -246,6 +246,11 @@ type ConditionalAccess struct {
 type MFAPolicy struct {
 	Mode                string `json:"mode"`
 	StepUpWindowSeconds int    `json:"step_up_window_seconds"`
+	// PasskeyRPID optionally widens the passkey relying-party ID from the
+	// portal host to a parent domain of it (so a console on a sibling
+	// subdomain can use the same passkeys). "" = the portal host. Validated on
+	// save and again on every ceremony.
+	PasskeyRPID string `json:"passkey_rp_id"`
 }
 
 // Localization — default language / timezone / date format.

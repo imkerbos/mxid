@@ -24,6 +24,9 @@ type Handler struct {
 	// and path — cannot tell a bulk delete from a bulk enable. nil disables the
 	// check, which is why BatchAction refuses a delete when it is unset.
 	stepUpFresh func(c *gin.Context, tenantID int64) bool
+	// selfStepUpFresh is the console's self-service step-up check, asked when an
+	// admin factor or password route targets the caller. nil refuses that case.
+	selfStepUpFresh func(c *gin.Context) bool
 }
 
 // NewHandler creates a new user handler.
@@ -35,6 +38,12 @@ func NewHandler(svc *Service) *Handler {
 // step-up dependencies exist, which is after this module is constructed.
 func (h *Handler) SetStepUpFresh(fn func(c *gin.Context, tenantID int64) bool) {
 	h.stepUpFresh = fn
+}
+
+// SetSelfStepUpFresh injects the step-up check of the console's self-service
+// security routes.
+func (h *Handler) SetSelfStepUpFresh(fn func(c *gin.Context) bool) {
+	h.selfStepUpFresh = fn
 }
 
 // RegisterRoutes registers user routes on the given router group.
@@ -316,6 +325,13 @@ func (h *Handler) ResetPassword(c *gin.Context) {
 	}
 
 	if !h.mayAdministerTarget(c, id) {
+		return
+	}
+
+	// On one's own account this would replace the password without giving the old
+	// one. The check takes a factor proof if the account holds a factor, else a
+	// password one.
+	if !authn.RequireFreshStepUpOnSelf(c, id, h.selfStepUpFresh) {
 		return
 	}
 
@@ -643,6 +659,9 @@ func (h *Handler) DeleteMFA(c *gin.Context) {
 		return
 	}
 	if !h.mayAdministerTarget(c, id) {
+		return
+	}
+	if !authn.RequireFreshStepUpOnSelf(c, id, h.selfStepUpFresh) {
 		return
 	}
 	mfaType := c.Param("type")

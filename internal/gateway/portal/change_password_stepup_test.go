@@ -25,8 +25,15 @@ import (
 // That is a locked-out installation, reached by following the product's own
 // instructions.
 type stubSessionQuerier struct {
-	fresh    bool
-	askedFor time.Duration
+	fresh bool
+	// passwordProof makes the stamp a password one; age is how old it is.
+	passwordProof bool
+	// loginProof: the session was opened with the password, nothing more.
+	loginProof bool
+	age        time.Duration
+	askedFor   time.Duration
+	marked     int
+	cleared    []string
 }
 
 func (s *stubSessionQuerier) ListSessions(context.Context, string, int64) ([]*SessionInfo, error) {
@@ -36,10 +43,20 @@ func (s *stubSessionQuerier) DeleteSession(context.Context, string, string, int6
 func (s *stubSessionQuerier) DeleteAllByUserExcept(context.Context, string, int64, string) error {
 	return nil
 }
-func (s *stubSessionQuerier) MarkStepUpFresh(context.Context, string, string) error { return nil }
-func (s *stubSessionQuerier) StepUpFreshWithin(_ context.Context, _, _ string, window time.Duration) bool {
+func (s *stubSessionQuerier) MarkStepUpFresh(context.Context, string, string) error {
+	s.marked++
+	return nil
+}
+func (s *stubSessionQuerier) ClearStepUpOfOthers(_ context.Context, _ int64, keep string) {
+	s.cleared = append(s.cleared, keep)
+}
+func (s *stubSessionQuerier) StepUpFreshWithin(_ context.Context, _, _ string, window time.Duration, hasFactor bool) bool {
 	s.askedFor = window
-	return s.fresh
+	return s.fresh && s.age < window && !(hasFactor && s.passwordProof)
+}
+
+func (s *stubSessionQuerier) LoginProofFreshWithin(_ context.Context, _, _ string, window time.Duration) bool {
+	return s.loginProof && s.age < window
 }
 
 // enrolledMFAQuerier reports a verified TOTP factor, which is what makes the
@@ -49,11 +66,12 @@ type enrolledMFAQuerier struct{ verifyErr error }
 func (f enrolledMFAQuerier) ListMFA(context.Context, int64) ([]*MFAInfo, error) {
 	return []*MFAInfo{{Type: "totp", Verified: true}}, nil
 }
-func (f enrolledMFAQuerier) SetupTOTP(context.Context, int64) (string, string, error) {
+func (f enrolledMFAQuerier) SetupTOTP(context.Context, int64, string) (string, string, error) {
 	return "", "", nil
 }
-func (f enrolledMFAQuerier) VerifyTOTP(context.Context, int64, string) error { return f.verifyErr }
-func (f enrolledMFAQuerier) DeleteTOTP(context.Context, int64) error         { return nil }
+func (f enrolledMFAQuerier) ActivateTOTP(context.Context, int64, string, string) error { return nil }
+func (f enrolledMFAQuerier) VerifyTOTP(context.Context, int64, string) error           { return f.verifyErr }
+func (f enrolledMFAQuerier) DeleteTOTP(context.Context, int64) error                   { return nil }
 func (f enrolledMFAQuerier) GenerateBackupCodes(context.Context, int64) ([]string, error) {
 	return nil, nil
 }
@@ -61,7 +79,7 @@ func (f enrolledMFAQuerier) CountBackupCodes(context.Context, int64) (int, error
 
 // recordingUserQuerier records whether the password actually changed. Only
 // ChangePassword matters here; the rest satisfy the interface.
-type recordingUserQuerier struct{ changed bool }
+type recordingUserQuerier struct{ changed, set bool }
 
 func (u *recordingUserQuerier) ChangePassword(context.Context, int64, string, string) error {
 	u.changed = true
@@ -74,10 +92,13 @@ func (u *recordingUserQuerier) GetDetail(context.Context, int64) (*UserDetail, e
 func (u *recordingUserQuerier) UpdateProfile(context.Context, int64, string, string, string) error {
 	return nil
 }
-func (u *recordingUserQuerier) UpdateAvatar(context.Context, int64, string) error       { return nil }
-func (u *recordingUserQuerier) SetInitialPassword(context.Context, int64, string) error { return nil }
-func (u *recordingUserQuerier) MarkEmailVerified(context.Context, int64) error          { return nil }
-func (u *recordingUserQuerier) GetEmail(context.Context, int64) (string, error)         { return "", nil }
+func (u *recordingUserQuerier) UpdateAvatar(context.Context, int64, string) error { return nil }
+func (u *recordingUserQuerier) SetInitialPassword(context.Context, int64, string) error {
+	u.set = true
+	return nil
+}
+func (u *recordingUserQuerier) MarkEmailVerified(context.Context, int64) error  { return nil }
+func (u *recordingUserQuerier) GetEmail(context.Context, int64) (string, error) { return "", nil }
 func (u *recordingUserQuerier) LookupByEmail(context.Context, int64, string) (int64, error) {
 	return 0, nil
 }

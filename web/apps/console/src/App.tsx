@@ -10,6 +10,7 @@ import {
   ForcePasswordChange,
   ForceMfaEnroll,
   consoleSecurityApi,
+  passkeyApi,
 } from '@mxid/shared'
 import MainLayout from './components/layout/MainLayout'
 import StepUpModal from './components/StepUpModal'
@@ -137,6 +138,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
       <ForceMfaEnroll
         setupTOTP={() => consoleSecurityApi.setupTOTP()}
         verifyTOTP={(code) => consoleSecurityApi.verifyTOTP(code)}
+        passkeys={passkeyApi.console}
         logout={() => authApi.logout()}
         toQRDataURL={(url) => QRCode.toDataURL(url, { width: 220, margin: 1 })}
         onEnrolled={() => navigate('/dashboard', { replace: true })}
@@ -180,6 +182,9 @@ export default function App() {
           Exactly one instance — two Toasters share the queue and double
           every toast. */}
       <Toaster />
+      {/* Outside MainLayout too: the forced-enrolment screen replaces that
+          layout, and enrolling a first factor can ask for the password. */}
+      <StepUpModal />
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route
@@ -187,7 +192,6 @@ export default function App() {
           element={
             <AuthGuard>
               <MainLayout>
-                <StepUpModal />
                 <Routes>
                   <Route path="/" element={<Navigate to="/dashboard" replace />} />
                   <Route path="/dashboard" element={<DashboardPage />} />

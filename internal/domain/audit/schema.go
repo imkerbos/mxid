@@ -192,8 +192,12 @@ var detailSchemas = map[string]detailSchema{
 	event.APITokenRevoked: {allow: []string{"user_id", "tenant_id", "token_id"}},
 
 	event.SessionKicked: {allow: []string{"user_id", "session_id", "tenant_id", "actor_id"}},
-	event.MFAEnabled:    {allow: []string{"user_id", "tenant_id", "type"}},
-	event.MFADisabled:   {allow: []string{"user_id", "tenant_id", "type", "actor_id"}},
+	// passkey_id / name identify which passkey (type "webauthn") was added or
+	// removed — a user can hold several. Neither is key material: the id is a
+	// snowflake, the name a user-chosen label capped at 64 characters.
+	event.MFAEnabled:  {allow: []string{"user_id", "tenant_id", "type", "passkey_id", "name"}},
+	event.MFADisabled: {allow: []string{"user_id", "tenant_id", "type", "actor_id", "passkey_id", "name"}},
+	event.MFAUpdated:  {allow: []string{"user_id", "tenant_id", "type", "passkey_id", "name"}},
 
 	event.AppEmergencyRevoked: {allow: []string{"app_id", "tenant_id", "client_id", "tokens_revoked", "complete", "actor_id"}},
 

@@ -1,11 +1,11 @@
 import { useState, useEffect, useCallback, useMemo, type FormEvent } from 'react'
 import { useNavigate, useLocation, useSearchParams, Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { authApi, externalIdpApi, ExternalIdpButtons, useAuthStore, useBootstrap, useTranslation, safeReturnPath, apiErrorCode, apiRetryAfter, CAPTCHA_LENGTH, CODE_CAPTCHA_REQUIRED, CODE_CAPTCHA_INVALID, CODE_UNAUTHENTICATED, CODE_INVALID_MFA_CODE, CODE_ACCOUNT_LOCKED, CODE_ACCOUNT_DISABLED, CODE_ACCESS_DENIED, CODE_TOO_MANY_ATTEMPTS } from '@mxid/shared'
+import { authApi, externalIdpApi, passkeyApi, getPasskeyAssertion, isWebAuthnError, webAuthnErrorKey, webAuthnSupported, loginFactorChoice, linkPasskeyErrorKey, ExternalIdpButtons, useAuthStore, useBootstrap, useTranslation, safeReturnPath, apiErrorCode, apiRetryAfter, CAPTCHA_LENGTH, CODE_CAPTCHA_REQUIRED, CODE_CAPTCHA_INVALID, CODE_UNAUTHENTICATED, CODE_INVALID_MFA_CODE, CODE_ACCOUNT_LOCKED, CODE_ACCOUNT_DISABLED, CODE_ACCESS_DENIED, CODE_TOO_MANY_ATTEMPTS, CODE_PASSKEY_UNAVAILABLE } from '@mxid/shared'
 import { Checkbox } from '@mxid/shared/ui'
 import { extractMessage } from '@mxid/shared/ui/toast'
-import type { PublicIDP } from '@mxid/shared'
-import { Eye, EyeOff, Loader2, RefreshCw } from 'lucide-react'
+import type { ExternalLinkPreview, LoginFactorStep, PublicIDP } from '@mxid/shared'
+import { Eye, EyeOff, Fingerprint, Loader2, RefreshCw } from 'lucide-react'
 import { resumeSSOIfAny } from '../../lib/sso'
 import { externalAuthReasonKey } from '../../lib/externalAuthReason'
 import logo from '../../assets/logo.png'
@@ -45,6 +45,34 @@ function loginErrorMessage(err: unknown, t: (k: string) => string): string {
   }
 }
 
+// passkeyLoginErrorMessage words a failed passkey answer to the MFA step. A
+// refused assertion comes back as the same 40102 a wrong code gets, which
+// loginErrorMessage would call an "incorrect verification code"; and the
+// expired-challenge refusal shares 40004 with a mistyped captcha.
+//
+// What to do next differs by step: a local login has spent its challenge and
+// starts over, a parked federated step can be answered again.
+function passkeyLoginErrorMessage(err: unknown, step: LoginFactorStep, t: (k: string) => string): string {
+  if (isWebAuthnError(err)) {
+    return t((step === 'ext_link' && linkPasskeyErrorKey(err.kind)) || webAuthnErrorKey(err.kind))
+  }
+  switch (apiErrorCode(err)) {
+    case CODE_INVALID_MFA_CODE:
+      if (step === 'ext_link') return t('passkey.link.refused')
+      return t(step === 'ext_mfa' ? 'passkey.login.failedRetry' : 'passkey.login.failed')
+    case CODE_CAPTCHA_INVALID:
+      return t('passkey.login.expired')
+    case CODE_PASSKEY_UNAVAILABLE:
+      return t('passkey.unavailable')
+    default:
+      return loginErrorMessage(err, t)
+  }
+}
+
+// A backup code is 8 characters, shown as XXXX-XXXX; the server strips the
+// hyphen and spaces itself.
+const backupCodeReady = (code: string) => code.replace(/[-\s]/g, '').length === 8
+
 export default function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -81,6 +109,12 @@ export default function LoginPage() {
   // Clearing the challenge returns the UI to the password step.
   const [mfaChallenge, setMfaChallenge] = useState('')
   const [mfaCode, setMfaCode] = useState('')
+  // What the MFA step can be answered with (mfa_methods, from the login answer
+  // or, for a parked federated login, from its options endpoint). null
+  // = the server did not say, which is the TOTP step this page always had.
+  // [] = a passkey-only account where passkeys are unavailable: a backup code
+  // is the only way through.
+  const [mfaMethods, setMfaMethods] = useState<string[] | null>(null)
   // External-IdP MFA: when a federated login (Lark, ...) is gated by a "force
   // MFA" policy, the callback bounces back here with ?ext_mfa=<token>. Present ⇒
   // show the SAME TOTP step, but finish via the external verify endpoint instead
@@ -93,8 +127,23 @@ export default function LoginPage() {
   // the TOTP code is what proves the person holds that existing account; the
   // email match only decided which account to ask about.
   const [extLinkToken, setExtLinkToken] = useState(() => searchParams.get('ext_link') || '')
-  const [linkHint, setLinkHint] = useState<{ username: string; email: string; provider: string } | null>(null)
+  const [linkHint, setLinkHint] = useState<ExternalLinkPreview | null>(null)
   const showMfa = !!mfaChallenge || !!extMfaToken || !!extLinkToken
+
+  // What the parked federated MFA step takes. Until it answers, or if it
+  // fails, this is the TOTP step it always was; an expired token is reported
+  // by the submit.
+  useEffect(() => {
+    if (!extMfaToken) return
+    let alive = true
+    externalIdpApi
+      .mfaOptions(extMfaToken)
+      .then((o) => alive && setMfaMethods(o.mfa_methods ?? null))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [extMfaToken])
 
   // Masked hints for the link prompt, fetched rather than read from the URL.
   useEffect(() => {
@@ -207,6 +256,7 @@ export default function LoginPage() {
       // the UI into "enter TOTP code" mode and stash the opaque challenge.
       if (resp?.mfa_required && resp.challenge) {
         setMfaChallenge(resp.challenge)
+        setMfaMethods(resp.mfa_methods ?? null)
         setMfaCode('')
         setError('')
         return
@@ -227,9 +277,96 @@ export default function LoginPage() {
     }
   }
 
+  // Same precedence as handleVerifyMfa: link, then parked MFA, then local.
+  const factorStep: LoginFactorStep = extLinkToken ? 'ext_link' : extMfaToken ? 'ext_mfa' : 'local'
+  const { passkeyOffered, passkeyUsable, backupOnly } = loginFactorChoice(
+    factorStep,
+    mfaMethods,
+    !!linkHint?.passkey,
+    webAuthnSupported(),
+  )
+  const mfaCodeReady = backupOnly ? backupCodeReady(mfaCode) : mfaCode.length === 6
+
+  // Back to the password step: the challenge is single-use and gone.
+  const restartLogin = (message: string) => {
+    setError(message)
+    setMfaChallenge('')
+    setMfaMethods(null)
+    setMfaCode('')
+    setPassword('')
+    loadCaptcha()
+  }
+
+  // Passkey answer to a parked federated step. The token outlives a cancelled
+  // prompt and a refused passkey, as it does a wrong code, so every failure
+  // stays on this step.
+  const handleExternalPasskey = async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const link = factorStep === 'ext_link'
+      const token = link ? extLinkToken : extMfaToken
+      const begin = await (link ? externalIdpApi.linkPasskeyBegin(token) : externalIdpApi.mfaPasskeyBegin(token))
+      const credential = await getPasskeyAssertion(begin.options)
+      const proof = { token, ceremony: begin.ceremony, credential }
+      const res = await (link ? externalIdpApi.linkPasskeyFinish(proof) : externalIdpApi.mfaPasskeyFinish(proof))
+      window.location.assign(res?.redirect || '/apps')
+    } catch (err) {
+      setError(passkeyLoginErrorMessage(err, factorStep, t))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handlePasskeyMfa = async () => {
+    if (loading || !passkeyUsable) return
+    if (factorStep !== 'local') return handleExternalPasskey()
+    setLoading(true)
+    setError('')
+    try {
+      let begin
+      try {
+        // Begin reads the challenge without consuming it.
+        begin = await passkeyApi.portal.mfaBegin(mfaChallenge)
+      } catch (err) {
+        // An expired challenge cannot be answered any more; anything else
+        // (rate limit, unavailable) leaves the code input as the way on.
+        if (apiErrorCode(err) === CODE_CAPTCHA_INVALID) restartLogin(passkeyLoginErrorMessage(err, 'local', t))
+        else setError(passkeyLoginErrorMessage(err, 'local', t))
+        return
+      }
+      let credential
+      try {
+        credential = await getPasskeyAssertion(begin.options)
+      } catch (err) {
+        // Cancelled or failed in the browser: finish was never called and the
+        // challenge is untouched, so stay on this step.
+        setError(passkeyLoginErrorMessage(err, 'local', t))
+        return
+      }
+      try {
+        await passkeyApi.portal.mfaFinish({ challenge: mfaChallenge, ceremony: begin.ceremony, credential, remember })
+      } catch (err) {
+        // Finish consumes the challenge before it verifies anything, as the
+        // code path does: any failure means restarting from the password.
+        restartLogin(passkeyLoginErrorMessage(err, 'local', t))
+        return
+      }
+      const user = await authApi.portalMe()
+      setUser(user)
+      if (resumeSSOIfAny(searchParams)) return
+      const from = safeReturnPath((location.state as { from?: string })?.from, '/apps')
+      navigate(from, { replace: true })
+    } catch (err: unknown) {
+      setError(loginErrorMessage(err, t))
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const handleVerifyMfa = async (e?: FormEvent) => {
     e?.preventDefault()
-    if (mfaCode.length !== 6) return
+    if (!mfaCodeReady) return
     setLoading(true)
     setError('')
     try {
@@ -268,6 +405,7 @@ export default function LoginPage() {
         // Local verify consumes the challenge on any attempt — a wrong code
         // means restarting from the password step.
         setMfaChallenge('')
+        setMfaMethods(null)
         setMfaCode('')
         setPassword('')
         loadCaptcha()
@@ -280,12 +418,13 @@ export default function LoginPage() {
   // Auto-submit once 6 digits are entered — a TOTP code has no other length, so
   // there's nothing to review; save the user the extra click.
   useEffect(() => {
-    if (showMfa && mfaCode.length === 6 && !loading) handleVerifyMfa()
+    if (showMfa && !backupOnly && mfaCode.length === 6 && !loading) handleVerifyMfa()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mfaCode])
 
   const cancelMfa = () => {
     setMfaChallenge('')
+    setMfaMethods(null)
     setMfaCode('')
     setError('')
     if (extMfaToken || extLinkToken) {
@@ -304,6 +443,31 @@ export default function LoginPage() {
       loadCaptcha()
     }
   }
+
+  // The MFA step's subtitle. The TOTP sentence stays for every account that
+  // has TOTP; the others are told what they can actually answer with.
+  const mfaStepHint = () => {
+    if (!backupOnly) return t('login.mfaHint')
+    if (passkeyUsable) return t('passkey.login.hint')
+    if (passkeyOffered) return t('passkey.login.unsupportedHint')
+    return t('passkey.login.backupOnlyHint')
+  }
+
+  const passkeyButton = (primary: boolean) => (
+    <button
+      type="button"
+      onClick={handlePasskeyMfa}
+      disabled={loading}
+      className={
+        primary
+          ? 'flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50'
+          : 'flex w-full items-center justify-center gap-2 rounded-lg border border-white/25 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-surface/10 disabled:cursor-not-allowed disabled:opacity-50'
+      }
+    >
+      <Fingerprint className="h-4 w-4" />
+      {t('passkey.login.use')}
+    </button>
+  )
 
   return (
     <div className="flex min-h-screen">
@@ -347,7 +511,7 @@ export default function LoginPage() {
               {extLinkToken
                 ? t('login.linkIdentity.subtitle')
                 : showMfa
-                  ? t('login.mfaHint')
+                  ? mfaStepHint()
                   : t('login.subtitlePortal')}
             </p>
           </div>
@@ -384,6 +548,30 @@ export default function LoginPage() {
                   <p className="mt-2 text-xs text-white/55">{t('login.linkIdentity.proof')}</p>
                 </div>
               )}
+              {/* Passkey-only account: the passkey leads, the code input
+                  below is the backup-code fallback. */}
+              {backupOnly && passkeyUsable && (
+                <>
+                  {passkeyButton(true)}
+                  <p className="text-center text-xs text-white/55">{t('passkey.login.orCode')}</p>
+                </>
+              )}
+              {backupOnly ? (
+                <div>
+                  <label className="mb-1.5 block text-sm font-medium text-white/90">
+                    {t('passkey.login.backupLabel')}
+                  </label>
+                  <input
+                    autoFocus={!passkeyUsable}
+                    autoComplete="one-time-code"
+                    maxLength={9}
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))}
+                    placeholder={t('passkey.login.backupPlaceholder')}
+                    className="w-full rounded-lg border border-white/25 bg-surface/[0.08] px-3 py-2.5 text-center text-lg font-mono tracking-widest text-white placeholder:text-white/40 outline-none transition-colors focus:border-white/60 focus:bg-surface/[0.12]"
+                  />
+                </div>
+              ) : (
               <div>
                 <label className="mb-1.5 block text-sm font-medium text-white/90">
 {t('account.mfa.verifyCode')}
@@ -401,6 +589,7 @@ export default function LoginPage() {
                   className="w-full rounded-lg border border-white/25 bg-surface/[0.08] px-3 py-2.5 text-center text-lg font-mono tracking-widest text-white placeholder:text-white/40 outline-none transition-colors focus:border-white/60 focus:bg-surface/[0.12]"
                 />
               </div>
+              )}
               {error && (
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
@@ -412,12 +601,17 @@ export default function LoginPage() {
               )}
               <button
                 type="submit"
-                disabled={loading || mfaCode.length !== 6}
+                disabled={loading || !mfaCodeReady}
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {loading && <Loader2 className="h-4 w-4 animate-spin" />}
                 {loading ? t('login.mfaSubmitting') : t('login.mfaSubmit')}
               </button>
+              {/* TOTP and a passkey: the code input stays first, as it was. */}
+              {!backupOnly && passkeyUsable && passkeyButton(false)}
+              {extLinkToken && passkeyUsable && (
+                <p className="text-xs text-white/55">{t('passkey.link.hint')}</p>
+              )}
               <button
                 type="button"
                 onClick={cancelMfa}

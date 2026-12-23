@@ -11,6 +11,7 @@ import {
   ForcePasswordChange,
   ForceMfaEnroll,
   portalApi,
+  passkeyApi,
 } from '@mxid/shared'
 import { Toaster } from '@mxid/shared/ui/toast'
 import { resumeSSOIfAny } from './lib/sso'
@@ -110,6 +111,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
       <ForceMfaEnroll
         setupTOTP={() => portalApi.setupTOTP()}
         verifyTOTP={(code) => portalApi.verifyTOTP(code)}
+        passkeys={passkeyApi.portal}
         logout={() => authApi.portalLogout()}
         toQRDataURL={(url) => QRCode.toDataURL(url, { width: 220, margin: 1 })}
         onEnrolled={() => navigate('/apps', { replace: true })}

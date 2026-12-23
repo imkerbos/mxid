@@ -26,6 +26,7 @@ internal/
 │   ├── tenant/              the single default tenant record (see "Tenant column" below)
 │   ├── app/                 SP registration + protocol_config + access policy
 │   ├── authn/               login orchestration, captcha, MFA challenge, login policy, global logout seam
+│   ├── passkey/             WebAuthn passkeys: second factor for login MFA and step-up (go-webauthn)
 │   ├── audit/               tamper-proof audit chain (capture plugin → chainer → anchors, see below)
 │   ├── setting/             hot-reload runtime config (the central knob)
 │   ├── consent/             OIDC scope consent grants
@@ -682,6 +683,82 @@ having to remember. `authn.PwdGateMiddleware` then blocks the session from
 everything except `/security/password`, and self-heals once the database says
 nothing is owed.
 
+## Passkeys (WebAuthn)
+
+`internal/domain/passkey` stores one row per credential in `mxid_user_passkey` and runs the
+ceremonies through `github.com/go-webauthn/webauthn`. A passkey is a second factor next to TOTP:
+it answers the login MFA step (`/auth/mfa/webauthn/*`), step-up (`/auth/step-up/webauthn/*`) and
+the parked steps of a portal external-IdP login (`/auth/external/{mfa,link}/webauthn/*`).
+Passwordless login is not built; registration asks for a discoverable credential and stores the
+UV flag so it can be added without re-enrolling anyone. Ships ungated in CE.
+
+- **One "has MFA".** `authn.Engine.HasMFA` is TOTP *or* at least one passkey, and every caller
+  (enrol gate, enrol decider, step-up middleware, conditional access, JIT) reads it. The engine
+  reaches the domain only through the `authn.PasskeyVerifier` seam, so `authn` never imports
+  WebAuthn types (`passkey` imports `authn`, not the reverse).
+- **Relying party from settings only.** The RP ID is the host of the effective portal URL
+  (`ExternalURLs.PortalURL`, falling back to boot config), or the optional
+  `security.mfa.passkey_rp_id` override, which must be that host or a parent domain of it and not
+  a public suffix; saving a portal URL the stored override no longer fits is refused. Origins are
+  serialized as the browser sends them (A-label host, default port dropped). It is never derived from `Host` / `X-Forwarded-*`. Each namespace accepts exactly one origin: the
+  portal origin for portal ceremonies, the console origin for console ones, and only when the
+  console host lies within the RP ID. https only, except `http://localhost`. When nothing
+  resolves, every passkey operation refuses and the list endpoint reports `available: false`.
+- **Ceremony state.** A begin call stores the library's `SessionData` in Redis under
+  `mxid:passkey:ceremony:<32-byte random token>` for 5 minutes, with the ceremony kind, namespace,
+  user id, RP ID and a SHA-256 of its binding: the session id (registration, step-up) or the MFA
+  challenge token (login). Finish takes it with `GETDEL`, so it is single use whatever the
+  outcome, and refuses unless every bound value matches what the server already knows. The user
+  is never read from a request body. The library's session expiry is enforced as a second clock.
+  A binding holds one live ceremony per kind: a new begin deletes the previous one.
+- **Login MFA.** Begin reads the MFA challenge without consuming it (the user may still type a
+  TOTP code); finish consumes it exactly like `/auth/mfa/verify`. A refused assertion counts on
+  the same MFA rate limiter and leaves the same `login.failed` trail as a wrong code; success goes
+  through the same completion path, cookies and step-up stamp as TOTP.
+- **Federated login.** `pkg/externalidp` cannot import the engine, so the capability crosses as
+  `registry.InitContext.FederatedPasskey` (`MFAMethods`, `LinkOffered`, `Begin`, `Finish`); nil
+  means passkeys are not offered there and the TOTP routes are unchanged. The two parked steps
+  have ceremony kinds of their own (`ext_mfa`, `ext_link`), bound to the parked token, so neither
+  can finish the other, the local MFA step or a step-up. The account is always the parked one.
+  A refused assertion is what a wrong code is on these routes: the parked token is kept for a
+  retry inside its TTL and the failure counts on the shared MFA limiter, which is what bounds
+  guessing. This differs from the local login, whose challenge a failure spends.
+- **Identity link is no oracle.** The caller has proved nothing about the matched account, so
+  `LinkOffered` takes no account and the link ceremony is discoverable: begin reads no credential
+  and lists none, and finish requires the asserted user handle to be the matched account's. The
+  cost is that a non-discoverable security key cannot be used for linking.
+- **Counter.** A sign count that does not advance (library `CloneWarning`) is refused, and the
+  update is conditional on the stored counter, so two assertions with the same counter cannot both
+  land. Authenticators that always report 0 keep working.
+- **Handle and cap.** `mxid_user_passkey_handle` holds one WebAuthn user handle per user (primary
+  key `user_id`), so concurrent first registrations converge on one handle. The insert that
+  enforces the ten-per-user cap counts under a write on that row, which serialises a user's
+  concurrent registrations on PostgreSQL and SQLite alike.
+- **Other factors.** On an account holding any factor, enrolling another and changing the password
+  need a fresh factor-proved step-up (for the password, TOTP accounts may still send their code).
+  Backup codes are minted against a proof made for that request: a TOTP code every time, or, with
+  only passkeys, a factor proof at most 60 seconds old. They go only with the last factor,
+  whichever is removed last, are only issued while one is held (`40338`), and any left from
+  before the account had a factor are deleted when it enrols its first.
+- **Changing factors.** `authn/factor_gate.go` holds the two gates TOTP and passkeys share.
+  Removing any factor needs a fresh step-up. Enrolling a *first* one needs a fresh (password)
+  step-up too, except for an account with neither factor nor password, which has nothing to step
+  up with. A session under the mandatory-enrolment gate is not exempt, but there the login itself
+  (password, external IdP, magic link or SMS code) counts (see *The step-up (sudo) window*). Setting a first password on an account that
+  holds a factor needs a factor-proved step-up as well. No enrolment stamps the session fresh: it proves nothing about who
+  holds the account. A first enrolment also clears the stamp of the user's other sessions.
+- **Pending TOTP is not a factor.** An unverified `mxid_user_mfa` row keeps the hash of the
+  session that created it and an expiry (10 minutes) in `config`. Only `ActivateTOTP`, from that
+  session and in time, accepts it; `VerifyTOTP`, behind login, step-up and the federated steps,
+  reads verified rows only. Registering a passkey deletes the pending row.
+- **Self-service and admin.** `/security/mfa/passkeys` (both namespaces) lists, registers, renames
+  and deletes. Console admins
+  list and delete under `user.read` / `user.mfa.manage` plus the target guard; aimed at the caller's
+  own account, the admin factor-delete and password-reset routes ask for the self-service step-up
+  whatever the MFA mode (`RequireFreshStepUpOnSelf`). Register, rename and
+  delete publish `mfa.enabled` / `mfa.updated` / `mfa.disabled` with `type: webauthn`; no key
+  material is logged or returned.
+
 ## JIT privileged access
 
 `internal/domain/access` implements request-based temporary elevation (rule-based, no vaulted
@@ -867,6 +944,17 @@ for, because the challenge is not always MFA:
 | no factor, a local password | `password` | GitHub/Google sudo-mode model. Demanding MFA from an account that has none made every gated action permanently unreachable, which is a worse outcome than a password re-prompt. |
 | neither (external IdP, no password) | `none` → `mfa_enroll_required` | Nothing to verify against; enrollment is the only way forward. |
 
+The stamp records its proof (`StepUpProof`: `password`, `login_password`, `login_federated`,
+`login_magic_link`, `login_sms` or `factor`). A password proof counts only while the account
+holds no factor, so a window opened before the first factor is void after it. A stamp without a
+kind (a session older than the field) reads as `password`: a factor holder verifies once more. An MFA login stamps a factor proof. A local password login stamps
+`login_password`, which opens no window: it is accepted only for enrolling the *first* factor
+while the MFA policy requires one, so forced enrolment does not ask again for the password just
+typed. A federated login that cleared no second factor stamps `login_federated`, a
+portal magic-link login `login_magic_link` and an SMS-code login `login_sms`, all on the same terms:
+the account may have a local password its owner does not know. A failed policy lookup reads as "not
+required", and the user is prompted. A session derived through `/auth/sso` copies the source's stamp, time and kind.
+
 A failed challenge answers **403, never 401**: the session is still valid, and both SPAs treat
 any 401 as "session died" and bounce to the login screen. The same rule governs the form-fill
 step-up / pairing refusals (`40133` / `40137`). The portal's `/step-up` page is what the
@@ -971,6 +1059,20 @@ fields are narrow one-off hooks; five are architecturally significant enough to 
   `?ext_link=<token>`; the link completes only after a TOTP code belonging to the *matched* account
   verifies.
 
+  **A federated login belongs to one browser.** The callback address and the parked token are URLs,
+  so either can be sent to someone. `start` (portal, console, and starting a bind) sets a random
+  secret in an HttpOnly, SameSite=Lax cookie scoped to that IdP's callback path, and the OAuth state
+  entry stores its SHA-256. `FinishLogin` compares them before the code exchange: without the
+  cookie the answer is that of an unknown state, the code is not exchanged and the entry stays for
+  the browser it belongs to. The cookie name carries a digest of the state, so two tabs do not
+  collide. The precondition is that an attacker cannot set cookies for the cookie domain: with
+  `cookie_domain` configured, whoever controls a sibling subdomain can plant their own secret in the
+  victim's browser. A start on an alias host the cookie does not cover fails at the callback the first
+  time; retrying on the canonical host works. From that verified callback the parked steps chain on:
+  parking a link (or an MFA step, `?ext_mfa=`) also sets a random secret in an HttpOnly cookie
+  scoped to that step's routes, and the entry stores its SHA-256. Without the cookie every route
+  answers as for an unknown token and leaves the entry in place (`browser_binding.go`).
+
   **The match is a hint; the TOTP code is the authorization.** This is what makes it safe to key
   off an attribute the IdP reports: anyone who can set that attribute at the IdP can reach the
   prompt, and the prompt is all they get. The account id comes from the parked entry and never from the
@@ -1045,8 +1147,8 @@ User-facing matrix, activation, and limits: [EDITIONS.md](EDITIONS.md).
 - **Multi-tenancy** — permanently out of scope, in CE *and* EE. The tenant column
   stays as a schema artefact only (see "Tenant column" above).
 - **Federation across MXID instances** — no IdP-to-IdP brokering between MXID deployments.
-- **WebAuthn / FIDO2** — only TOTP for MFA today (`webauthn` is a reserved EE catalog
-  key with no shipping code).
+- **Passwordless passkey login** — passkeys are a second factor only (`webauthn` is a reserved
+  EE catalog key no license check reads).
 - **SCIM inbound provisioning** — MXID is not a SCIM *service provider* (no inbound
   create/update of MXID users via SCIM). Outbound SCIM 2.0 *deprovisioning* exists
   for offboarding (L2, EE) — see above.

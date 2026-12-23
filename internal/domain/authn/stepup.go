@@ -134,7 +134,7 @@ func StepUpMiddleware(d StepUpDeps) gin.HandlerFunc {
 		}
 
 		sess, _ := d.SessionMgr.Get(ctx, sessionNamespace(c), sessionID)
-		if sess != nil && sess.StepUpFresh(time.Now(), window) {
+		if sess != nil && sess.StepUpFresh(time.Now(), window, enrolled) {
 			audit(d, c, userID, tenantID, true, "step_up_fresh")
 			c.Next()
 			return
@@ -177,13 +177,18 @@ func NewStepUpChecker(d StepUpDeps) *StepUpChecker {
 // like StepUpMiddleware does — via CtxSessionID) passed MFA within the
 // tenant's configured step-up window. The MFA policy *mode* is irrelevant
 // here on purpose: only the window matters, because the caller is enforcing
-// step-up unconditionally.
+// step-up unconditionally. A password-proved stamp does not count once the
+// account holds a factor; a failed factor lookup reads as not fresh.
 func (s *StepUpChecker) Fresh(c *gin.Context, tenantID int64) bool {
 	ctx := c.Request.Context()
+	hasFactor, err := s.HasMFA(ctx, c.GetInt64(CtxUserID))
+	if err != nil {
+		return false
+	}
 	sessionID := c.GetString(CtxSessionID)
 	_, window := s.deps.Policy(ctx, tenantID)
 	sess, _ := s.deps.SessionMgr.Get(ctx, sessionNamespace(c), sessionID)
-	return sess != nil && sess.StepUpFresh(time.Now(), window)
+	return sess != nil && sess.StepUpFresh(time.Now(), window, hasFactor)
 }
 
 // sessionNamespace returns the namespace the request authenticated in (set by

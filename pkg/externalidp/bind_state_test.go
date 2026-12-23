@@ -60,14 +60,15 @@ func TestStartBind_RoundTripsBindUserIDThroughState(t *testing.T) {
 	svc := bindStateService(t, rdb, idp, provider)
 
 	ctx := context.Background()
-	if _, err := svc.StartBind(ctx, tenantID, "b1", "http://backend.test/callback", "/profile/identities", bindUserID); err != nil {
+	started, err := svc.StartBind(ctx, tenantID, "b1", "http://backend.test/callback", "/profile/identities", bindUserID)
+	if err != nil {
 		t.Fatalf("StartBind: %v", err)
 	}
 	if provider.lastState == "" {
 		t.Fatal("provider never received a state token from StartBind")
 	}
 
-	_, _, finalURL, gotBindUserID, err := svc.FinishLogin(ctx, provider.lastState, "authcode")
+	_, _, finalURL, gotBindUserID, err := svc.FinishLogin(ctx, provider.lastState, "authcode", started.BrowserSecret)
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
 	}
@@ -80,7 +81,7 @@ func TestStartBind_RoundTripsBindUserIDThroughState(t *testing.T) {
 
 	// State is single-use (GetDel): re-finishing the same token must fail,
 	// otherwise a leaked callback URL could be replayed to rebind repeatedly.
-	if _, _, _, _, err := svc.FinishLogin(ctx, provider.lastState, "authcode"); err == nil {
+	if _, _, _, _, err := svc.FinishLogin(ctx, provider.lastState, "authcode", started.BrowserSecret); err == nil {
 		t.Fatal("expected an error re-finishing an already-consumed state token")
 	}
 }
@@ -102,14 +103,15 @@ func TestStartLogin_RoundTripsZeroBindUserIDThroughState(t *testing.T) {
 	svc := bindStateService(t, rdb, idp, provider)
 
 	ctx := context.Background()
-	if _, err := svc.StartLogin(ctx, tenantID, "l1", "http://backend.test/callback", "/apps"); err != nil {
+	started, err := svc.StartLogin(ctx, tenantID, "l1", "http://backend.test/callback", "/apps")
+	if err != nil {
 		t.Fatalf("StartLogin: %v", err)
 	}
 	if provider.lastState == "" {
 		t.Fatal("provider never received a state token from StartLogin")
 	}
 
-	_, _, _, gotBindUserID, err := svc.FinishLogin(ctx, provider.lastState, "authcode")
+	_, _, _, gotBindUserID, err := svc.FinishLogin(ctx, provider.lastState, "authcode", started.BrowserSecret)
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
 	}

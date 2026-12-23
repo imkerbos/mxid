@@ -6,7 +6,7 @@ import "testing"
 func TestChainClassForEvent(t *testing.T) {
 	auth := []string{
 		"login.success", "login.failed", "login.risk", "logout", "session.kicked",
-		"mfa.enabled", "mfa.disabled",
+		"mfa.enabled", "mfa.disabled", "mfa.updated",
 		"oidc.token.issued", "oidc.token.refreshed", "oidc.token.revoked", "oidc.token.reuse_detected",
 		"oidc.token.exchanged",
 		"oidc.consent.granted", "oidc.consent.revoked", "oidc.backchannel_logout",

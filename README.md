@@ -55,7 +55,7 @@ connectors, white-label branding and more via a signed license.
 
 - **Protocols out of the box** — OpenID Connect 1.0 (on OAuth 2.0; PKCE, Refresh, RP-Initiated Logout), SAML 2.0 (IdP/SP-initiated, SLO), CAS 3.0. Per-app claim/attribute mappers, SAML/CAS group attribute dispatch.
 - **MCP gateway authorization** — MXID acts as the authorization server for MCP (Model Context Protocol) gateways. OAuth 2.0 resource indicators (RFC 8707) bind each access token to one gateway route as a short-lived JWT (60–600 s), and RFC 8414 metadata lets MCP clients that discover through the gateway connect without manual setup. Clients must be pre-registered (no dynamic client registration). See [docs/integrations/mcp-gateway.md](docs/integrations/mcp-gateway.md).
-- **Authentication** — password policy (strength, history, lockout, captcha), TOTP MFA + recovery codes, magic-link, SMS OTP, step-up MFA (sudo mode) for high-risk actions, email as a login identifier, external IdP login — generic OpenID Connect in every edition, Lark (Feishu) / Teams in Enterprise — with dual login (IdP or local password).
+- **Authentication** — password policy (strength, history, lockout, captcha), TOTP MFA + recovery codes, passkeys (WebAuthn) as a second factor, magic-link, SMS OTP, step-up MFA (sudo mode) for high-risk actions, email as a login identifier, external IdP login — generic OpenID Connect in every edition, Lark (Feishu) / Teams in Enterprise — with dual login (IdP or local password).
 - **Identity & access** — users, organizations, groups, RBAC; per-app access policies (batch-assignable) and per-app roles propagated as claims; app template marketplace.
 - **Global Single-Logout** — logging out of the portal or console fans out to every downstream SP.
 - **JIT privileged access (Enterprise)** — time-bound role/app grants: request → approval (SoD + step-up) → auto-expiry, with downstream session termination across OIDC / SAML / CAS.
@@ -169,6 +169,7 @@ activation and limits: **[docs/EDITIONS.md](docs/EDITIONS.md)**.
 | **Authentication** | | |
 | Password login + policy (strength / history / lockout / captcha) | ✅ | ✅ |
 | TOTP MFA + recovery codes | ✅ | ✅ |
+| Passkeys (WebAuthn) as a second factor and for step-up (passwordless passkey sign-in not yet available) | ✅ | ✅ |
 | Magic-link (passwordless) | ✅ | ✅ |
 | External IdP login — generic OpenID Connect (any provider with discovery) | ✅ | ✅ |
 | External IdP connectors — Lark (Feishu) / Teams | ❌ | ✅ |

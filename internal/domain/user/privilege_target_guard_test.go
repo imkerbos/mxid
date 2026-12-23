@@ -124,6 +124,12 @@ func deleteTOTP(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRe
 	return do(t, r, http.MethodDelete, "/users/"+itoa(target)+"/mfa/totp", "")
 }
 
+func deleteFactor(typ string) func(*testing.T, *gin.Engine, int64) (*httptest.ResponseRecorder, bool) {
+	return func(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRecorder, bool) {
+		return do(t, r, http.MethodDelete, "/users/"+itoa(target)+"/mfa/"+typ, "")
+	}
+}
+
 func lockUser(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRecorder, bool) {
 	return do(t, r, http.MethodPost, "/users/"+itoa(target)+"/lock", `{"reason":"test"}`)
 }
@@ -287,5 +293,32 @@ func TestTargetGuard_RefusesWhenLookupFails(t *testing.T) {
 
 	if reached || w.Code != http.StatusForbidden {
 		t.Fatalf("reset with a failing permission lookup: reached=%v code=%d, want blocked with 403", reached, w.Code)
+	}
+}
+
+// On the caller's own account the factor and password routes ask for the
+// self-service step-up, and refuse when no check is wired.
+func TestTargetGuard_OwnAccountNeedsStepUp(t *testing.T) {
+	for name, op := range map[string]func(*testing.T, *gin.Engine, int64) (*httptest.ResponseRecorder, bool){
+		"reset password": resetPassword, "delete mfa": deleteTOTP,
+		// Whatever the type names, known or not: the gate is not per factor.
+		"delete webauthn": deleteFactor("webauthn"), "delete other": deleteFactor("sms"),
+	} {
+		for _, tc := range []struct {
+			what    string
+			fresh   func(*gin.Context) bool
+			reaches bool
+		}{
+			{"not wired", nil, false},
+			{"stale", func(*gin.Context) bool { return false }, false},
+			{"fresh", func(*gin.Context) bool { return true }, true},
+		} {
+			h := NewHandler(nil)
+			h.SetSelfStepUpFresh(tc.fresh)
+			w, reached := op(t, guardRouter(t, h, callerSuperAdmin, &targetBindings{byUser: guardFixture()}), callerSuperAdmin)
+			if reached != tc.reaches || (!reached && (w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "40330"))) {
+				t.Errorf("%s, %s: reached=%v %d %s", name, tc.what, reached, w.Code, w.Body.String())
+			}
+		}
 	}
 }

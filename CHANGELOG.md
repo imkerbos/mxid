@@ -52,6 +52,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not be recovered. Such a token is now refused with the reason (not valid,
   expired, or issued for a different installation) and the current license is
   kept.
+- An external sign-in to the portal skipped the second factor that policy
+  requires when the user's factors could not be read. It now asks for it.
+  (Signing in to the console through an external IdP has no second-factor
+  step.)
+- An external sign-in waiting for a second factor or an account link could be
+  completed twice by two verifications at the same moment, opening two
+  sessions. Only the first now counts; the other must sign in again.
+- The address an external provider sends the browser back to, and the link that
+  continues such a sign-in (second factor, or linking to an existing account),
+  worked in any browser, so someone could sign in at the provider with their
+  own external account and have the owner of the matching account open the
+  result and approve it. Both now work only in the browser that started the
+  sign-in, on the portal and the console, and when attaching an external
+  account to one's own profile. This holds unless an attacker can set cookies
+  for the cookie domain, for example by controlling a sibling subdomain when a
+  cookie domain is configured. An external sign-in started on an alias host
+  name that the cookie does not cover fails the first time; trying again on the
+  canonical host works. Sign-ins under way at the moment of the
+  upgrade must be started again, and a sign-in that begins in one browser and
+  returns in another is refused.
+- An administrator could remove their own second factors, and replace their own
+  password without the current one, through the user administration page with
+  no re-authentication when the MFA policy did not cover them. On one's own
+  account these now ask for it, as the account page does (`403` / `40330`).
+- Deleting a passkey could answer with an error and leave no audit entry
+  although the passkey was gone, when the cleanup after it failed.
+- A TOTP code entered again right after setting up the authenticator was
+  reported as wrong, and counted towards the lockout, where a code confirms a
+  password change or new backup codes. It now says to wait for the next one.
+- Saving the MFA settings through the API without `passkey_rp_id` cleared it,
+  which stops every registered passkey working. The stored value is now kept;
+  an explicit empty string still clears it.
+- The portal re-authentication prompt kept a refused password or code in the
+  field, and the forced password-change screen showed every message twice.
+- Setting a first password on an account that has a second factor but no
+  password needed only a signed-in session. It now asks for the second factor.
 - The user cap allowed a new user whenever the user count could not be read.
   It now refuses.
 - Restoring a deleted user was not counted against the user cap, so deleting
@@ -59,6 +95,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Passkeys (WebAuthn) as a second factor, in Community Edition and ungated.
+  Users add, rename and delete passkeys on the portal security page and the
+  console account page (up to ten each; a synced passkey is marked as such),
+  answer the sign-in MFA step and step-up prompts with one on the portal and
+  the console, and fall back to a backup code where a passkey cannot be used.
+  A passkey also answers the MFA step of a portal sign-in through an external
+  IdP, where a backup code can now be typed too, and confirms ownership when
+  an external identity is linked to an existing account. For linking, the
+  passkey must be one the browser can find by itself (as synced and platform
+  passkeys are): a security key that does not store passkeys cannot be used
+  there, so enter a TOTP code or ask an administrator. Where policy requires
+  a second factor, the enrolment screen offers a passkey next to TOTP. The
+  console account page no longer warns about a missing factor when the
+  account holds a passkey. Administrators see and
+  delete a user's passkeys on the user's MFA tab. A new optional "Passkey
+  relying party ID" under Settings → MFA widens the RP ID from the portal
+  host to a parent domain of it. Passkeys are bound to the RP ID: changing the
+  portal host, or changing or setting the RP ID, makes every registered
+  passkey stop working; the MFA and external-URL settings forms warn before
+  saving such a change, and a portal URL the stored RP ID no longer fits is
+  refused. The RP ID may not be a public suffix (`com`, `co.uk`, `github.io`).
+  On an account holding any second factor, enrolling another one and changing
+  the password need a fresh step-up with a factor (to change the password, a
+  TOTP account may still send its code). Regenerating backup codes needs a
+  valid TOTP code every time, or, on an account with only passkeys, a passkey
+  or backup-code verification made in the last 60 seconds. Removing TOTP keeps the backup
+  codes while a passkey remains, and the user list and dashboard count a
+  passkey as MFA. Adding a first factor asks an account with a password for it,
+  unless policy requires the factor and the user has just signed in, whether
+  with the password, through an external IdP, with a magic link or with an SMS
+  code; no other action accepts the sign-in as a confirmation.
+  Passwordless sign-in with a passkey is not available yet.
 - Generic OpenID Connect upstream login in Community Edition: any provider
   that publishes OIDC discovery can be an external IdP of type `oidc`, with no
   license. Its configuration is the issuer (https), client ID and client
@@ -96,6 +164,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Second factors are harder to change from a session left open or stolen.
+  Disabling TOTP asks for re-authentication, as deleting a passkey does.
+  Adding a first factor (TOTP or a passkey) asks for the password unless the
+  session just gave it; accounts without a password are not asked. On the
+  enrolment screen that policy forces, the sign-in just made counts, whether by
+  password, external IdP, magic link or SMS code, so it asks only when that
+  sign-in is no longer recent. Adding any factor no longer counts as a
+  re-authentication. Once an account holds a factor, an earlier password
+  re-authentication no longer counts, and adding the first factor ends the
+  re-authentication window of the user's other sessions. Sessions open during
+  the upgrade verify their factor once more. An unfinished TOTP setup works
+  only in the session that started it and for 10 minutes, is never accepted
+  as a second factor, and is dropped when a passkey is registered; setups left
+  unfinished before the upgrade must be started again. Adding a first factor
+  deletes backup codes generated before the account had one. Backup
+  codes can only be generated while the account holds a second factor; the
+  console account page says so and disables the button. API clients get
+  `403` / `40330` (step up, then retry) for the first two and `403` / `40338`
+  for the last. The console re-authentication prompt now takes the password
+  of an account that has no second factor.
 - Community Edition no longer limits the number of users, and a lapsed
   Enterprise license is no longer capped either. An Enterprise license issued
   with `max_users` is still enforced while it is active.

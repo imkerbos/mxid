@@ -64,7 +64,7 @@ func TestPortalCallback_WritesLoginRecord(t *testing.T) {
 	r := gin.New()
 	r.GET("/callback", h.callback)
 
-	req := httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil)
+	req := ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state)
 	req.Header.Set("User-Agent", "spy-UA")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -125,7 +125,7 @@ func TestPortalCallback_NilRecordLoginNoPanic(t *testing.T) {
 
 	r := gin.New()
 	r.GET("/callback", h.callback)
-	req := httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil)
+	req := ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
@@ -186,7 +186,7 @@ func TestPortalCallback_AssessesLoginRisk(t *testing.T) {
 
 	r := gin.New()
 	r.GET("/callback", h.callback)
-	req := httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil)
+	req := ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 

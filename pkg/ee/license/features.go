@@ -20,7 +20,8 @@ const (
 	FeatureBranding Feature = "branding"
 	// FeatureConditionalAccess — risk-based / adaptive access policies.
 	FeatureConditionalAccess Feature = "conditional_access"
-	// FeatureWebAuthn — WebAuthn / passkeys / hardware security keys.
+	// FeatureWebAuthn — reserved key that never grants: passkeys (WebAuthn)
+	// ship ungated in CE, so no license check reads it.
 	FeatureWebAuthn Feature = "webauthn"
 	// FeatureSCIM — SCIM 2.0 user/group provisioning.
 	FeatureSCIM Feature = "scim"

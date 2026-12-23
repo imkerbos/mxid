@@ -8,6 +8,7 @@
 package settings
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"time"
@@ -39,6 +40,26 @@ type Handler struct {
 	mailer     *mailer.Mailer
 	defaultTID int64
 	rdb        *redis.Client
+	// passkeyRPID validates MFAPolicy.PasskeyRPID against the effective portal
+	// host. nil rejects any non-empty value (fail closed).
+	passkeyRPID func(ctx context.Context, rpID string) error
+	// passkeyPortal re-validates the stored passkey_rp_id against a portal
+	// URL about to be saved. nil = passkeys not wired, nothing to re-check.
+	passkeyPortal func(ctx context.Context, portalURL string) error
+}
+
+// SetPasskeyPortalValidator wires the check that a new portal URL still fits
+// the stored passkey_rp_id override. It returns an error wrapping
+// passkey.ErrRPIDInvalid when it does not.
+func (h *Handler) SetPasskeyPortalValidator(f func(ctx context.Context, portalURL string) error) {
+	h.passkeyPortal = f
+}
+
+// SetPasskeyRPIDValidator wires the passkey relying-party ID check. Injected
+// because the effective portal URL also depends on boot config the settings
+// gateway does not hold.
+func (h *Handler) SetPasskeyRPIDValidator(f func(ctx context.Context, rpID string) error) {
+	h.passkeyRPID = f
 }
 
 func NewHandler(svc *setting.Service, platform *platformconfig.Service, mailer *mailer.Mailer, defaultTID int64, rdb *redis.Client) *Handler {
@@ -419,11 +440,17 @@ func (h *Handler) getMFA(c *gin.Context) {
 	h.genericGet(c, setting.KeyMFAPolicy, &v)
 }
 func (h *Handler) putMFA(c *gin.Context) {
-	var v setting.MFAPolicy
-	if err := c.ShouldBindJSON(&v); err != nil {
+	// The outer field shadows the embedded one, so that a request without
+	// passkey_rp_id can be told from one that clears it.
+	var req struct {
+		setting.MFAPolicy
+		PasskeyRPID *string `json:"passkey_rp_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, errcode.NumBadRequest, "invalid request body")
 		return
 	}
+	v := req.MFAPolicy
 	switch v.Mode {
 	case setting.MFAModeOff, setting.MFAModeAdminOnly, setting.MFAModeAll:
 	default:
@@ -432,6 +459,21 @@ func (h *Handler) putMFA(c *gin.Context) {
 	}
 	if v.StepUpWindowSeconds < 0 {
 		v.StepUpWindowSeconds = 0
+	}
+	if req.PasskeyRPID == nil {
+		// Clearing it invalidates every registered passkey, so a client that does
+		// not know the field must not do that by leaving it out.
+		stored, err := h.service.MFAPolicy(c.Request.Context(), h.tenantID(c))
+		if err != nil {
+			response.InternalError(c, "", err)
+			return
+		}
+		v.PasskeyRPID = stored.PasskeyRPID
+	} else if v.PasskeyRPID = strings.TrimSpace(*req.PasskeyRPID); v.PasskeyRPID != "" {
+		if h.passkeyRPID == nil || h.passkeyRPID(c.Request.Context(), v.PasskeyRPID) != nil {
+			response.BadRequest(c, errcode.NumPasskeyRPIDInvalid, "invalid passkey relying party id")
+			return
+		}
 	}
 	if err := h.service.Set(c.Request.Context(), setting.KeyMFAPolicy, h.tenantID(c), &v, h.userID(c)); err != nil {
 		response.InternalError(c, "", err)
@@ -605,7 +647,31 @@ func (h *Handler) getExternalURLs(c *gin.Context) {
 	v := setting.DefaultExternalURLs()
 	h.genericGet(c, setting.KeyExternalURLs, &v)
 }
+
+// putExternalURLs refuses a portal URL the stored passkey_rp_id override no
+// longer fits (the override must be the portal host or a parent of it). Saved
+// anyway, every ceremony would refuse at once, and the MFA settings form would
+// reject its own stored value on the next save.
 func (h *Handler) putExternalURLs(c *gin.Context) {
 	var v setting.ExternalURLs
-	h.genericPut(c, setting.KeyExternalURLs, &v)
+	if err := c.ShouldBindJSON(&v); err != nil {
+		response.BadRequest(c, errcode.NumBadRequest, "invalid request body")
+		return
+	}
+	if h.passkeyPortal != nil {
+		if err := h.passkeyPortal(c.Request.Context(), v.PortalURL); err != nil {
+			if code, ok := errcode.Lookup(err); ok && code.Num == errcode.NumPasskeyRPIDInvalid {
+				response.BadRequest(c, errcode.NumPasskeyRPIDInvalid,
+					"the passkey relying party id no longer fits this portal url; clear or change it in the MFA settings first")
+				return
+			}
+			response.InternalError(c, "", err)
+			return
+		}
+	}
+	if err := h.service.Set(c.Request.Context(), setting.KeyExternalURLs, h.tenantID(c), &v, h.userID(c)); err != nil {
+		response.InternalError(c, "", err)
+		return
+	}
+	response.OK(c, gin.H{"saved": true})
 }

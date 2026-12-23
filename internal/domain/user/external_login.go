@@ -72,9 +72,10 @@ func linkMatchName(raw string) string {
 }
 
 // ErrExternalLinkAmbiguous means more than one live local account matches the
-// external identity's email, so there is no single account to offer. Two
-// accounts sharing an address is a data problem an administrator has to settle;
-// guessing one here could hand the external identity to the wrong person.
+// external identity's username, or the one that does is already bound to the
+// same provider type, so there is no single account to offer. That is a problem an
+// administrator has to settle; guessing one here could hand the external
+// identity to the wrong person.
 var ErrExternalLinkAmbiguous = errors.New("more than one local account matches this identity")
 
 // ErrExternalLinkRequired is the sentinel behind *ExternalLinkRequired, so
@@ -82,7 +83,7 @@ var ErrExternalLinkAmbiguous = errors.New("more than one local account matches t
 var ErrExternalLinkRequired = errors.New("external identity matches an existing account and must be linked")
 
 // ExternalLinkRequired reports that this external identity has no binding but
-// a local account with the same email does exist. It carries the candidate so
+// a local account with the same username does exist. It carries the candidate so
 // the caller can park the pending identity against it — and nothing more: the
 // caller must still make the user prove they hold that account before any
 // binding is written.
@@ -253,18 +254,14 @@ func (s *Service) ResolveExternalLogin(ctx context.Context, in *ExternalLoginInp
 		return nil, fmt.Errorf("check prior binding: %w", perr)
 	}
 
-	// Is there already a local account for this person? Matching is on email,
-	// NOT on username: the username an IdP reports follows that IdP's own
-	// conventions (Lark sends en_name or a mobile number, Microsoft sends a
-	// userPrincipalName with a domain attached), so two records for the same
-	// human routinely disagree. Email is the one attribute both sides carry
-	// for the same reason.
+	// Is there already a local account for this person? Matching is on the
+	// username, reduced to its bare form, NOT on email (see findLinkCandidate).
 	//
 	// Critically, a match does NOT authenticate anything. It only means "offer
 	// to link", and the link itself is gated on proving ownership of the local
-	// account (MFA or password) in the portal flow that consumes this error.
-	// That is what makes it safe to key off an attribute the IdP controls: a
-	// forged email buys an attacker a prompt, not an account.
+	// account (a TOTP or backup code, or a passkey) in the portal flow that consumes this
+	// error. That is what makes it safe to key off an attribute the IdP
+	// controls: a forged username buys an attacker a prompt, not an account.
 	if link, lerr := s.findLinkCandidate(ctx, in); lerr != nil {
 		return nil, lerr
 	} else if link != nil {

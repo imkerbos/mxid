@@ -196,6 +196,21 @@ const (
 	NumPasswordChangeRequired = 40333
 )
 
+// Passkey (WebAuthn) refusals. Generic for now: the SPA that will localize them
+// does not exist yet, and a Localized entry must land together with its
+// toast.tsx sentence.
+const (
+	NumPasskeyCeremonyInvalid = 40062 // ceremony token unknown, expired, replayed or bound elsewhere
+	NumPasskeyVerifyFailed    = 40063 // the authenticator response did not verify
+	NumPasskeyRPIDInvalid     = 40064 // passkey_rp_id override is not the portal host or a parent of it
+	NumPasskeyUnavailable     = 40336 // no usable relying party for this surface
+	NumPasskeyRequired        = 40337 // this account's step-up is answered with a passkey
+	NumPasskeyLimitReached    = 40911 // per-user passkey cap reached
+	// NumBackupCodesNeedFactor refuses minting backup codes on an account that
+	// holds no second factor (they would outlive it as a planted factor).
+	NumBackupCodesNeedFactor = 40338
+)
+
 // Catalog is every number the API may return, with its kind and what it means.
 // Domain-specific 404/409 variants are included so a new domain cannot silently
 // mint a number that another domain already uses for something incompatible.
@@ -265,6 +280,13 @@ var Catalog = map[int]struct {
 	NumStepUpRequiredNum:      {Generic, "step-up MFA required (SPA branches on this)"},
 	NumMFAEnrollRequired:      {Generic, "MFA enrollment required (SPA branches on this)"},
 	NumPasswordChangeRequired: {Generic, "password change required (SPA branches on this)"},
+	NumPasskeyCeremonyInvalid: {Generic, "passkey ceremony unknown, expired, replayed or bound elsewhere"},
+	NumPasskeyVerifyFailed:    {Generic, "passkey response did not verify"},
+	NumPasskeyRPIDInvalid:     {Generic, "passkey_rp_id is not the portal host or a parent domain of it"},
+	NumPasskeyUnavailable:     {Generic, "passkeys are not available on this surface"},
+	NumPasskeyRequired:        {Generic, "step-up for this account is answered with a passkey"},
+	NumPasskeyLimitReached:    {Generic, "per-user passkey limit reached"},
+	NumBackupCodesNeedFactor:  {Generic, "backup codes can only be generated while a second factor is enrolled"},
 	NumEEFeatureRequired:      {Localized, "feature requires an Enterprise licence"},
 	NumStepUpVerifyFailed:     {Localized, "step-up challenge answered wrongly"},
 

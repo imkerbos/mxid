@@ -74,7 +74,7 @@ func TestPortalCallback_MFAChallenge_ParksAndVerifies(t *testing.T) {
 
 	// 1) callback parks + redirects to ?ext_mfa=, sets NO session cookie.
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state))
 	if w.Code != http.StatusFound {
 		t.Fatalf("callback: want 302, got %d (body=%s)", w.Code, w.Body.String())
 	}
@@ -86,7 +86,7 @@ func TestPortalCallback_MFAChallenge_ParksAndVerifies(t *testing.T) {
 	// "left for the IdP" marker, which is a legitimate Set-Cookie on this
 	// response. Counting made an unrelated cookie look like a bypassed gate.
 	for _, ck := range w.Result().Cookies() {
-		if ck.Name == extPendingCookie {
+		if ck.Name == extPendingCookie || ck.Name == pendingMFACookie {
 			continue
 		}
 		if ck.Value != "" {
@@ -102,6 +102,7 @@ func TestPortalCallback_MFAChallenge_ParksAndVerifies(t *testing.T) {
 		body, _ := json.Marshal(map[string]string{"token": token, "code": code})
 		req := httptest.NewRequest(http.MethodPost, "/mfa/verify", strings.NewReader(string(body)))
 		req.Header.Set("Content-Type", "application/json")
+		addCookies(req, w.Result().Cookies())
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 		return rec
@@ -122,7 +123,7 @@ func TestPortalCallback_MFAChallenge_ParksAndVerifies(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("verify: want 200, got %d (body=%s)", rec.Code, rec.Body.String())
 	}
-	if len(rec.Result().Cookies()) == 0 {
+	if !hasSessionCookie(rec) {
 		t.Fatal("no session cookie after successful MFA verify")
 	}
 	if gotUserID != uid || gotCode != "123456" {
@@ -164,7 +165,7 @@ func TestPortalCallback_NoMFAGate_DirectSession(t *testing.T) {
 	r.GET("/callback", h.callback)
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state))
 	if w.Code != http.StatusFound {
 		t.Fatalf("callback: want 302, got %d", w.Code)
 	}

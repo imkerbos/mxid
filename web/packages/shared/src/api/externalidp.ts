@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { client } from './client'
 import type { ApiResponse } from '../types'
+import type { AssertionCredentialJSON, PasskeyBegin, RequestOptionsJSON } from '../utils/webauthn'
 
 // Unauthenticated clients for the login pages' external-IdP list/start. No
 // session exists yet, so these can't go through the auth-gated `client`
@@ -51,6 +52,22 @@ export interface ExternalIDPCallbackURLs {
 // `config` is intentionally blank so secrets never reach the browser.
 export type PublicIDP = ExternalIDP
 
+// ExternalLinkPreview — the masked account an identity link is about to touch.
+export interface ExternalLinkPreview {
+  username: string
+  email: string
+  provider: string
+  // Whether this address takes passkeys at all. It says nothing about the
+  // matched account.
+  passkey?: boolean
+}
+
+export interface FederatedPasskeyFinish {
+  token: string
+  ceremony: string
+  credential: AssertionCredentialJSON
+}
+
 export const externalIdpApi = {
   // Console (admin)
   list: () => client.get<ApiResponse<ExternalIDP[]>>('/external-idps').then(r => r.data.data),
@@ -98,6 +115,32 @@ export const externalIdpApi = {
       .post<ApiResponse<{ redirect: string }>>('/auth/external/mfa/verify', data)
       .then(r => r.data.data),
 
+  // What the parked MFA step can be answered with, as login's mfa_methods.
+  mfaOptions: (token: string) =>
+    portalPublicRoot
+      .get<ApiResponse<{ mfa_methods: string[] }>>('/auth/external/mfa/options', { params: { token } })
+      .then(r => r.data.data),
+
+  // Passkey answers to the parked MFA and identity-link steps. Begin does not
+  // consume the token, and neither does a refused finish: like a wrong code,
+  // it can be retried within the token's TTL.
+  mfaPasskeyBegin: (token: string) =>
+    portalPublicRoot
+      .post<ApiResponse<PasskeyBegin<RequestOptionsJSON>>>('/auth/external/mfa/webauthn/begin', { token })
+      .then(r => r.data.data),
+  mfaPasskeyFinish: (data: FederatedPasskeyFinish) =>
+    portalPublicRoot
+      .post<ApiResponse<{ redirect: string }>>('/auth/external/mfa/webauthn/finish', data)
+      .then(r => r.data.data),
+  linkPasskeyBegin: (token: string) =>
+    portalPublicRoot
+      .post<ApiResponse<PasskeyBegin<RequestOptionsJSON>>>('/auth/external/link/webauthn/begin', { token })
+      .then(r => r.data.data),
+  linkPasskeyFinish: (data: FederatedPasskeyFinish) =>
+    portalPublicRoot
+      .post<ApiResponse<{ redirect: string }>>('/auth/external/link/webauthn/finish', data)
+      .then(r => r.data.data),
+
   // Portal (public) — the identity-link pair. A federated sign-in whose
   // external identity has no binding, but whose email matches an existing
   // account, lands on the login page with ?ext_link=<token> instead of a new
@@ -109,7 +152,7 @@ export const externalIdpApi = {
   // logs.
   linkPreview: (token: string) =>
     portalPublicRoot
-      .get<ApiResponse<{ username: string; email: string; provider: string }>>(
+      .get<ApiResponse<ExternalLinkPreview>>(
         '/auth/external/link/preview',
         { params: { token } },
       )

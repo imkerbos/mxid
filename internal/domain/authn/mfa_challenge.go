@@ -96,6 +96,25 @@ func (e *Engine) issueMFAChallenge(ctx context.Context, p *mfaChallengePayload) 
 	return token, nil
 }
 
+// peekMFAChallenge reads the stored challenge state without consuming it. Only
+// the passkey begin step uses it: starting a passkey ceremony must not spend
+// the challenge, or a user who cancels the browser prompt could no longer fall
+// back to typing a TOTP code.
+func (e *Engine) peekMFAChallenge(ctx context.Context, token string) (*mfaChallengePayload, error) {
+	if token == "" {
+		return nil, ErrMFAChallengeNotFound
+	}
+	raw, err := e.rdb.Get(ctx, mfaChallengePrefix+token).Result()
+	if err != nil {
+		return nil, ErrMFAChallengeNotFound
+	}
+	var p mfaChallengePayload
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return nil, fmt.Errorf("unmarshal payload: %w", err)
+	}
+	return &p, nil
+}
+
 // consumeMFAChallenge atomically reads and deletes the stored challenge state.
 // Single-use semantics prevent replay: once a token has been used the next
 // attempt fails with ErrMFAChallengeNotFound regardless of code validity.

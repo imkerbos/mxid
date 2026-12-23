@@ -9,6 +9,7 @@ with a signed license.
 | Capability | CE | EE |
 |------------|:--:|:--:|
 | Password login, sessions, TOTP MFA | ✅ | ✅ |
+| Passkeys (WebAuthn) as a second factor and for step-up — passwordless passkey sign-in is not available yet | ✅ | ✅ |
 | OIDC / SAML / CAS protocols | ✅ | ✅ |
 | Users / orgs / groups, RBAC | ✅ | ✅ |
 | SMTP email, basic audit | ✅ | ✅ |
@@ -31,9 +32,10 @@ see `ImplementedFeatures` in `pkg/ee/license/features.go`): `branding`,
 compatibility but with **no shipping code; they never grant anything**:
 `webauthn`, `sms`, `advanced_stepup`, `multi_tenant`. Two clarifications:
 
-- `sms` / `advanced_stepup` being reserved does **not** mean the capability is
-  missing — SMS OTP login and step-up MFA ship in **CE**, ungated. The reserved
-  keys exist only for a possible future *advanced* EE tier.
+- `webauthn` / `sms` / `advanced_stepup` being reserved does **not** mean the
+  capability is missing — passkeys as a second factor, SMS OTP login and
+  step-up MFA ship in **CE**, ungated. The reserved keys exist only for a
+  possible future *advanced* EE tier.
 - `multi_tenant` is a permanently reserved key that is never granted: the
   product is **single-tenant by design in both editions**, and multi-tenancy is
   not a roadmap item.
@@ -47,6 +49,10 @@ compatibility but with **no shipping code; they never grant anything**:
 - **SMS OTP login** and **step-up MFA** (sudo mode for high-risk operations) —
   both ship ungated in CE (the `sms` / `advanced_stepup` license keys are
   reserved and unrelated to these).
+- **Passkeys (WebAuthn) as a second factor** — sign-in MFA step, step-up, and
+  self-service / administrator management ship ungated in CE (the `webauthn`
+  license key is reserved and unrelated to this). Passwordless passkey sign-in
+  is not available yet.
 - **Offboarding L1/L3**: on user disable/delete, kill sessions and revoke
   downstream SSO access (L1) plus notification/webhook fan-out (L3). The L2
   SCIM deprovision connector is EE (`scim`).
@@ -203,7 +209,7 @@ token being reused across many deployments, issue an **install-bound** license:
 | Users | unlimited | unlimited, unless the license sets `max_users` |
 | Apps / orgs / groups / roles / API tokens | unlimited | unlimited |
 | Audit retention | unlimited (default 365d, console-configurable) | unlimited |
-| SMS OTP · step-up MFA | ✅ | ✅ |
+| SMS OTP · step-up MFA · passkeys as a second factor | ✅ | ✅ |
 | External IdP via generic OIDC | ✅ | ✅ |
 | Lark / Feishu and Teams IdP connectors · branding · conditional access (incl. JIT privileged access) · SCIM deprovisioning · form-fill SSO | ❌ | ✅ |
 

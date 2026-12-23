@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -34,7 +35,13 @@ type Session struct {
 	// THIS session — set at MFA login and refreshed by a step-up challenge.
 	// nil means never. Step-up enforcement compares it against the configured
 	// grace window to decide whether a high-risk operation needs a fresh MFA.
+	// A password (login, or the step-up of a factor-less account) stamps it
+	// too; StepUpProof says which proof it was.
 	MFAVerifiedAt *time.Time `json:"mfa_verified_at,omitempty"`
+	// StepUpProof is what MFAVerifiedAt was earned with. Empty on sessions
+	// written before the field existed: StepUpFresh reads that as a password,
+	// so once, after an upgrade, a user with a factor is asked to step up again.
+	StepUpProof StepUpProof `json:"step_up_proof,omitempty"`
 	// MFAEnrollPending is true when the MFA policy requires this user to hold a
 	// factor but they have none — the session is blocked from everything except
 	// MFA enrollment until they bind one. Cleared automatically once a factor
@@ -47,15 +54,70 @@ type Session struct {
 	PwdChangePending bool `json:"pwd_change_pending,omitempty"`
 }
 
-// StepUpFresh reports whether this session passed MFA within `window` of now —
-// i.e. a high-risk operation may proceed without a new step-up challenge.
-// A nil MFAVerifiedAt (never verified) is never fresh. A non-positive window
-// disables the grace period, forcing a challenge on every high-risk call.
-func (s *Session) StepUpFresh(now time.Time, window time.Duration) bool {
+// StepUpProof is the kind of proof behind a step-up stamp.
+type StepUpProof string
+
+const (
+	// StepUpProofPassword: the local password, answered to a step-up prompt.
+	StepUpProofPassword StepUpProof = "password"
+	// StepUpProofLoginPassword: the local password, typed at login. Nobody
+	// asked for it to approve anything, so it opens no step-up window
+	// (StepUpFresh); forced first-factor enrolment is its one use
+	// (LoginProofFresh).
+	StepUpProofLoginPassword StepUpProof = "login_password"
+	// StepUpProofLoginFederated: a sign-in through an external IdP, just
+	// completed. Same single use as the login password: without it, an account
+	// with a local password its owner does not know could not enrol the factor
+	// that policy demands.
+	StepUpProofLoginFederated StepUpProof = "login_federated"
+	// StepUpProofLoginMagicLink and StepUpProofLoginSMS: a sign-in with an
+	// emailed link or a texted code. Same single use, for the same reason.
+	StepUpProofLoginMagicLink StepUpProof = "login_magic_link"
+	StepUpProofLoginSMS       StepUpProof = "login_sms"
+	// StepUpProofFactor: a second factor (TOTP, passkey or backup code).
+	StepUpProofFactor StepUpProof = "factor"
+)
+
+// StepUpFresh reports whether this session passed a step-up proof within
+// `window` of now, i.e. a high-risk operation may proceed without a new
+// challenge. A nil MFAVerifiedAt (never verified) is never fresh. A
+// non-positive window disables the grace period, forcing a challenge on every
+// high-risk call.
+//
+// hasFactor is whether the account holds a second factor NOW. If it does, only
+// a factor proof counts: a password stamp earned before the factor existed
+// must not let that session strip the factor or enrol another.
+//
+// Kinds are allow-listed, so a login proof, or a kind this build does not know,
+// is never fresh.
+func (s *Session) StepUpFresh(now time.Time, window time.Duration, hasFactor bool) bool {
 	if s.MFAVerifiedAt == nil || window <= 0 {
 		return false
 	}
+	switch s.StepUpProof {
+	case StepUpProofFactor:
+	case StepUpProofPassword, "": // "" predates the field
+		if hasFactor {
+			return false
+		}
+	default:
+		return false
+	}
 	return now.Before(s.MFAVerifiedAt.Add(window))
+}
+
+// LoginProofFresh reports whether this session was opened by a sign-in (one of
+// the login proofs, whichever the method) within window of now. It is not a
+// step-up: the caller must have established that the session owes a first
+// factor (authn.EnrolGate).
+func (s *Session) LoginProofFresh(now time.Time, window time.Duration) bool {
+	switch s.StepUpProof {
+	case StepUpProofLoginPassword, StepUpProofLoginFederated, StepUpProofLoginMagicLink, StepUpProofLoginSMS:
+	default:
+		return false
+	}
+	return s.MFAVerifiedAt != nil && window > 0 &&
+		now.Before(s.MFAVerifiedAt.Add(window))
 }
 
 // PolicyProvider returns runtime idle and absolute timeouts. When set,
@@ -311,52 +373,108 @@ func (m *Manager) Touch(ctx context.Context, namespace, sessionID string) error 
 	return m.save(ctx, &sess)
 }
 
-// MarkMFAVerified stamps the session's MFAVerifiedAt to now and persists it.
+// MarkMFAVerified stamps the session as having passed a second factor now.
 // Called after a successful MFA login or step-up challenge so subsequent
 // high-risk operations fall inside the grace window. No-op if the session is
 // gone (already expired/revoked).
 func (m *Manager) MarkMFAVerified(ctx context.Context, namespace, sessionID string) error {
+	return m.stamp(ctx, namespace, sessionID, time.Now(), StepUpProofFactor)
+}
+
+// MarkLoginPasswordVerified stamps a session just opened with the local
+// password. No step-up window: see StepUpProofLoginPassword. No-op if the
+// session is gone.
+func (m *Manager) MarkLoginPasswordVerified(ctx context.Context, namespace, sessionID string) error {
+	return m.stamp(ctx, namespace, sessionID, time.Now(), StepUpProofLoginPassword)
+}
+
+// MarkLoginFederated stamps a session just opened through an external IdP. No
+// step-up window: see StepUpProofLoginFederated. No-op if the session is gone.
+func (m *Manager) MarkLoginFederated(ctx context.Context, namespace, sessionID string) error {
+	return m.stamp(ctx, namespace, sessionID, time.Now(), StepUpProofLoginFederated)
+}
+
+// MarkLoginMagicLink stamps a session just opened with an emailed link. No
+// step-up window: see StepUpProofLoginMagicLink. No-op if the session is gone.
+func (m *Manager) MarkLoginMagicLink(ctx context.Context, namespace, sessionID string) error {
+	return m.stamp(ctx, namespace, sessionID, time.Now(), StepUpProofLoginMagicLink)
+}
+
+// MarkLoginSMS stamps a session just opened with a texted code. No step-up
+// window: see StepUpProofLoginSMS. No-op if the session is gone.
+func (m *Manager) MarkLoginSMS(ctx context.Context, namespace, sessionID string) error {
+	return m.stamp(ctx, namespace, sessionID, time.Now(), StepUpProofLoginSMS)
+}
+
+// MarkPasswordVerified stamps the session as having answered a step-up with the
+// local password now. It opens the grace window only while the account holds no factor (see
+// StepUpFresh). No-op if the session is gone.
+func (m *Manager) MarkPasswordVerified(ctx context.Context, namespace, sessionID string) error {
+	return m.stamp(ctx, namespace, sessionID, time.Now(), StepUpProofPassword)
+}
+
+// CarryStepUp copies src's step-up stamp (moment and proof) onto another
+// session, so a session derived through seamless SSO inherits the source's
+// freshness without extending or upgrading it. A source that never passed a
+// proof carries nothing.
+func (m *Manager) CarryStepUp(ctx context.Context, namespace, sessionID string, src *Session) error {
+	if src == nil || src.MFAVerifiedAt == nil || src.MFAVerifiedAt.IsZero() {
+		return nil
+	}
+	return m.stamp(ctx, namespace, sessionID, *src.MFAVerifiedAt, src.StepUpProof)
+}
+
+func (m *Manager) stamp(ctx context.Context, namespace, sessionID string, at time.Time, proof StepUpProof) error {
 	key := fmt.Sprintf("%s:%s", namespace, sessionID)
 	data, err := m.redis.Get(ctx, key).Bytes()
 	if err != nil {
 		if err == redis.Nil {
 			return nil
 		}
-		return fmt.Errorf("mark mfa get: %w", err)
+		return fmt.Errorf("step-up stamp get: %w", err)
 	}
 	var sess Session
 	if err := json.Unmarshal(data, &sess); err != nil {
-		return fmt.Errorf("mark mfa unmarshal: %w", err)
+		return fmt.Errorf("step-up stamp unmarshal: %w", err)
 	}
-	now := time.Now()
-	sess.MFAVerifiedAt = &now
+	sess.MFAVerifiedAt = &at
+	sess.StepUpProof = proof
 	return m.save(ctx, &sess)
 }
 
-// CarryMFAVerifiedAt copies a step-up timestamp onto an existing session,
-// preserving the original moment (unlike MarkMFAVerified which stamps now). Used
-// when deriving one session from another via seamless SSO so the derived session
-// inherits — without extending — the source's step-up (sudo) freshness. A nil or
-// zero `at` is a no-op, so a source that never passed MFA carries nothing.
-func (m *Manager) CarryMFAVerifiedAt(ctx context.Context, namespace, sessionID string, at *time.Time) error {
-	if at == nil || at.IsZero() {
-		return nil
-	}
-	key := fmt.Sprintf("%s:%s", namespace, sessionID)
-	data, err := m.redis.Get(ctx, key).Bytes()
-	if err != nil {
-		if err == redis.Nil {
-			return nil
+// ClearStepUpOfOthers drops the step-up stamp of every session of the user, in
+// every namespace, except keepSessionID. Called when the account gains its
+// first factor, so nothing proved before it carries over. The work is bounded
+// by the user's own session index. Every session is attempted; the errors are
+// joined.
+func (m *Manager) ClearStepUpOfOthers(ctx context.Context, userID int64, keepSessionID string) error {
+	var errs []error
+	for _, ns := range []string{NamespaceConsole, NamespacePortal, NamespaceProtocol} {
+		ids, err := m.redis.SMembers(ctx, fmt.Sprintf("%s:user:%d", ns, userID)).Result()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list sessions: %w", err))
+			continue
 		}
-		return fmt.Errorf("carry mfa get: %w", err)
+		for _, id := range ids {
+			if id == keepSessionID {
+				continue
+			}
+			sess, err := m.Get(ctx, ns, id)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if sess == nil || sess.MFAVerifiedAt == nil {
+				continue
+			}
+			sess.MFAVerifiedAt = nil
+			sess.StepUpProof = ""
+			if err := m.save(ctx, sess); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
-	var sess Session
-	if err := json.Unmarshal(data, &sess); err != nil {
-		return fmt.Errorf("carry mfa unmarshal: %w", err)
-	}
-	t := *at
-	sess.MFAVerifiedAt = &t
-	return m.save(ctx, &sess)
+	return errors.Join(errs...)
 }
 
 // SetEnrollPending sets the MFA-enrollment-pending flag on a session and

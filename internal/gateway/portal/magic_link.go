@@ -239,6 +239,12 @@ func (h *MagicLinkHandler) callback(c *gin.Context) {
 		response.InternalError(c, "failed to create session", err)
 		return
 	}
+	// Lets a forced first-factor enrolment go ahead: the account may have a
+	// local password its owner does not know. A failure only means a prompt.
+	if err := h.sessionMgr.MarkLoginMagicLink(c.Request.Context(), session.NamespacePortal, sess.ID); err != nil {
+		h.logger.Warn("magic link login: login proof not recorded",
+			zap.Int64("user_id", userID), zap.Error(err))
+	}
 	// Stamp last-login (see sms_otp.go): magic-link callbacks bypass the
 	// password engine, so the stamp must happen here. Best-effort.
 	if err := h.users.UpdateLastLogin(c.Request.Context(), userID, ip); err != nil {

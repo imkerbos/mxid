@@ -7,6 +7,8 @@ export * from './app-icon-library'
 export { AppIcon } from './AppIcon'
 export * from './user-agent'
 export * from './return-path'
+export * from './webauthn'
+export * from './passkey'
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))

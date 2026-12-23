@@ -267,6 +267,35 @@ type MFAChallengeRequiredFunc func(ctx context.Context, tenantID, userID int64) 
 // so the federated challenge shares the same verifier + limiter as local login.
 type VerifyStepUpTOTPFunc func(ctx context.Context, userID int64, clientIP, code string) error
 
+// Federated passkey purposes: which parked federated step a passkey answers.
+// They match authn.PasskeyPurposeFederated* (asserted by a test in app).
+const (
+	// FederatedPasskeyMFA answers the MFA step of a parked federated login.
+	FederatedPasskeyMFA = "ext_mfa"
+	// FederatedPasskeyLink proves ownership of the existing account a
+	// federated identity matched, before the identity is linked to it.
+	FederatedPasskeyLink = "ext_link"
+)
+
+// FederatedPasskey lets a parked federated sign-in be completed with a
+// passkey. Implemented in CE over the authn engine; the user id passed in is
+// always the one from the parked state, and pendingToken binds the ceremony
+// to it. Errors are the pkg/mfaerr sentinels (ErrVerifyFailed, ErrRateLimited,
+// ErrPasskeyUnavailable) or an internal error.
+type FederatedPasskey struct {
+	// MFAMethods lists what the parked MFA step of userID can be answered with
+	// ("totp", "webauthn"), as the local login's mfa_methods does.
+	MFAMethods func(ctx context.Context, userID int64) ([]string, error)
+	// LinkOffered reports whether the identity-link step takes a passkey. It
+	// has no account argument on purpose: the caller has proved nothing yet,
+	// so the answer must not vary with the matched account.
+	LinkOffered func(ctx context.Context) bool
+	// Begin starts the ceremony; it does not consume the parked token.
+	Begin func(ctx context.Context, purpose, pendingToken string, userID int64, clientIP string) (ceremony string, options any, err error)
+	// Finish verifies the assertion. A refusal counts on the MFA limiter.
+	Finish func(ctx context.Context, purpose, pendingToken string, userID int64, clientIP, ceremony string, credential []byte) error
+}
+
 // AppAccessFunc reports whether a user is authorized to launch an app (passes the
 // app's access policy). EE form-fill gates credential access on it so a user can
 // only reach a credential for an app they may actually use — and, for shared
@@ -326,6 +355,9 @@ type InitContext struct {
 	// VerifyStepUpTOTP validates the TOTP code the external-IdP MFA challenge
 	// collects, sharing the local-login verifier + rate limiter.
 	VerifyStepUpTOTP VerifyStepUpTOTPFunc
+	// FederatedPasskey lets the external-IdP MFA and identity-link steps be
+	// answered with a passkey. nil = passkeys are not offered there.
+	FederatedPasskey *FederatedPasskey
 	// AssessLoginRisk runs conditional access over a completed federated login
 	// and remembers the device, so an external-only user is not invisible to
 	// the risk signals the local path already feeds.

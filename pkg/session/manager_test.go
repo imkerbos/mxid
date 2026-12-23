@@ -38,9 +38,11 @@ func TestStepUpFresh(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Session{MFAVerifiedAt: tc.verified}
-			if got := s.StepUpFresh(now, tc.window); got != tc.want {
-				t.Fatalf("StepUpFresh = %v, want %v", got, tc.want)
+			s := &Session{MFAVerifiedAt: tc.verified, StepUpProof: StepUpProofFactor}
+			for _, hasFactor := range []bool{true, false} {
+				if got := s.StepUpFresh(now, tc.window, hasFactor); got != tc.want {
+					t.Fatalf("StepUpFresh(hasFactor=%v) = %v, want %v", hasFactor, got, tc.want)
+				}
 			}
 		})
 	}
@@ -70,7 +72,7 @@ func TestMarkMFAVerified_PersistsTimestamp(t *testing.T) {
 	if got.MFAVerifiedAt == nil {
 		t.Fatalf("MFAVerifiedAt not persisted")
 	}
-	if !got.StepUpFresh(time.Now(), 30*time.Minute) {
+	if !got.StepUpFresh(time.Now(), 30*time.Minute, true) {
 		t.Fatalf("freshly verified session should be step-up fresh")
 	}
 }

@@ -98,6 +98,21 @@ type Service struct {
 	pwdPolicy       PasswordPolicyProvider
 	licenseQuota    LicenseQuotaCheck
 	totpReplayRDB   *redis.Client
+	// passkeyHeld / passkeyHolders are the passkey domain's answers, injected
+	// because that domain imports this one. nil = no passkey domain wired.
+	passkeyHeld    func(ctx context.Context, userID int64) (bool, error)
+	passkeyHolders func(ctx context.Context, userIDs []int64) (map[int64]bool, error)
+}
+
+// SetPasskeyLookups wires the passkey domain into the two places this service
+// reasons about "which second factors does the user hold": removing TOTP (the
+// backup codes go only with the last factor) and the list view's MFA badge.
+func (s *Service) SetPasskeyLookups(
+	held func(ctx context.Context, userID int64) (bool, error),
+	holders func(ctx context.Context, userIDs []int64) (map[int64]bool, error),
+) {
+	s.passkeyHeld = held
+	s.passkeyHolders = holders
 }
 
 // SetLicenseQuotaCheck wires the runtime license-quota lookup. Called by
@@ -1025,7 +1040,20 @@ func (s *Service) DeleteMFA(ctx context.Context, userID int64, mfaType string) e
 	// posture, so the two deletes share a transaction. Previously the backup-code
 	// delete ran separately with its error discarded, which turned "MFA removed"
 	// into "MFA removed, backup codes still authenticate".
-	if mfaType == MFATypeTotp {
+	//
+	// Only when TOTP was the LAST factor, though: a user who still holds a
+	// passkey keeps the backup codes as that passkey's recovery path, the same
+	// rule the passkey delete path applies. The lookup fails closed: on error
+	// nothing is deleted.
+	keepCodes := false
+	if mfaType == MFATypeTotp && s.passkeyHeld != nil {
+		held, err := s.passkeyHeld(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("check remaining factors: %w", err)
+		}
+		keepCodes = held
+	}
+	if mfaType == MFATypeTotp && !keepCodes {
 		if err := s.repo.DeleteMFATx(ctx, userID, mfaType); err != nil {
 			return fmt.Errorf("delete mfa: %w", err)
 		}
@@ -1060,8 +1088,23 @@ func (s *Service) ListIdentities(ctx context.Context, userID int64) ([]*UserIden
 // Returns an empty (non-nil) slice when the user has not enrolled any factor.
 // MFAEnabledByUserIDs returns the set of users (from the list) with a verified
 // MFA method. Batched for the list view's MFA badge (no N+1).
+//
+// A passkey counts as a factor: a passkey-only user is MFA-enabled.
 func (s *Service) MFAEnabledByUserIDs(ctx context.Context, userIDs []int64) (map[int64]bool, error) {
-	return s.repo.MFAEnabledByUserIDs(ctx, userIDs)
+	out, err := s.repo.MFAEnabledByUserIDs(ctx, userIDs)
+	if err != nil || s.passkeyHolders == nil {
+		return out, err
+	}
+	pk, err := s.passkeyHolders(ctx, userIDs)
+	if err != nil {
+		return nil, fmt.Errorf("batch passkey lookup: %w", err)
+	}
+	for id, ok := range pk {
+		if ok {
+			out[id] = true
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) ListMFA(ctx context.Context, userID int64) ([]*UserMFA, error) {
@@ -1074,6 +1117,12 @@ func (s *Service) ListMFA(ctx context.Context, userID int64) ([]*UserMFA, error)
 	}
 	if mfas == nil {
 		mfas = []*UserMFA{}
+	}
+	for _, m := range mfas {
+		// Enrollment bookkeeping (see pendingTOTP), not a setting to show.
+		if !m.Verified {
+			m.Config = nil
+		}
 	}
 	return mfas, nil
 }

@@ -204,6 +204,8 @@ func (h *Handler) RegisterConsoleRoutes(rg *gin.RouterGroup) {
 		auth.GET("/captcha", h.captchaHandler())
 		auth.POST("/login", h.loginHandler(session.NamespaceConsole, CookieConsole))
 		auth.POST("/mfa/verify", h.verifyMFAHandler(session.NamespaceConsole, CookieConsole))
+		auth.POST("/mfa/webauthn/begin", h.passkeyMFABeginHandler(session.NamespaceConsole))
+		auth.POST("/mfa/webauthn/finish", h.passkeyMFAFinishHandler(session.NamespaceConsole, CookieConsole))
 		auth.POST("/logout", h.logoutHandler(session.NamespaceConsole, CookieConsole))
 		auth.GET("/me", h.meHandler(session.NamespaceConsole, CookieConsole))
 		// Seamless SSO: derive a console session from the user's active portal
@@ -217,6 +219,8 @@ func (h *Handler) RegisterConsoleRoutes(rg *gin.RouterGroup) {
 		// high-risk operation's step_up_required gate.
 		auth.GET("/step-up", h.stepUpMethodHandler(session.NamespaceConsole, CookieConsole))
 		auth.POST("/step-up", h.stepUpHandler(session.NamespaceConsole, CookieConsole))
+		auth.POST("/step-up/webauthn/begin", h.passkeyStepUpBeginHandler(session.NamespaceConsole, CookieConsole))
+		auth.POST("/step-up/webauthn/finish", h.passkeyStepUpFinishHandler(session.NamespaceConsole, CookieConsole))
 	}
 }
 
@@ -227,6 +231,8 @@ func (h *Handler) RegisterPortalRoutes(rg *gin.RouterGroup) {
 		auth.GET("/captcha", h.captchaHandler())
 		auth.POST("/login", h.loginHandler(session.NamespacePortal, CookiePortal))
 		auth.POST("/mfa/verify", h.verifyMFAHandler(session.NamespacePortal, CookiePortal))
+		auth.POST("/mfa/webauthn/begin", h.passkeyMFABeginHandler(session.NamespacePortal))
+		auth.POST("/mfa/webauthn/finish", h.passkeyMFAFinishHandler(session.NamespacePortal, CookiePortal))
 		auth.POST("/logout", h.logoutHandler(session.NamespacePortal, CookiePortal))
 		auth.GET("/me", h.meHandler(session.NamespacePortal, CookiePortal))
 		// Seamless SSO: derive a portal session from the user's active console
@@ -243,6 +249,8 @@ func (h *Handler) RegisterPortalRoutes(rg *gin.RouterGroup) {
 		// window lapsed, every gated action was unsatisfiable until re-login.
 		auth.GET("/step-up", h.stepUpMethodHandler(session.NamespacePortal, CookiePortal))
 		auth.POST("/step-up", h.stepUpHandler(session.NamespacePortal, CookiePortal))
+		auth.POST("/step-up/webauthn/begin", h.passkeyStepUpBeginHandler(session.NamespacePortal, CookiePortal))
+		auth.POST("/step-up/webauthn/finish", h.passkeyStepUpFinishHandler(session.NamespacePortal, CookiePortal))
 	}
 }
 
@@ -432,20 +440,27 @@ func (h *Handler) verifyMFAHandler(namespace, cookieName string) gin.HandlerFunc
 			h.handleAuthError(c, err)
 			return
 		}
-		// Pin the resolved tenant so the post-verify device record write is
-		// tenant-scoped (this route runs before AuthMiddleware).
-		pinSessionTenant(c, loginResp.TenantID)
-
-		h.finalizeLoginCookies(c, namespace, cookieName, loginResp, "totp", req.Remember)
-		// The user just passed MFA at login — stamp the SPA session so an
-		// immediate high-risk operation falls inside the step-up grace window.
-		_ = h.engine.SessionManager().MarkMFAVerified(c.Request.Context(), namespace, loginResp.SessionID)
-		// Recognise this device now that the user is fully authenticated, so a
-		// future login from it isn't flagged new (and can skip MFA if policy
-		// allows). LoginResponse carries TenantID for the device record.
-		h.rememberDevice(c, loginResp.TenantID, loginResp.UserID, h.readOrMintDeviceID(c))
-		response.OK(c, loginResp)
+		h.completeMFAResponse(c, namespace, cookieName, loginResp, "totp", req.Remember)
 	}
+}
+
+// completeMFAResponse finishes the HTTP side of a login whose second factor
+// was accepted. Shared by the TOTP and passkey routes so both set the same
+// cookies, stamp the same step-up window and remember the device the same way.
+func (h *Handler) completeMFAResponse(c *gin.Context, namespace, cookieName string, loginResp *LoginResponse, authType string, remember bool) {
+	// Pin the resolved tenant so the post-verify device record write is
+	// tenant-scoped (this route runs before AuthMiddleware).
+	pinSessionTenant(c, loginResp.TenantID)
+
+	h.finalizeLoginCookies(c, namespace, cookieName, loginResp, authType, remember)
+	// The user just passed MFA at login — stamp the SPA session so an
+	// immediate high-risk operation falls inside the step-up grace window.
+	_ = h.engine.SessionManager().MarkMFAVerified(c.Request.Context(), namespace, loginResp.SessionID)
+	// Recognise this device now that the user is fully authenticated, so a
+	// future login from it isn't flagged new (and can skip MFA if policy
+	// allows). LoginResponse carries TenantID for the device record.
+	h.rememberDevice(c, loginResp.TenantID, loginResp.UserID, h.readOrMintDeviceID(c))
+	response.OK(c, loginResp)
 }
 
 // finalizeLoginCookies sets the SPA + protocol session cookies for a fully
@@ -675,8 +690,9 @@ func (h *Handler) ssoHandler(targetNS, targetCookie string, requireAdmin bool, s
 		// step-up-stale, so portal actions that require a fresh step-up (the
 		// form-fill extension's pair / credential reveal) could never be satisfied
 		// — the user had no way to step-up on the derived session. Carry the exact
-		// timestamp so the window is preserved, not extended.
-		_ = h.engine.SessionManager().CarryMFAVerifiedAt(c.Request.Context(), targetNS, spaSess.ID, src.MFAVerifiedAt)
+		// timestamp and proof so the window is preserved, never extended or
+		// upgraded: bridging a session proves nothing by itself.
+		_ = h.engine.SessionManager().CarryStepUp(c.Request.Context(), targetNS, spaSess.ID, src)
 
 		h.setSessionCookieWithRemember(c, targetCookie, spaSess.ID, false)
 		response.OK(c, nil)
@@ -693,8 +709,15 @@ type StepUpRequest struct {
 }
 
 // StepUpMethodResponse tells the SPA which challenge to render.
+//
+// Method is the single proof the pre-passkey SPA reads; it is unchanged for
+// every account that existed before passkeys ("totp" whenever TOTP is
+// enrolled). Methods lists every proof the account can answer with here, and
+// Passkey says whether the passkey step-up routes will accept this session.
 type StepUpMethodResponse struct {
-	Method string `json:"method"`
+	Method  string   `json:"method"`
+	Methods []string `json:"methods"`
+	Passkey bool     `json:"passkey"`
 }
 
 // stepUpSession resolves and validates the session behind a step-up request,
@@ -744,9 +767,25 @@ func (h *Handler) stepUpMethodHandler(namespace, cookieName string) gin.HandlerF
 		if sess == nil {
 			return
 		}
-		response.OK(c, StepUpMethodResponse{
-			Method: h.engine.StepUpMethod(c.Request.Context(), sess.TenantID, sess.UserID),
-		})
+		ctx := c.Request.Context()
+		method := h.engine.StepUpMethod(ctx, sess.TenantID, sess.UserID)
+		passkey := false
+		methods := []string{}
+		switch method {
+		case StepUpMethodTOTP, StepUpMethodWebAuthn:
+			if method == StepUpMethodTOTP {
+				methods = append(methods, StepUpMethodTOTP)
+			}
+			if h.engine.passkeys != nil && h.engine.PasskeyAvailable(ctx, namespace) {
+				if has, err := h.engine.passkeys.Has(ctx, sess.UserID); err == nil && has {
+					passkey = true
+					methods = append(methods, StepUpMethodWebAuthn)
+				}
+			}
+		case StepUpMethodPassword:
+			methods = append(methods, StepUpMethodPassword)
+		}
+		response.OK(c, StepUpMethodResponse{Method: method, Methods: methods, Passkey: passkey})
 	}
 }
 
@@ -781,10 +820,23 @@ func (h *Handler) stepUpHandler(namespace, cookieName string) gin.HandlerFunc {
 		}
 
 		ctx := c.Request.Context()
+		mark := h.engine.SessionManager().MarkMFAVerified
 		switch h.engine.StepUpMethod(ctx, sess.TenantID, sess.UserID) {
 		case StepUpMethodTOTP:
 			if req.Code == "" {
 				response.BadRequest(c, errcode.NumTOTPRequired, "totp code required")
+				return
+			}
+			if err := h.engine.VerifyStepUp(ctx, sess.UserID, c.ClientIP(), req.Code); err != nil {
+				h.writeStepUpFailure(c, err)
+				return
+			}
+		case StepUpMethodWebAuthn:
+			// A passkey-only account answers with a passkey through the
+			// /step-up/webauthn routes. A code here can only be one of its
+			// backup codes, which VerifyStepUp already accepts.
+			if req.Code == "" {
+				response.BadRequest(c, errcode.NumPasskeyRequired, "use a passkey for this step-up")
 				return
 			}
 			if err := h.engine.VerifyStepUp(ctx, sess.UserID, c.ClientIP(), req.Code); err != nil {
@@ -800,6 +852,7 @@ func (h *Handler) stepUpHandler(namespace, cookieName string) gin.HandlerFunc {
 				h.writeStepUpFailure(c, err)
 				return
 			}
+			mark = h.engine.SessionManager().MarkPasswordVerified
 		default:
 			// Nothing to challenge against. Enrolling a factor is the only way
 			// forward, and the SPA already owns that flow.
@@ -807,7 +860,7 @@ func (h *Handler) stepUpHandler(namespace, cookieName string) gin.HandlerFunc {
 			return
 		}
 
-		if err := h.engine.SessionManager().MarkMFAVerified(ctx, namespace, sess.ID); err != nil {
+		if err := mark(ctx, namespace, sess.ID); err != nil {
 			response.InternalError(c, "failed to record mfa verification", err)
 			return
 		}

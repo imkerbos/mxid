@@ -1,7 +1,7 @@
 // Console "我的账户" page — admin self-service surface mirrors the
 // portal /security but with admin-flavored tweaks:
 //
-//   - red banner urging TOTP enrollment when missing (admins are high-value)
+//   - red banner urging MFA enrollment when no factor is held (admins are high-value)
 //   - the user's current session is badged + un-kickable
 //   - change-password warns that ALL other sessions (portal too) are killed
 //
@@ -19,6 +19,11 @@ import {
   cn,
   parseUserAgent,
   useTranslation,
+  passkeyApi,
+  secondFactor,
+  factorErrorMessage,
+  PasskeysSection,
+  type SecondFactor,
   type LoginHistoryRow,
   type ConsoleUserInfo,
   type APITokenRow,
@@ -75,6 +80,9 @@ export default function AccountPage() {
   }, [refreshMFA])
 
   const totpActive = !!mfaList.find((m) => m.type === 'totp' && m.verified)
+  // Reported by PasskeysSection; null until its list has loaded.
+  const [passkeyCount, setPasskeyCount] = useState<number | null>(null)
+  const factor = secondFactor(totpActive, passkeyCount)
 
   return (
     <motion.div
@@ -84,7 +92,7 @@ export default function AccountPage() {
     >
       <PageHeader title={t('account.title')} description={t('account.subtitle')} />
 
-      {!mfaLoading && !totpActive && (
+      {!mfaLoading && factor === 'no' && (
         <div className="mb-5 flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
           <div className="flex-1">
@@ -104,7 +112,10 @@ export default function AccountPage() {
           loading={mfaLoading}
           refresh={refreshMFA}
           totpActive={totpActive}
+          factor={factor}
+          passkeyCount={passkeyCount}
         />
+        <PasskeysSection api={passkeyApi.console} onCount={setPasskeyCount} />
         <APITokensSection />
         <SessionsSection />
         <LoginHistorySection />
@@ -371,8 +382,9 @@ function ChangePasswordSection({ totpActive }: { totpActive: boolean }) {
       setError(t('account.pwd.tooShort'))
       return
     }
-    // No local password ⇒ no old password and no step-up: there is no credential
-    // to protect yet, and the session already proved identity through the IdP.
+    // No local password ⇒ no old password and no code field. If the account
+    // holds a factor the server asks for a step-up, which the client prompts
+    // for before retrying.
     if (hasPassword && totpActive && totpCode.length !== 6) {
       setError(t('account.pwd.needMfa'))
       return
@@ -395,7 +407,7 @@ function ChangePasswordSection({ totpActive }: { totpActive: boolean }) {
       setConfirmPwd('')
       setTotpCode('')
     } catch (err: unknown) {
-      const msg = extractMessage(err, t('account.pwd.changeFailed'))
+      const msg = factorErrorMessage(err, t, t('account.pwd.changeFailed'))
       setError(msg)
     } finally {
       setSaving(false)
@@ -534,11 +546,15 @@ function MFASection({
   loading,
   refresh,
   totpActive,
+  factor,
+  passkeyCount,
 }: {
   mfaList: MFAInfo[]
   loading: boolean
   refresh: () => void
   totpActive: boolean
+  factor: SecondFactor
+  passkeyCount: number | null
 }) {
   const { t } = useTranslation()
   const [enrollOpen, setEnrollOpen] = useState(false)
@@ -546,19 +562,23 @@ function MFASection({
   const [newBackupCodes, setNewBackupCodes] = useState<string[] | null>(null)
   const [regenerating, setRegenerating] = useState(false)
 
+  const hasFactor = factor === 'yes'
+  // Re-read when a factor changes: removing the last one drops the codes too.
   useEffect(() => {
-    if (!totpActive) {
+    if (!hasFactor) {
       setBackupRemaining(null)
       return
     }
     consoleSecurityApi.countBackupCodes().then(setBackupRemaining).catch(() => setBackupRemaining(null))
-  }, [totpActive, mfaList])
+  }, [hasFactor, mfaList, passkeyCount])
 
   const [showRegen, setShowRegen] = useState(false)
   const [showDisable, setShowDisable] = useState(false)
 
   const handleRegenerate = async () => {
     setShowRegen(false)
+    // A passkey-only account sends no code: the server answers step-up
+    // required and the client's prompt takes the passkey.
     let totpCode: string | undefined
     if (totpActive) {
       const code = window.prompt(t('account.mfa.backupNeedTotp')) ?? ''
@@ -576,7 +596,7 @@ function MFASection({
       setBackupRemaining(n)
       toast.success(t('account.mfa.backupGenerated'), t('account.mfa.backupGenerateHint'))
     } catch (e) {
-      toast.error(t('account.mfa.backupGenerateFailed'), extractMessage(e))
+      toast.error(t('account.mfa.backupGenerateFailed'), factorErrorMessage(e, t))
     } finally {
       setRegenerating(false)
     }
@@ -589,7 +609,7 @@ function MFASection({
       toast.success(t('account.mfa.disabled'))
       refresh()
     } catch (err) {
-      toast.error(t('account.mfa.disableFailed'), extractMessage(err))
+      toast.error(t('account.mfa.disableFailed'), factorErrorMessage(err, t))
     }
   }
 
@@ -614,7 +634,8 @@ function MFASection({
         </div>
       ) : mfaList.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border bg-surface-muted/50 px-4 py-6 text-sm text-muted">
-          {t('account.mfa.noFactor')}
+          {/* This list is TOTP only; passkeys have their own section below. */}
+          {passkeyCount ? t('account.mfa.totpNotEnabled') : t('account.mfa.noFactor')}
         </div>
       ) : (
         <div className="space-y-3">
@@ -656,28 +677,35 @@ function MFASection({
           ))}
         </div>
       )}
-      {/* Backup codes — only relevant when TOTP is active */}
-      {totpActive && (
+      {/* Backup codes stand in for a factor, so without one the server refuses
+          to issue them. Shown disabled with the reason, not hidden. */}
+      {!loading && (
         <div className="mt-4 rounded-lg border border-border bg-surface-muted/60 px-4 py-3">
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm font-medium text-ink">{t('account.mfa.backupTitle')}</p>
               <p className="mt-0.5 text-xs text-muted">
-                {t('account.mfa.backupHint')}{' '}
-                <span
-                  className={cn(
-                    'font-semibold',
-                    backupRemaining !== null && backupRemaining <= 3 ? 'text-red-600' : 'text-ink',
-                  )}
-                >
-                  {backupRemaining === null ? '…' : backupRemaining}
-                </span>
-                。
+                {factor === 'no' ? (
+                  t('account.mfa.backupNeedFactor')
+                ) : (
+                  <>
+                    {t('account.mfa.backupHint')}{' '}
+                    <span
+                      className={cn(
+                        'font-semibold',
+                        backupRemaining !== null && backupRemaining <= 3 ? 'text-red-600' : 'text-ink',
+                      )}
+                    >
+                      {backupRemaining === null ? '…' : backupRemaining}
+                    </span>
+                    。
+                  </>
+                )}
               </p>
             </div>
             <button
               onClick={() => setShowRegen(true)}
-              disabled={regenerating}
+              disabled={regenerating || !hasFactor}
               className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:opacity-50"
             >
               {regenerating ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
@@ -800,7 +828,7 @@ function EnrollTOTPModal({ onClose, onSuccess }: { onClose: () => void; onSucces
           /* render failure → fall back to manual entry */
         }
       })
-      .catch((e: Error) => alive && setErr(e.message || t('common.failed')))
+      .catch((e: Error) => alive && setErr(factorErrorMessage(e, t, t('common.failed'))))
       .finally(() => alive && setLoading(false))
     return () => {
       alive = false
@@ -816,7 +844,7 @@ function EnrollTOTPModal({ onClose, onSuccess }: { onClose: () => void; onSucces
       toast.success(t('account.mfa.enabled'), t('account.mfa.enabledHint'))
       onSuccess()
     } catch (e) {
-      toast.error(t('login.invalidCaptcha'), extractMessage(e))
+      toast.error(t('account.mfa.verifyFailed'), factorErrorMessage(e, t))
     } finally {
       setVerifying(false)
     }

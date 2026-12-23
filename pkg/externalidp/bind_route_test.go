@@ -166,9 +166,17 @@ func TestStartBind_Success_ReturnsAuthorizeURLAsJSON(t *testing.T) {
 		t.Fatal("StartBind never reached the provider")
 	}
 
+	// The answer is an XHR's, and it still has to leave the secret that ties the
+	// callback to this browser.
+	ck := pendingCookieIn(w, startCookieName(provider.lastState))
+	if ck == nil {
+		t.Fatalf("no start cookie: %v", w.Result().Cookies())
+	}
+	bindSecret := ck.Value
+
 	// Confirm the bind user id that made it into Redis state is the CALLER's,
 	// by round-tripping the captured state through FinishLogin.
-	_, _, _, gotBindUserID, err := svc.FinishLogin(context.Background(), provider.lastState, "authcode")
+	_, _, _, gotBindUserID, err := svc.FinishLogin(context.Background(), provider.lastState, "authcode", bindSecret)
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
 	}
@@ -191,6 +199,7 @@ func seedBindState(t *testing.T, rdb *redis.Client, idpID, tenantID, bindUserID 
 		TenantID:       tenantID,
 		RedirectURI:    "http://backend.test/callback",
 		FinalReturnURL: finalURL,
+		BrowserHash:    browserHash(flowBrowserSecret),
 		BindUserID:     bindUserID,
 	})
 	if err != nil {
@@ -238,7 +247,7 @@ func TestPortalCallback_Bind_SessionMismatch_Refuses(t *testing.T) {
 	r.GET("/callback", withActor(auditctx.Actor{ActorID: sessionUserID, TenantID: tenantID}), h.callback)
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state))
 
 	if w.Code != http.StatusFound {
 		t.Fatalf("want 302, got %d (body=%s)", w.Code, w.Body.String())
@@ -283,7 +292,7 @@ func TestPortalCallback_Bind_NoSession_Refuses(t *testing.T) {
 	r.GET("/callback", h.callback)
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state))
 
 	if w.Code != http.StatusFound {
 		t.Fatalf("want 302, got %d (body=%s)", w.Code, w.Body.String())
@@ -325,7 +334,7 @@ func TestPortalCallback_Bind_MatchingSession_Binds(t *testing.T) {
 	r.GET("/callback", withActor(auditctx.Actor{ActorID: userID, TenantID: tenantID}), h.callback)
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state))
 
 	if w.Code != http.StatusFound {
 		t.Fatalf("want 302, got %d (body=%s)", w.Code, w.Body.String())

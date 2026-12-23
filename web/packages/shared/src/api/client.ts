@@ -64,6 +64,13 @@ export const CODE_IDENTITY_OWNER_DELETED = 40910
 // so it has nothing to prove ownership with. Only an administrator can resolve
 // it, which is why this is not a retryable MFA error.
 export const CODE_LINK_NEEDS_MFA_FACTOR = 40335
+// Passkeys cannot be used on this surface: no relying party resolves for the
+// address the SPA is served from (errcode.NumPasskeyUnavailable).
+export const CODE_PASSKEY_UNAVAILABLE = 40336
+// Server rejected the passkey_rp_id setting (errcode.NumPasskeyRPIDInvalid).
+// Generic in the catalog, so it is not in LOCALIZED_CODES; the MFA settings
+// form words it itself.
+export const CODE_PASSKEY_RPID_INVALID = 40064
 
 // Step-up handler: the console registers a callback (a modal) that resolves
 // once the user passes an MFA challenge. The 403/step_up_required interceptor

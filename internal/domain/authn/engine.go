@@ -93,6 +93,7 @@ type Engine struct {
 	userRepo       UserQuerier
 	rdb            *redis.Client
 	mfaVerifier    MFAVerifier
+	passkeys       PasskeyVerifier
 	mfaRateLimiter *MFARateLimiter
 	loginRecorder  LoginRecorder
 	loginLimiter   *ratelimit.Limiter
@@ -240,16 +241,17 @@ func (e *Engine) Login(ctx context.Context, req *AuthRequest, namespace string) 
 			e.clearFailureCountIP(ctx, result.UserID, req.ClientIP)
 		}
 
-		// MFA gate: if the user has a verified TOTP factor, password-success
-		// does NOT yet grant a session. Mint a single-use challenge token,
-		// hand it to the client, and wait for /auth/mfa/verify to call
-		// VerifyMFAChallenge with the second factor.
+		// MFA gate: if the user has a verified TOTP factor or a passkey,
+		// password-success does NOT yet grant a session. Mint a single-use
+		// challenge token, hand it to the client, and wait for /auth/mfa/verify
+		// (TOTP / backup code) or /auth/mfa/webauthn/finish (passkey) to
+		// complete it with the second factor.
 		if e.mfaVerifier != nil {
-			hasTOTP, mfaErr := e.mfaVerifier.HasVerifiedTOTP(ctx, result.UserID)
+			hasTOTP, hasPasskey, mfaErr := e.mfaFactors(ctx, result.UserID)
 			if mfaErr != nil {
 				return nil, fmt.Errorf("check mfa: %w", mfaErr)
 			}
-			if hasTOTP {
+			if hasTOTP || hasPasskey {
 				challenge, err := e.issueMFAChallenge(ctx, &mfaChallengePayload{
 					UserID:      result.UserID,
 					TenantID:    req.TenantID,
@@ -269,7 +271,7 @@ func (e *Engine) Login(ctx context.Context, req *AuthRequest, namespace string) 
 					Username:    result.Username,
 					DisplayName: result.DisplayName,
 					MFARequired: true,
-					MFAMethods:  []string{"totp"},
+					MFAMethods:  e.loginMFAMethods(ctx, namespace, hasTOTP, hasPasskey),
 					Challenge:   challenge,
 				}, nil
 			}
@@ -307,8 +309,16 @@ func (e *Engine) completeLogin(ctx context.Context, namespace string, req *AuthR
 	// extension's pair / credential reveal) were effectively unsatisfiable: the
 	// only other portal path that sets it is TOTP re-enrollment, and /auth/step-up
 	// refreshes the console session, not the portal one.
-	if stage == "mfa" {
+	//
+	// A login that ended at the password opens no window, only a login proof:
+	// the policy may now send this user straight to enrolment, which would
+	// otherwise ask again for the password just typed. Local provider only; no
+	// other first factor is a proof the step-up would accept.
+	switch {
+	case stage == "mfa":
 		_ = e.sessionMgr.MarkMFAVerified(ctx, namespace, sess.ID)
+	case stage == "password" && req.AuthType == LocalProviderType:
+		_ = e.sessionMgr.MarkLoginPasswordVerified(ctx, namespace, sess.ID)
 	}
 
 	e.publishLoginEvent(ctx, result, req, true, stage)
@@ -335,11 +345,33 @@ func (e *Engine) completeLogin(ctx context.Context, namespace string, req *AuthR
 // HasMFA reports whether the user has a verified MFA factor enrolled. Used by
 // step-up enforcement to choose between challenging an enrolled user and
 // demanding enrollment from one who has none.
+//
+// A verified TOTP factor OR at least one passkey counts. This is the single
+// definition every "has MFA" caller goes through (enrolment gate, step-up
+// middleware, the session enrol decider, conditional access, the JIT step-up
+// checker), so they cannot disagree about a passkey-only account.
 func (e *Engine) HasMFA(ctx context.Context, userID int64) (bool, error) {
+	totp, passkey, err := e.mfaFactors(ctx, userID)
+	return totp || passkey, err
+}
+
+// mfaFactors reports which second factors the user holds. Fails closed: a
+// lookup error is returned, never read as "no factor".
+func (e *Engine) mfaFactors(ctx context.Context, userID int64) (totp, passkey bool, err error) {
 	if e.mfaVerifier == nil {
-		return false, nil
+		return false, false, nil
 	}
-	return e.mfaVerifier.HasVerifiedTOTP(ctx, userID)
+	totp, err = e.mfaVerifier.HasVerifiedTOTP(ctx, userID)
+	if err != nil {
+		return false, false, err
+	}
+	if e.passkeys != nil {
+		passkey, err = e.passkeys.Has(ctx, userID)
+		if err != nil {
+			return false, false, err
+		}
+	}
+	return totp, passkey, nil
 }
 
 // VerifyStepUp validates a TOTP (or backup) code for an ALREADY-authenticated
@@ -392,8 +424,12 @@ func (e *Engine) VerifyStepUp(ctx context.Context, userID int64, clientIP, code 
 //   - StepUpMethodNone     — neither (an external-IdP account with no password
 //     and no factor). The caller must enroll a factor first; there is nothing
 //     to challenge against.
+//   - StepUpMethodWebAuthn — no TOTP, but at least one passkey. The single
+//     method string stays "totp" whenever TOTP exists so the current SPA keeps
+//     rendering what it renders today; the passkey option is reported beside it.
 const (
 	StepUpMethodTOTP     = "totp"
+	StepUpMethodWebAuthn = "webauthn"
 	StepUpMethodPassword = "password"
 	StepUpMethodNone     = "none"
 )
@@ -401,8 +437,22 @@ const (
 // StepUpMethod reports which proof this user can be challenged for. See the
 // StepUpMethod* constants for the ordering rationale.
 func (e *Engine) StepUpMethod(ctx context.Context, tenantID, userID int64) string {
-	if ok, err := e.HasMFA(ctx, userID); err == nil && ok {
-		return StepUpMethodTOTP
+	// The TOTP lookup keeps its pre-passkey behaviour (an error falls through
+	// to the password check). The passkey lookup is new and fails closed: an
+	// unreadable passkey table must not downgrade a passkey holder to a password.
+	if e.mfaVerifier != nil {
+		if totp, err := e.mfaVerifier.HasVerifiedTOTP(ctx, userID); err == nil && totp {
+			return StepUpMethodTOTP
+		}
+		if e.passkeys != nil {
+			has, err := e.passkeys.Has(ctx, userID)
+			if err != nil {
+				return StepUpMethodNone
+			}
+			if has {
+				return StepUpMethodWebAuthn
+			}
+		}
 	}
 	if e.HasLocalPassword(ctx, tenantID, userID) {
 		return StepUpMethodPassword
@@ -427,6 +477,36 @@ func (e *Engine) HasLocalPassword(ctx context.Context, tenantID, userID int64) b
 		return false
 	}
 	return crypto.HasUsablePassword(ua.PasswordHash)
+}
+
+// LocalPasswordStatus is HasLocalPassword with the lookup error kept, for
+// callers that must fail closed: reading an unreadable account as "has no
+// password" would waive a password step-up. A missing local provider is an
+// error for the same reason: nothing was looked up.
+func (e *Engine) LocalPasswordStatus(ctx context.Context, tenantID, userID int64) (bool, error) {
+	lp, ok := e.providers[LocalProviderType].(*LocalProvider)
+	if !ok {
+		return false, errors.New("local provider not registered")
+	}
+	u, err := e.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if u == nil {
+		return false, errors.New("user not found")
+	}
+	ua, err := lp.userRepo.GetByUsername(ctx, tenantID, u.Username)
+	if err != nil {
+		return false, err
+	}
+	if ua == nil {
+		return false, errors.New("local account not found")
+	}
+	// The second lookup is by name; it must land on the account asked about.
+	if ua.ID != userID {
+		return false, errors.New("local account mismatch")
+	}
+	return crypto.HasUsablePassword(ua.PasswordHash), nil
 }
 
 // VerifyPasswordStepUp re-checks the password of an ALREADY-authenticated user
@@ -503,45 +583,57 @@ func (e *Engine) VerifyMFAChallenge(ctx context.Context, challenge, code string)
 		if !errors.Is(verifyErr, ErrMFACodeReused) {
 			e.mfaRateLimiter.RecordFailure(ctx, payload.UserID, payload.ClientIP)
 		}
-		err := verifyErr
 		// Token already consumed; client must restart login. We do NOT
 		// fold MFA failures into the password lockout counter — the
 		// password was already valid and the challenge TTL caps brute
 		// force. A dedicated MFA-attempt counter is a future hardening step.
-		e.eventBus.Publish(ctx, event.Event{
-			Type: event.LoginFailed,
-			Payload: map[string]any{
-				"user_id":    payload.UserID,
-				"username":   payload.Username,
-				"auth_type":  payload.AuthType,
-				"ip":         payload.ClientIP,
-				"user_agent": payload.UserAgent,
-				"tenant_id":  payload.TenantID,
-				"stage":      "mfa",
-				"reason":     err.Error(),
-				"success":    false,
-			},
-		})
-		if e.loginRecorder != nil {
-			e.loginRecorder.RecordAttempt(ctx, LoginAttempt{
-				TenantID:  payload.TenantID,
-				UserID:    payload.UserID,
-				Username:  payload.Username,
-				Success:   false,
-				Stage:     "mfa",
-				AuthType:  payload.AuthType,
-				Reason:    err.Error(),
-				IP:        payload.ClientIP,
-				UserAgent: payload.UserAgent,
-			})
-		}
+		e.publishMFAFailure(ctx, payload, verifyErr.Error())
 		return nil, ErrMFAVerifyFailed
 	}
 
 	// Code accepted — wipe both per-user and per-IP fail counters so the
 	// user isn't penalised for a typo earlier in the session.
 	e.mfaRateLimiter.Reset(ctx, payload.UserID, payload.ClientIP)
+	return e.completeMFALogin(ctx, payload)
+}
 
+// publishMFAFailure emits the login-failed event and login record for a
+// refused second factor at login. Shared by the TOTP and passkey paths so a
+// wrong passkey leaves exactly the trail a wrong code does.
+func (e *Engine) publishMFAFailure(ctx context.Context, payload *mfaChallengePayload, reason string) {
+	e.eventBus.Publish(ctx, event.Event{
+		Type: event.LoginFailed,
+		Payload: map[string]any{
+			"user_id":    payload.UserID,
+			"username":   payload.Username,
+			"auth_type":  payload.AuthType,
+			"ip":         payload.ClientIP,
+			"user_agent": payload.UserAgent,
+			"tenant_id":  payload.TenantID,
+			"stage":      "mfa",
+			"reason":     reason,
+			"success":    false,
+		},
+	})
+	if e.loginRecorder != nil {
+		e.loginRecorder.RecordAttempt(ctx, LoginAttempt{
+			TenantID:  payload.TenantID,
+			UserID:    payload.UserID,
+			Username:  payload.Username,
+			Success:   false,
+			Stage:     "mfa",
+			AuthType:  payload.AuthType,
+			Reason:    reason,
+			IP:        payload.ClientIP,
+			UserAgent: payload.UserAgent,
+		})
+	}
+}
+
+// completeMFALogin finishes a login whose second factor was accepted. Shared
+// by the TOTP and passkey paths so both create the same session, login record
+// and events.
+func (e *Engine) completeMFALogin(ctx context.Context, payload *mfaChallengePayload) (*LoginResponse, error) {
 	authReq := &AuthRequest{
 		TenantID:  payload.TenantID,
 		AuthType:  payload.AuthType,

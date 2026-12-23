@@ -1,13 +1,18 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { ShieldCheck, Loader2, Copy, LogOut } from 'lucide-react'
+import { ShieldCheck, Loader2, Copy, LogOut, Fingerprint, Smartphone, ArrowLeft } from 'lucide-react'
+import type { PasskeyClient, PasskeyList } from '../api/passkey'
 import { useAuthStore } from '../hooks/use-auth-store'
 import { useTranslation } from '../i18n'
-import { toast, extractMessage, Toaster } from '../ui/toast'
+import { toast } from '../ui/toast'
+import { passkeyBlock, passkeyBlockKey } from '../utils/passkey'
+import { webAuthnSupported } from '../utils/webauthn'
+import { factorErrorMessage } from './factorError'
+import { registerPasskey } from './registerPasskey'
 
 /**
  * ForceMfaEnroll — full-screen blocking gate shown when the backend enroll gate
  * reports the tenant's MFA policy requires this user to hold a factor and they
- * have none (HTTP 403, code 40331). Until they bind TOTP every other route and
+ * have none (HTTP 403, code 40331). Until they bind one every other route and
  * API returns that same 403, so this renders INSTEAD of the app rather than
  * alongside it — a half-broken page full of failed requests tells the user
  * nothing about what is being asked of them.
@@ -22,10 +27,15 @@ import { toast, extractMessage, Toaster } from '../ui/toast'
  *
  * Rendered BEFORE the forced-password-change screen, since MFA is the
  * prerequisite of the two.
+ *
+ * Either factor meets the policy, so the user picks one first. TOTP setup only
+ * starts once it is picked: starting it writes an unverified secret, which
+ * would stay behind on the account of someone who chose a passkey.
  */
 export default function ForceMfaEnroll({
   setupTOTP,
   verifyTOTP,
+  passkeys,
   logout,
   toQRDataURL,
   onEnrolled,
@@ -35,6 +45,8 @@ export default function ForceMfaEnroll({
   setupTOTP: () => Promise<{ secret: string; qr_url: string }>
   /** Confirms the six-digit code, binding the factor. */
   verifyTOTP: (code: string) => Promise<unknown>
+  /** Passkey routes of the session being enrolled (passkeyApi.portal / .console). */
+  passkeys: PasskeyClient
   /** Best-effort server-side logout. */
   logout: () => Promise<unknown>
   /**
@@ -51,35 +63,77 @@ export default function ForceMfaEnroll({
   const setMfaEnrollRequired = useAuthStore((s) => s.setMfaEnrollRequired)
   const clear = useAuthStore((s) => s.clear)
 
+  const [method, setMethod] = useState<'choose' | 'totp'>('choose')
+  const [passkeyList, setPasskeyList] = useState<PasskeyList | null>(null)
+  const [passkeyLoadFailed, setPasskeyLoadFailed] = useState(false)
+  const [registering, setRegistering] = useState(false)
   const [secret, setSecret] = useState('')
   const [qrDataURL, setQrDataURL] = useState('')
   const [qrUrl, setQrUrl] = useState('')
   const [code, setCode] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [err, setErr] = useState('')
 
   useEffect(() => {
     let alive = true
-    setupTOTP()
-      .then(async ({ secret, qr_url }) => {
-        if (!alive) return
-        setSecret(secret)
-        setQrUrl(qr_url)
-        try {
-          const png = await toQRDataURL(qr_url)
-          if (alive) setQrDataURL(png)
-        } catch {
-          // QR render failed — manual entry still works.
-        }
-      })
-      .catch((e: Error) => alive && setErr(extractMessage(e, t('common.failed'))))
-      .finally(() => alive && setLoading(false))
+    passkeys
+      .list()
+      .then((l) => alive && setPasskeyList(l))
+      .catch(() => alive && setPasskeyLoadFailed(true))
     return () => {
       alive = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t])
+  }, [])
+
+  const chooseTOTP = async () => {
+    setMethod('totp')
+    setErr('')
+    setCode('')
+    setQrDataURL('')
+    setLoading(true)
+    try {
+      const { secret, qr_url } = await setupTOTP()
+      setSecret(secret)
+      setQrUrl(qr_url)
+      // A failed QR render is not fatal: manual entry still works.
+      setQrDataURL(await toQRDataURL(qr_url).catch(() => ''))
+    } catch (e) {
+      setErr(factorErrorMessage(e, t, t('common.failed')))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  // Either factor ends the obligation the same way: the server clears the
+  // session's flag on its next request, and the app goes on from here.
+  const finish = () => {
+    setMfaEnrollRequired(false)
+    onEnrolled()
+  }
+
+  const choosePasskey = async () => {
+    if (registering) return
+    setRegistering(true)
+    try {
+      await registerPasskey(passkeys)
+      toast.success(t('passkey.added'))
+      finish()
+    } catch (e) {
+      toast.error(t('passkey.addFailed'), factorErrorMessage(e, t))
+    } finally {
+      setRegistering(false)
+    }
+  }
+
+  // Why the passkey option is missing, when it is.
+  const block = passkeyList ? passkeyBlock(passkeyList, webAuthnSupported()) : null
+  const passkeyNote = passkeyLoadFailed
+    ? t('passkey.loadFailed')
+    : block
+      ? t(passkeyBlockKey(block), { limit: passkeyList?.limit })
+      : ''
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -88,11 +142,9 @@ export default function ForceMfaEnroll({
     try {
       await verifyTOTP(code)
       toast.success(t('account.mfa.enabled'), t('account.mfa.enabledHint'))
-      setMfaEnrollRequired(false)
-      onEnrolled()
+      finish()
     } catch (e) {
-      const msg = extractMessage(e, t('common.failed'))
-      toast.error(t('account.mfa.verifyFailed'), msg)
+      toast.error(t('account.mfa.verifyFailed'), factorErrorMessage(e, t, t('common.failed')))
     } finally {
       setVerifying(false)
     }
@@ -115,9 +167,6 @@ export default function ForceMfaEnroll({
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-canvas p-4">
-      {/* Own Toaster: this screen replaces the app shell, which is where the
-          app's own Toaster lives. */}
-      <Toaster />
       <div className="w-full max-w-md rounded-2xl border border-border bg-surface p-6 shadow-xl">
         <div className="mb-4 flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary">
@@ -129,7 +178,31 @@ export default function ForceMfaEnroll({
           </div>
         </div>
 
-        {loading ? (
+        {method === 'choose' ? (
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={chooseTOTP}
+              disabled={registering}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-60"
+            >
+              <Smartphone className="h-4 w-4" />
+              {t('account.mfa.forceUseTotp')}
+            </button>
+            {passkeyList && !block && (
+              <button
+                type="button"
+                onClick={choosePasskey}
+                disabled={registering}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-border px-4 py-2.5 text-sm font-medium text-ink hover:bg-surface-muted disabled:opacity-60"
+              >
+                {registering ? <Loader2 className="h-4 w-4 animate-spin" /> : <Fingerprint className="h-4 w-4" />}
+                {t('account.mfa.forceUsePasskey')}
+              </button>
+            )}
+            {passkeyNote && <p className="text-xs text-muted">{passkeyNote}</p>}
+          </div>
+        ) : loading ? (
           <div className="flex items-center justify-center py-12">
             <Loader2 className="h-6 w-6 animate-spin text-primary" />
           </div>
@@ -196,6 +269,18 @@ export default function ForceMfaEnroll({
               {t('account.mfa.forceEnableBtn')}
             </button>
           </form>
+        )}
+
+        {method === 'totp' && (
+          <button
+            type="button"
+            onClick={() => setMethod('choose')}
+            disabled={loading || verifying}
+            className="mt-4 inline-flex w-full items-center justify-center gap-1.5 text-xs text-muted hover:text-ink disabled:opacity-60"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            {t('account.mfa.forceOtherMethod')}
+          </button>
         )}
 
         <button

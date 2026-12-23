@@ -164,6 +164,9 @@ const (
 	SessionKicked = "session.kicked"
 	MFAEnabled    = "mfa.enabled"
 	MFADisabled   = "mfa.disabled"
+	// MFAUpdated records a change to an enrolled factor that neither adds nor
+	// removes it — today a passkey rename.
+	MFAUpdated = "mfa.updated"
 
 	// OIDC token-lifecycle events. Captured into the audit log so admins can
 	// trace per-RP token issuance, refresh, revoke and reuse-detection

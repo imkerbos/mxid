@@ -44,6 +44,7 @@ type linkHarness struct {
 	r        *gin.Engine
 	svc      *Service
 	token    string
+	browser  []*http.Cookie // what the callback left in the browser
 	binds    []*registry.BindIdentityInput
 	totpUser int64
 	totpCode string
@@ -95,7 +96,7 @@ func newLinkHarness(t *testing.T, candidate int64, totpErr error) *linkHarness {
 	h.r = r
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state))
 	if w.Code != http.StatusFound {
 		t.Fatalf("callback: want 302, got %d (body=%s)", w.Code, w.Body.String())
 	}
@@ -104,9 +105,10 @@ func newLinkHarness(t *testing.T, candidate int64, totpErr error) *linkHarness {
 	if h.token == "" {
 		t.Fatalf("no ext_link token in redirect: %s", loc)
 	}
+	h.browser = w.Result().Cookies()
 	// No session may exist yet — the proof has not happened.
 	for _, ck := range w.Result().Cookies() {
-		if ck.Name == extPendingCookie {
+		if ck.Name == extPendingCookie || ck.Name == pendingLinkCookie {
 			continue
 		}
 		if ck.Value != "" {
@@ -124,6 +126,7 @@ func (h *linkHarness) postVerify(body map[string]string) *httptest.ResponseRecor
 	raw, _ := json.Marshal(body)
 	req := httptest.NewRequest(http.MethodPost, "/link/verify", strings.NewReader(string(raw)))
 	req.Header.Set("Content-Type", "application/json")
+	addCookies(req, h.browser)
 	rec := httptest.NewRecorder()
 	h.r.ServeHTTP(rec, req)
 	return rec
@@ -171,7 +174,7 @@ func TestIdentityLink_BindsOnlyAfterTOTP(t *testing.T) {
 	if !h.binds[0].LinkedAtLogin {
 		t.Fatal("LinkedAtLogin false — the link path would audit as an ordinary bind")
 	}
-	if len(rec.Result().Cookies()) == 0 {
+	if !hasSessionCookie(rec) {
 		t.Fatal("no session cookie after a proven link")
 	}
 	if _, err := h.svc.PeekPendingLink(context.Background(), h.token); err == nil {
@@ -251,7 +254,9 @@ func TestIdentityLink_CandidateWithoutFactorGetsAdviceNot500(t *testing.T) {
 func TestIdentityLink_PreviewMasksIdentifiers(t *testing.T) {
 	h := newLinkHarness(t, 4242, nil)
 	rec := httptest.NewRecorder()
-	h.r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/link/preview?token="+h.token, nil))
+	req := httptest.NewRequest(http.MethodGet, "/link/preview?token="+h.token, nil)
+	addCookies(req, h.browser)
+	h.r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("preview: want 200, got %d (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -299,7 +304,7 @@ func TestIdentityLink_NoVerifierRefusesInsteadOfBinding(t *testing.T) {
 	r := gin.New()
 	r.GET("/callback", ph.callback)
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state))
 
 	loc := w.Header().Get("Location")
 	if strings.Contains(loc, "ext_link=") {

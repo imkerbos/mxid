@@ -3,6 +3,7 @@ package user
 import (
 	"context"
 	"encoding/base64"
+	"strconv"
 	"testing"
 	"time"
 
@@ -29,9 +30,10 @@ func (r *totpStubRepo) GetMFA(_ context.Context, _ int64, _ string) (*UserMFA, e
 	return r.mfa, nil
 }
 
-func (r *totpStubRepo) UpdateMFA(_ context.Context, m *UserMFA) error {
+func (r *totpStubRepo) ActivatePendingMFATx(_ context.Context, m *UserMFA, _ bool) (bool, error) {
 	r.mfa = m
-	return nil
+	r.mfa.Verified = true
+	return true, nil
 }
 
 // newTOTPService builds a Service with a masterkey + redis-backed replay guard
@@ -119,13 +121,16 @@ func TestVerifyTOTP_ReplayGuardFailClosed(t *testing.T) {
 
 // First-enrollment verify (Verified=false) must also claim the step so the
 // enrollment code can't be replayed once to "double enroll" / reuse.
-func TestVerifyTOTP_EnrollVerifyClaimsStep(t *testing.T) {
+func TestActivateTOTP_ClaimsStep(t *testing.T) {
 	svc, repo, secret, _ := newTOTPService(t)
 	repo.mfa.Verified = false // simulate fresh enrollment
+	pending := `{"pending_session":"` + hashPendingSession("sid") + `","pending_expires_at":` +
+		strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10) + `}`
+	repo.mfa.Config = &pending
 	ctx := context.Background()
 
 	code, _ := totp.GenerateCode(secret, time.Now())
-	if err := svc.VerifyTOTP(ctx, 42, code); err != nil {
+	if err := svc.ActivateTOTP(ctx, 42, "sid", code); err != nil {
 		t.Fatalf("enroll verify should succeed, got %v", err)
 	}
 	if !repo.mfa.Verified {

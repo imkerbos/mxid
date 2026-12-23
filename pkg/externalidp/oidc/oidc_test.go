@@ -926,10 +926,11 @@ func TestThroughService_StateRoundTripAndReplay(t *testing.T) {
 	svc := externalidp.NewService(oneRowRepo{idp: idpRow(t, op.config(nil))}, nil, rdb, reg, nil, nil)
 	ctx := context.Background()
 
-	authURL, err := svc.StartLogin(ctx, 42, "corp", testRedirect, "/apps")
+	started, err := svc.StartLogin(ctx, 42, "corp", testRedirect, "/apps")
 	if err != nil {
 		t.Fatalf("StartLogin: %v", err)
 	}
+	authURL := started.AuthorizeURL
 	q := mustQuery(t, authURL)
 	keys := mr.Keys()
 	if len(keys) != 1 || !strings.HasSuffix(keys[0], q.Get("state")) {
@@ -944,7 +945,7 @@ func TestThroughService_StateRoundTripAndReplay(t *testing.T) {
 	}
 
 	code := op.grant(authURL)
-	_, id, _, _, err := svc.FinishLogin(ctx, q.Get("state"), code)
+	_, id, _, _, err := svc.FinishLogin(ctx, q.Get("state"), code, started.BrowserSecret)
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
 	}
@@ -952,7 +953,7 @@ func TestThroughService_StateRoundTripAndReplay(t *testing.T) {
 		t.Fatalf("identity = %+v", id)
 	}
 	tokenCalls := op.tokenCalls.Load()
-	if _, _, _, _, err := svc.FinishLogin(ctx, q.Get("state"), code); !errors.Is(err, externalidp.ErrStateMismatch) {
+	if _, _, _, _, err := svc.FinishLogin(ctx, q.Get("state"), code, started.BrowserSecret); !errors.Is(err, externalidp.ErrStateMismatch) {
 		t.Fatalf("replay: err = %v, want ErrStateMismatch", err)
 	}
 	if op.tokenCalls.Load() != tokenCalls {

@@ -139,6 +139,16 @@ func (s *Service) GenerateBackupCodes(ctx context.Context, userID int64) ([]stri
 	return codes, nil
 }
 
+// DeleteBackupCodes removes all of a user's backup codes. Used when the
+// user's last second factor goes away by a path other than DeleteMFA (which
+// already wipes them), so recovery codes never outlive every factor.
+func (s *Service) DeleteBackupCodes(ctx context.Context, userID int64) error {
+	if s.backupRepo == nil {
+		return nil
+	}
+	return s.backupRepo.ReplaceAll(ctx, userID, nil, s.idGen.Generate)
+}
+
 // CountBackupCodes returns how many UNUSED codes the user has left. UI
 // uses this to warn "only N codes left, regenerate before they run out".
 func (s *Service) CountBackupCodes(ctx context.Context, userID int64) (int, error) {

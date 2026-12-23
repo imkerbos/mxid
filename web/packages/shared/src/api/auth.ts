@@ -5,11 +5,17 @@ import type { ApiResponse, LoginRequest, LoginResponse, CurrentUser, CaptchaResp
 // StepUpMethod is what the server will accept as proof for this session:
 // 'totp' when a factor is enrolled, 'password' when none is but the account has
 // a local password, 'none' for an external-IdP account with neither (that one
-// has to enroll a factor first).
-export type StepUpMethod = 'totp' | 'password' | 'none'
+// has to enroll a factor first). 'webauthn' is an account whose only factor is
+// a passkey: the code path then takes a backup code only.
+export type StepUpMethod = 'totp' | 'webauthn' | 'password' | 'none'
 
 export interface StepUpMethodInfo {
   method: StepUpMethod
+  // Every proof the account can answer with here. Optional: absent from a
+  // server that predates passkeys.
+  methods?: string[]
+  // true when the passkey step-up routes will accept this session.
+  passkey?: boolean
 }
 
 // StepUpProof carries exactly the field the resolved method asks for. The
@@ -40,8 +46,8 @@ export const authApi = {
   // Step-up: re-verify MFA on the current console session to clear a high-risk
   // operation's step_up_required gate. skipAuthEvent so a transient 401 here
   // doesn't bounce the whole console to login.
-  stepUp: (code: string) =>
-    client.post<ApiResponse<null>>('/auth/step-up', { code }, { skipAuthEvent: true }).then(r => r.data),
+  stepUp: (proof: StepUpProof) =>
+    client.post<ApiResponse<null>>('/auth/step-up', proof, { skipAuthEvent: true }).then(r => r.data),
   // Which proof the CURRENT session will be challenged for. The server decides
   // from what the account has (a factor → 'totp'; none but a local password →
   // 'password'; neither → 'none'), so the SPA renders the right prompt instead

@@ -163,7 +163,7 @@ func (e *portalStepUpEnv) fresh(t *testing.T) bool {
 	if err != nil || sess == nil {
 		t.Fatalf("get session: %v", err)
 	}
-	return sess.StepUpFresh(time.Now(), 10*time.Minute)
+	return sess.StepUpFresh(time.Now(), 10*time.Minute, e.mfa.enrolled)
 }
 
 // An enrolled account answers TOTP, and passing it re-opens the sudo window on
@@ -377,7 +377,7 @@ func TestPortalStepUp_NamespacesAreIndependent(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("get console session: %v", err)
 	}
-	if !got.StepUpFresh(time.Now(), 10*time.Minute) {
+	if !got.StepUpFresh(time.Now(), 10*time.Minute, true) {
 		t.Fatal("the console session should still carry its own stamp")
 	}
 }
@@ -394,14 +394,14 @@ func TestPortalStepUp_WindowExpires(t *testing.T) {
 	if err != nil || sess == nil {
 		t.Fatalf("get session: %v", err)
 	}
-	if !sess.StepUpFresh(time.Now(), 10*time.Minute) {
+	if !sess.StepUpFresh(time.Now(), 10*time.Minute, true) {
 		t.Fatal("just-verified session must be inside a 10m window")
 	}
-	if sess.StepUpFresh(time.Now().Add(11*time.Minute), 10*time.Minute) {
+	if sess.StepUpFresh(time.Now().Add(11*time.Minute), 10*time.Minute, true) {
 		t.Fatal("the stamp must age out of the window")
 	}
 	// A zero/negative window means "never fresh", not "always fresh".
-	if sess.StepUpFresh(time.Now(), 0) {
+	if sess.StepUpFresh(time.Now(), 0, true) {
 		t.Fatal("a zero window must never report fresh")
 	}
 }

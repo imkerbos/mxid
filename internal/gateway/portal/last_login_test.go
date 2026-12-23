@@ -98,6 +98,17 @@ func TestSMSLogin_StampsLastLogin(t *testing.T) {
 	if spy.calledUser != uid {
 		t.Fatalf("UpdateLastLogin userID: want %d, got %d", uid, spy.calledUser)
 	}
+	wantLoginProof(t, mgr, uid, session.StepUpProofLoginSMS)
+}
+
+// wantLoginProof checks that the login left one session, stamped with its own
+// kind of proof: the gates and the audit tell the methods apart by it.
+func wantLoginProof(t *testing.T, mgr *session.Manager, uid int64, proof session.StepUpProof) {
+	t.Helper()
+	ss, err := mgr.ListByUser(context.Background(), session.NamespacePortal, uid)
+	if err != nil || len(ss) != 1 || ss[0].StepUpProof != proof || ss[0].MFAVerifiedAt == nil {
+		t.Fatalf("sessions = %+v, %v; want one with a %q proof", ss, err, proof)
+	}
 }
 
 // A successful magic-link callback must stamp last_login_at, same rationale as
@@ -140,4 +151,5 @@ func TestMagicLinkCallback_StampsLastLogin(t *testing.T) {
 	if spy.calledUser != uid {
 		t.Fatalf("UpdateLastLogin userID: want %d, got %d", uid, spy.calledUser)
 	}
+	wantLoginProof(t, mgr, uid, session.StepUpProofLoginMagicLink)
 }

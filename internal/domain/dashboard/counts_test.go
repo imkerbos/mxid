@@ -21,6 +21,7 @@ func countsDB(t *testing.T) *gorm.DB {
 	for _, ddl := range []string{
 		`CREATE TABLE mxid_user (id INTEGER PRIMARY KEY, tenant_id INTEGER, status INTEGER, created_at DATETIME, deleted_at DATETIME)`,
 		`CREATE TABLE mxid_user_mfa (id INTEGER PRIMARY KEY, user_id INTEGER, verified BOOLEAN)`,
+		`CREATE TABLE mxid_user_passkey (id INTEGER PRIMARY KEY, tenant_id INTEGER, user_id INTEGER)`,
 		`CREATE TABLE mxid_app (id INTEGER PRIMARY KEY, tenant_id INTEGER, protocol TEXT, deleted_at DATETIME)`,
 		`CREATE TABLE mxid_organization (id INTEGER PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME)`,
 		`CREATE TABLE mxid_user_group (id INTEGER PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME)`,
@@ -64,6 +65,25 @@ func TestFillCounts_MFACoverageCannotExceedOne(t *testing.T) {
 	}
 	if c.MFACoverage != 0.5 {
 		t.Errorf("MFACoverage = %.3f, want 0.5", c.MFACoverage)
+	}
+}
+
+// A passkey is a second factor: a passkey-only user is covered, a user with
+// both a TOTP and a passkey is counted once, an unverified TOTP alone is not
+// coverage, and a passkey row stamped with another tenant does not count here.
+func TestFillCounts_PasskeyCountsAsMFA(t *testing.T) {
+	db := countsDB(t)
+	now := time.Now().UTC()
+	db.Exec(`INSERT INTO mxid_user (id, tenant_id, status, created_at) VALUES (1,1,1,?),(2,1,1,?),(3,1,1,?),(4,1,1,?)`, now, now, now, now)
+	db.Exec(`INSERT INTO mxid_user_mfa (id, user_id, verified) VALUES (1,2,true),(2,3,false)`)
+	db.Exec(`INSERT INTO mxid_user_passkey (id, tenant_id, user_id) VALUES (1,1,1),(2,1,1),(3,1,2),(4,2,4)`)
+
+	var c Counts
+	if err := NewService(db).fillCounts(context.Background(), 1, now.Add(-24*time.Hour), &c); err != nil {
+		t.Fatalf("fillCounts: %v", err)
+	}
+	if c.MFAEnrolled != 2 {
+		t.Errorf("MFAEnrolled = %d, want 2 (passkey-only user 1, TOTP+passkey user 2 once)", c.MFAEnrolled)
 	}
 }
 

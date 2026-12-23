@@ -559,6 +559,17 @@ type stateEntry struct {
 	// ConnectorState is AuthorizeResponse.ConnectorState, kept server-side
 	// for the matching Exchange.
 	ConnectorState map[string]string `json:"connector_state,omitempty"`
+	// BrowserHash ties the entry to the browser that started the login (see
+	// browser_binding.go). An entry without one can never be finished.
+	BrowserHash string `json:"browser_hash"`
+}
+
+// StartedLogin is what a start hands its route: the address to send the browser
+// to, and the secret to leave in that browser (startCookie) for the callback.
+type StartedLogin struct {
+	AuthorizeURL  string
+	State         string
+	BrowserSecret string
 }
 
 // validConnectorState enforces the AuthorizeResponse.ConnectorState bounds.
@@ -577,15 +588,15 @@ func validConnectorState(cs map[string]string) error {
 // StartLogin generates an authorize URL for the given IdP code. The caller
 // (gateway) issues a 302 to the URL; the user authenticates at the IdP and
 // is bounced back to redirectURI?code=...&state=...
-func (s *Service) StartLogin(ctx context.Context, tenantID int64, code, redirectURI, finalReturnURL string) (string, error) {
+func (s *Service) StartLogin(ctx context.Context, tenantID int64, code, redirectURI, finalReturnURL string) (*StartedLogin, error) {
 	return s.start(ctx, tenantID, code, redirectURI, finalReturnURL, 0)
 }
 
 // StartBind begins an authorization round-trip whose result attaches the
 // external account to bindUserID instead of signing somebody in.
-func (s *Service) StartBind(ctx context.Context, tenantID int64, code, redirectURI, finalReturnURL string, bindUserID int64) (string, error) {
+func (s *Service) StartBind(ctx context.Context, tenantID int64, code, redirectURI, finalReturnURL string, bindUserID int64) (*StartedLogin, error) {
 	if bindUserID == 0 {
-		return "", fmt.Errorf("bind user id required")
+		return nil, fmt.Errorf("bind user id required")
 	}
 	return s.start(ctx, tenantID, code, redirectURI, finalReturnURL, bindUserID)
 }
@@ -595,41 +606,42 @@ func (s *Service) StartBind(ctx context.Context, tenantID int64, code, redirectU
 // non-zero for a signed-in user's account-linking flow; it is threaded into
 // the stateEntry so the callback (FinishLogin) can recover it from Redis
 // without ever trusting a caller-supplied value.
-func (s *Service) start(ctx context.Context, tenantID int64, code, redirectURI, finalReturnURL string, bindUserID int64) (string, error) {
+func (s *Service) start(ctx context.Context, tenantID int64, code, redirectURI, finalReturnURL string, bindUserID int64) (*StartedLogin, error) {
 	// Pre-session flow: pin the explicit tenant so the IdP-config read is
 	// tenant-scoped under the gorm isolation plugin.
 	ctx = tenantscope.WithTenant(ctx, tenantID)
 	idp, err := s.repo.GetByCode(ctx, tenantID, code)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", ErrIDPNotFound
+			return nil, ErrIDPNotFound
 		}
-		return "", err
+		return nil, err
 	}
 	if idp.Status != StatusEnabled {
-		return "", ErrIDPDisabled
+		return nil, ErrIDPDisabled
 	}
 
 	provider, err := s.buildDecrypted(idp)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	state, err := generateState()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	// Authorize first so its connector state goes into the one state entry;
 	// the URL is only handed out once that entry is stored.
 	auth, err := provider.Authorize(ctx, &AuthorizeRequest{State: state, RedirectURI: redirectURI})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := validConnectorState(auth.ConnectorState); err != nil {
-		return "", err
+		return nil, err
 	}
 
+	secret, secretHash := newBrowserSecret()
 	entry := stateEntry{
 		IdpID:          idp.ID,
 		TenantID:       tenantID,
@@ -637,35 +649,55 @@ func (s *Service) start(ctx context.Context, tenantID int64, code, redirectURI, 
 		FinalReturnURL: finalReturnURL,
 		BindUserID:     bindUserID,
 		ConnectorState: auth.ConnectorState,
+		BrowserHash:    secretHash,
 	}
 	raw, err := json.Marshal(entry)
 	if err != nil {
-		return "", fmt.Errorf("encode state: %w", err)
+		return nil, fmt.Errorf("encode state: %w", err)
 	}
 	if err := s.rdb.Set(ctx, statePrefix+state, raw, stateTTL).Err(); err != nil {
-		return "", fmt.Errorf("persist state: %w", err)
+		return nil, fmt.Errorf("persist state: %w", err)
 	}
-	return auth.URL, nil
+	return &StartedLogin{AuthorizeURL: auth.URL, State: state, BrowserSecret: secret}, nil
 }
 
-// FinishLogin consumes the state token and runs the IdP code exchange.
+// FinishLogin consumes the state token and runs the IdP code exchange, for the
+// browser that started the login only.
+//
+// browserSecret is checked first. A caller that does not hold it gets the error
+// of an unknown state, the code is not exchanged, and the entry is left alone:
+// whoever got hold of a callback URL can then neither use it nor spend it for
+// the browser it belongs to.
+//
 // Returns the normalised identity, the persisted IdP row so the caller can
 // decide auto-create semantics, the post-callback redirect target, and the
 // bind-intent user id captured at StartBind time (0 for an ordinary login
 // flow). The bind user id comes ONLY from the Redis state entry — never from
 // the callback's query string — so a crafted link cannot attach an external
 // account to someone else's profile.
-func (s *Service) FinishLogin(ctx context.Context, state, code string) (*ExternalIDP, *ExternalIdentity, string, int64, error) {
+func (s *Service) FinishLogin(ctx context.Context, state, code, browserSecret string) (*ExternalIDP, *ExternalIdentity, string, int64, error) {
 	if state == "" || code == "" {
 		return nil, nil, "", 0, ErrStateMismatch
 	}
-	raw, err := s.rdb.GetDel(ctx, statePrefix+state).Result()
+	raw, err := s.rdb.Get(ctx, statePrefix+state).Result()
 	if err != nil {
 		return nil, nil, "", 0, ErrStateMismatch
 	}
 	var entry stateEntry
 	if err := json.Unmarshal([]byte(raw), &entry); err != nil {
 		return nil, nil, "", 0, fmt.Errorf("decode state: %w", err)
+	}
+	if !secretMatches(browserSecret, entry.BrowserHash) {
+		return nil, nil, "", 0, ErrStateMismatch
+	}
+	// Single use: of two callbacks at once, only the one that removed the entry
+	// goes on.
+	won, err := s.consumePending(ctx, statePrefix, state)
+	if err != nil {
+		return nil, nil, "", 0, err
+	}
+	if !won {
+		return nil, nil, "", 0, ErrStateMismatch
 	}
 	// The OAuth callback carries no session; the tenant was captured into the
 	// state at StartLogin/StartBind. Pin it so the IdP-config read is
@@ -710,6 +742,9 @@ type PendingMFA struct {
 	FinalURL  string `json:"final_url"`
 	ClientIP  string `json:"client_ip"`
 	UserAgent string `json:"user_agent"`
+	// BrowserHash ties the entry to the browser that started the login (see
+	// browser_binding.go). An entry without one can never be answered.
+	BrowserHash string `json:"browser_hash"`
 }
 
 // StorePendingMFA parks a pending-MFA login and returns its lookup token.
@@ -743,11 +778,25 @@ func (s *Service) PeekPendingMFA(ctx context.Context, token string) (*PendingMFA
 	return &p, nil
 }
 
-// ConsumePendingMFA deletes a pending-MFA token after its code has verified.
-func (s *Service) ConsumePendingMFA(ctx context.Context, token string) {
-	if token != "" {
-		_ = s.rdb.Del(ctx, pendingMFAPrefix+token).Err()
+// ConsumePendingMFA spends a pending-MFA token once its second factor verified,
+// and reports whether THIS call spent it. Two proofs can verify at once (a
+// passkey and a code, two codes); only the caller that gets true may finish the
+// login.
+func (s *Service) ConsumePendingMFA(ctx context.Context, token string) (bool, error) {
+	return s.consumePending(ctx, pendingMFAPrefix, token)
+}
+
+// consumePending atomically removes a parked entry. false with no error means
+// it was already spent or expired.
+func (s *Service) consumePending(ctx context.Context, prefix, token string) (bool, error) {
+	if token == "" {
+		return false, nil
 	}
+	n, err := s.rdb.Del(ctx, prefix+token).Result()
+	if err != nil {
+		return false, fmt.Errorf("consume parked login: %w", err)
+	}
+	return n == 1, nil
 }
 
 const (
@@ -785,6 +834,8 @@ type PendingLink struct {
 	FinalURL  string         `json:"final_url"`
 	ClientIP  string         `json:"client_ip"`
 	UserAgent string         `json:"user_agent"`
+	// BrowserHash: see PendingMFA.
+	BrowserHash string `json:"browser_hash"`
 }
 
 // StorePendingLink parks a pending identity link and returns its lookup token.
@@ -818,12 +869,11 @@ func (s *Service) PeekPendingLink(ctx context.Context, token string) (*PendingLi
 	return &p, nil
 }
 
-// ConsumePendingLink deletes a parked link. Called the moment the binding is
-// written, so one proof buys exactly one binding.
-func (s *Service) ConsumePendingLink(ctx context.Context, token string) {
-	if token != "" {
-		_ = s.rdb.Del(ctx, pendingLinkPrefix+token).Err()
-	}
+// ConsumePendingLink spends a parked link before its binding is written, and
+// reports whether THIS call spent it, so one parked link buys at most one
+// binding (see ConsumePendingMFA).
+func (s *Service) ConsumePendingLink(ctx context.Context, token string) (bool, error) {
+	return s.consumePending(ctx, pendingLinkPrefix, token)
 }
 
 // generateState mints a 32-byte url-safe random token. The Redis state cache

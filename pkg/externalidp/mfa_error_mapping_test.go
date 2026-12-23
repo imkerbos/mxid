@@ -153,7 +153,7 @@ func runVerifyWith(t *testing.T, verifyErr error) (*httptest.ResponseRecorder, *
 	r.POST("/mfa/verify", h.verifyMFA)
 
 	cb := httptest.NewRecorder()
-	r.ServeHTTP(cb, httptest.NewRequest(http.MethodGet, "/callback?code=x&state="+state, nil))
+	r.ServeHTTP(cb, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?code=x&state="+state, nil), state))
 	token := extractQuery(cb.Header().Get("Location"), "ext_mfa")
 	if token == "" {
 		t.Fatalf("no ext_mfa token in redirect %q", cb.Header().Get("Location"))
@@ -162,6 +162,7 @@ func runVerifyWith(t *testing.T, verifyErr error) (*httptest.ResponseRecorder, *
 	body, _ := json.Marshal(map[string]string{"token": token, "code": "000000"})
 	req := httptest.NewRequest(http.MethodPost, "/mfa/verify", strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
+	addCookies(req, cb.Result().Cookies())
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec, svc, token

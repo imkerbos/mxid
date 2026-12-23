@@ -731,8 +731,8 @@ func (r *gormRepository) MFAEnabledByUserIDs(ctx context.Context, userIDs []int6
 // whether THIS call performed the insert. SetupTOTP can fire twice near
 // simultaneously (a double-click, or React StrictMode double-invoking the enroll
 // effect); DO-NOTHING-on-conflict makes the loser a no-op (inserted=false) rather
-// than a 500, and — critically — does NOT overwrite the winner's secret, so the
-// caller can hand BOTH setup responses the one stored secret (see SetupTOTP).
+// than a 500, and — critically — does NOT overwrite the winner's secret, so
+// SetupTOTP can re-read that row and hand both responses the one stored secret.
 func (r *gormRepository) CreateMFA(ctx context.Context, mfa *UserMFA) (bool, error) {
 	res := r.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "user_id"}, {Name: "type"}},
@@ -744,12 +744,45 @@ func (r *gormRepository) CreateMFA(ctx context.Context, mfa *UserMFA) (bool, err
 	return res.RowsAffected > 0, nil
 }
 
-// UpdateMFA saves changes to an MFA configuration.
-func (r *gormRepository) UpdateMFA(ctx context.Context, mfa *UserMFA) error {
-	if err := r.db.WithContext(ctx).Save(mfa).Error; err != nil {
-		return fmt.Errorf("update user mfa: %w", err)
+// DeletePendingMFAByID removes the row only while it is still unverified.
+func (r *gormRepository) DeletePendingMFAByID(ctx context.Context, id int64) error {
+	if err := r.db.WithContext(ctx).
+		Where("id = ? AND verified = ?", id, false).
+		Delete(&UserMFA{}).Error; err != nil {
+		return fmt.Errorf("delete pending mfa: %w", err)
 	}
 	return nil
+}
+
+// ActivatePendingMFATx activates the row the caller verified a code against.
+// Conditional on the id, which a replaced enrollment changes, and on the row
+// still being unverified, so a secret nobody proved is never the one activated.
+func (r *gormRepository) ActivatePendingMFATx(ctx context.Context, mfa *UserMFA, wipeBackupCodes bool) (bool, error) {
+	activated := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&UserMFA{}).
+			Where("id = ? AND user_id = ? AND verified = ?", mfa.ID, mfa.UserID, false).
+			Updates(map[string]any{
+				"verified":   true,
+				"is_default": true,
+				"config":     "{}",
+				"updated_at": time.Now(),
+			})
+		if res.Error != nil {
+			return fmt.Errorf("activate mfa: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+		if wipeBackupCodes {
+			if err := tx.Where("user_id = ?", mfa.UserID).Delete(&MFABackupCode{}).Error; err != nil {
+				return fmt.Errorf("delete backup codes: %w", err)
+			}
+		}
+		activated = true
+		return nil
+	})
+	return activated && err == nil, err
 }
 
 // DeleteMFA removes an MFA configuration for a user.

@@ -163,26 +163,40 @@ type SessionQuerier interface {
 	// given namespace except `exceptSID`. Used by change-password so the
 	// caller's own session survives the global purge.
 	DeleteAllByUserExcept(ctx context.Context, namespace string, userID int64, exceptSID string) error
-	// MarkStepUpFresh records a successful MFA verification on the session so a
-	// high-risk op immediately afterwards passes step-up without re-prompting.
-	// Called after TOTP enrollment/re-verify — that verify already proved
-	// possession, so demanding a second code seconds later (which would reuse the
-	// same TOTP window and be rejected as a replay) is both hostile and pointless.
+	// MarkStepUpFresh records on the session that the user just proved a factor
+	// they already held, so a high-risk op right afterwards does not demand a
+	// second code from the same TOTP window. Never called for an enrollment.
 	MarkStepUpFresh(ctx context.Context, namespace, sessionID string) error
-	// StepUpFreshWithin reports whether this session passed MFA within window.
-	// The counterpart to MarkStepUpFresh: without a way to READ the stamp,
+	// StepUpFreshWithin reports whether this session passed a step-up proof
+	// within window. hasFactor is whether the account holds a second factor
+	// now; if so only a factor proof counts, never a password one (see
+	// session.Session.StepUpFresh). Without a way to READ the stamp,
 	// change-password demanded a TOTP code even when the caller had verified
 	// one seconds earlier during sign-in — and because that reuses the same
 	// 30-second TOTP window, entering the same code is rejected as a replay.
 	// The account is then unable to change its password at all, which is the
 	// state a forced change leaves the user in.
-	StepUpFreshWithin(ctx context.Context, namespace, sessionID string, window time.Duration) bool
+	StepUpFreshWithin(ctx context.Context, namespace, sessionID string, window time.Duration, hasFactor bool) bool
+	// LoginProofFreshWithin reports whether this session was opened by a sign-in
+	// within window, whichever the method. Not a step-up proof: it only ever
+	// serves forced first-factor enrolment (session.Session.LoginProofFresh).
+	LoginProofFreshWithin(ctx context.Context, namespace, sessionID string, window time.Duration) bool
+	// ClearStepUpOfOthers drops the step-up stamp of the user's other sessions
+	// in every namespace. Called once the account has its first factor. There
+	// is nothing to roll back by then, so a failure is logged, not returned:
+	// a password stamp left behind no longer counts anyway (StepUpFreshWithin).
+	ClearStepUpOfOthers(ctx context.Context, userID int64, keepSessionID string)
 }
 
 // MFAQuerier provides MFA data access for portal handlers.
 type MFAQuerier interface {
 	ListMFA(ctx context.Context, userID int64) ([]*MFAInfo, error)
-	SetupTOTP(ctx context.Context, userID int64) (secret, qrURL string, err error)
+	// SetupTOTP starts an enrollment that belongs to sessionID.
+	SetupTOTP(ctx context.Context, userID int64, sessionID string) (secret, qrURL string, err error)
+	// ActivateTOTP finishes the enrollment sessionID started. A pending secret
+	// is accepted nowhere else.
+	ActivateTOTP(ctx context.Context, userID int64, sessionID, code string) error
+	// VerifyTOTP checks a code against the active factor.
 	VerifyTOTP(ctx context.Context, userID int64, code string) error
 	DeleteTOTP(ctx context.Context, userID int64) error
 	// GenerateBackupCodes returns 10 freshly minted plaintext recovery

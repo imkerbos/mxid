@@ -6,10 +6,12 @@
 // Why one file: keeps the routing tree clean and avoids 8 nearly-identical
 // 100-line files. Bespoke pages (MailSMTP, Security, Branding) live in
 // their own files; the rest share this generic form harness.
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Loader2, Save } from 'lucide-react'
 import {
   settingsApi,
+  apiErrorCode,
+  CODE_PASSKEY_RPID_INVALID,
   useTranslation,
   useEdition,
   cn,
@@ -73,6 +75,8 @@ function GenericForm<T>({
   locked,
   banner,
   onSaved,
+  confirmSave,
+  describeError,
 }: {
   rows: Row[]
   load: () => Promise<T>
@@ -85,6 +89,12 @@ function GenericForm<T>({
   banner?: ReactNode
   // onSaved fires after a successful save (e.g. reload edition state).
   onSaved?: () => void
+  // confirmSave runs before save; false abandons the save with nothing
+  // written, so there is nothing to toast.
+  confirmSave?: (v: T) => Promise<boolean>
+  // describeError words a server refusal the generic extractor cannot (a
+  // code that is Generic in the catalog but has one meaning on this form).
+  describeError?: (e: unknown) => string | undefined
 }) {
   const { t } = useTranslation()
   const [v, setV] = useState<T | null>(null)
@@ -107,13 +117,14 @@ function GenericForm<T>({
   }
 
   const handleSave = async () => {
+    if (confirmSave && !(await confirmSave(v))) return
     setSaving(true)
     try {
       await save(v)
       toast.success(t('settings.savedToast', { title }))
       onSaved?.()
     } catch (e) {
-      const msg = extractMessage(e)
+      const msg = describeError?.(e) ?? extractMessage(e)
       toast.error(t("common.failed"), msg)
     } finally {
       setSaving(false)
@@ -394,7 +405,19 @@ export function OffboardingWebhookPage() {
 
 export function MFAPolicyPage() {
   const { t } = useTranslation()
+  // The RP ID as last loaded or saved. Every registered passkey is bound to
+  // the effective RP ID, so moving it (to a value, off one, or between two)
+  // strands all of them; the form says so before it saves.
+  const savedRpId = useRef('')
+  const [rpIdWarn, setRpIdWarn] = useState(false)
+  const pendingConfirm = useRef<((ok: boolean) => void) | null>(null)
+  const settleConfirm = (ok: boolean) => {
+    setRpIdWarn(false)
+    pendingConfirm.current?.(ok)
+    pendingConfirm.current = null
+  }
   return (
+    <>
     <GenericForm<MFAPolicy>
       title={t('settings.mfa.title')}
       desc={t('settings.mfa.desc')}
@@ -408,10 +431,42 @@ export function MFAPolicyPage() {
           ],
         },
         { kind: 'number', key: 'step_up_window_seconds', label: t('settings.mfa.window'), hint: t('settings.mfa.windowHint') },
+        {
+          kind: 'text', key: 'passkey_rp_id', label: t('passkey.settings.rpIdLabel'),
+          hint: t('passkey.settings.rpIdHint'), placeholder: t('passkey.settings.rpIdPlaceholder'),
+        },
       ]}
-      load={() => settingsApi.getMFA()}
-      save={(v) => settingsApi.putMFA(v)}
+      load={async () => {
+        const r = await settingsApi.getMFA()
+        savedRpId.current = (r.passkey_rp_id ?? '').trim()
+        return r
+      }}
+      confirmSave={(v) => {
+        if ((v.passkey_rp_id ?? '').trim() === savedRpId.current) return Promise.resolve(true)
+        return new Promise<boolean>((resolve) => {
+          pendingConfirm.current = resolve
+          setRpIdWarn(true)
+        })
+      }}
+      save={async (v) => {
+        const next = { ...v, passkey_rp_id: (v.passkey_rp_id ?? '').trim() }
+        const r = await settingsApi.putMFA(next)
+        savedRpId.current = next.passkey_rp_id
+        return r
+      }}
+      // 40064 is Generic in the error catalog, so extractMessage would show
+      // the server's English sentence; on this form it has one meaning.
+      describeError={(e) => (apiErrorCode(e) === CODE_PASSKEY_RPID_INVALID ? t('passkey.settings.rpIdInvalid') : undefined)}
     />
+    <ConfirmDialog
+      open={rpIdWarn}
+      title={t('passkey.settings.rpIdWarnTitle')}
+      desc={t('passkey.settings.rpIdWarn')}
+      confirmText={t('passkey.settings.rpIdWarnConfirm')}
+      onConfirm={() => settleConfirm(true)}
+      onCancel={() => settleConfirm(false)}
+    />
+    </>
   )
 }
 
@@ -578,9 +633,34 @@ export function LicensePage() {
   )
 }
 
+// portalHostOf compares portal URLs by host, which is what a passkey is bound
+// to: a path or scheme change on the same host strands nothing. An unparsable
+// value falls back to the trimmed string so any edit to it still warns.
+function portalHostOf(raw: string | undefined): string {
+  const v = (raw ?? '').trim()
+  if (!v) return ''
+  try {
+    return new URL(v).hostname.toLowerCase()
+  } catch {
+    return v
+  }
+}
+
 export function ExternalURLsPage() {
   const { t } = useTranslation()
+  // The portal host as last loaded or saved. Passkeys are bound to it (or to a
+  // parent of it), so moving it strands every registered passkey; the form
+  // says so before it saves, the same way the MFA form does for the RP ID.
+  const savedPortalHost = useRef('')
+  const [portalWarn, setPortalWarn] = useState(false)
+  const pendingConfirm = useRef<((ok: boolean) => void) | null>(null)
+  const settleConfirm = (ok: boolean) => {
+    setPortalWarn(false)
+    pendingConfirm.current?.(ok)
+    pendingConfirm.current = null
+  }
   return (
+    <>
     <GenericForm<ExternalURLs>
       title={t('settings.externalUrls.title')}
       desc={t('settings.externalUrls.desc')}
@@ -589,9 +669,36 @@ export function ExternalURLsPage() {
         { kind: 'text', key: 'portal_url', label: t('settings.externalUrls.portalUrl'), hint: t('settings.externalUrls.portalHint'), placeholder: 'https://id.example.com' },
         { kind: 'text', key: 'console_url', label: t('settings.externalUrls.consoleUrl'), hint: t('settings.externalUrls.consoleHint'), placeholder: 'https://admin.example.com' },
       ]}
-      load={() => settingsApi.getExternalURLs()}
-      save={(v) => settingsApi.putExternalURLs(v)}
+      load={async () => {
+        const r = await settingsApi.getExternalURLs()
+        savedPortalHost.current = portalHostOf(r.portal_url)
+        return r
+      }}
+      confirmSave={(v) => {
+        if (portalHostOf(v.portal_url) === savedPortalHost.current) return Promise.resolve(true)
+        return new Promise<boolean>((resolve) => {
+          pendingConfirm.current = resolve
+          setPortalWarn(true)
+        })
+      }}
+      save={async (v) => {
+        const r = await settingsApi.putExternalURLs(v)
+        savedPortalHost.current = portalHostOf(v.portal_url)
+        return r
+      }}
+      // 40064 is Generic in the error catalog; here it means the stored RP ID
+      // no longer fits the portal URL being saved.
+      describeError={(e) => (apiErrorCode(e) === CODE_PASSKEY_RPID_INVALID ? t('passkey.settings.portalRpIdConflict') : undefined)}
     />
+    <ConfirmDialog
+      open={portalWarn}
+      title={t('passkey.settings.portalWarnTitle')}
+      desc={t('passkey.settings.portalWarn')}
+      confirmText={t('passkey.settings.portalWarnConfirm')}
+      onConfirm={() => settleConfirm(true)}
+      onCancel={() => settleConfirm(false)}
+    />
+    </>
   )
 }
 

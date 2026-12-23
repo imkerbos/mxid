@@ -1094,23 +1094,13 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// Mandatory-MFA-enrollment gate predicate: does the MFA policy require THIS
 	// user to hold a factor? all → everyone; admin_only → console-eligible
 	// admins; off → no one. Pairs with the EnrollGate middleware mounted above.
+	mfaRequired := mfaRequiredByPolicy(settingService.MFAPolicy, func(ctx context.Context, tenantID, userID int64) (int, error) {
+		perms, err := authzSvc.PermissionsForUser(ctx, tenantID, userID)
+		return len(perms), err
+	})
 	mfaPolicyRequires := func(ctx context.Context, tenantID, userID int64) bool {
-		pol, err := settingService.MFAPolicy(ctx, tenantID)
-		if err != nil {
-			return false
-		}
-		switch pol.Mode {
-		case setting.MFAModeAll:
-			return true
-		case setting.MFAModeAdminOnly:
-			if authzSvc == nil {
-				return false
-			}
-			perms, err := authzSvc.PermissionsForUser(ctx, tenantID, userID)
-			return err == nil && len(perms) > 0
-		default:
-			return false
-		}
+		required, err := mfaRequired(ctx, tenantID, userID)
+		return err == nil && required
 	}
 	authnModule.Handler.SetMFAEnrollGate(mfaPolicyRequires)
 
@@ -1253,15 +1243,20 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		// Enforce MFA on external-IdP (Lark, ...) login: challenge required when the
 		// policy applies to the user (reusing mfaPolicyRequires) AND they hold a
 		// factor. No-factor users are caught by the enroll gate at Create instead.
-		MFAChallengeRequired: func(ctx context.Context, tenantID, userID int64) bool {
-			if !mfaPolicyRequires(ctx, tenantID, userID) {
-				return false
-			}
-			has, err := authnModule.Engine.HasMFA(ctx, userID)
-			return err == nil && has
-		},
+		MFAChallengeRequired: federatedMFARequired(mfaPolicyRequires, authnModule.Engine.HasMFA),
 		// Shared TOTP verifier + rate limiter for the external-IdP MFA challenge.
 		VerifyStepUpTOTP: authnModule.Engine.VerifyStepUp,
+		// Passkey answer to the same federated MFA / identity-link steps: same
+		// limiter, ceremonies of their own kind. The passkey domain is set on
+		// the engine later (wirePasskeys); these methods read it per request,
+		// and without it or a relying party none is offered and the begin
+		// routes answer "unavailable".
+		FederatedPasskey: &registry.FederatedPasskey{
+			MFAMethods:  authnModule.Engine.FederatedMFAMethods,
+			LinkOffered: authnModule.Engine.FederatedLinkPasskeyOffered,
+			Begin:       authnModule.Engine.BeginPasskeyFederated,
+			Finish:      authnModule.Engine.VerifyPasskeyFederated,
+		},
 		// Conditional access over federated logins: feeds the device history and
 		// records a risky sign-in. Same service instance the local path uses.
 		AssessLoginRisk: assessLoginRiskAdapter(conditionalAccess,
@@ -1641,7 +1636,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// 8. Register portal gateway (user-facing API)
 	portalUserQ := buildPortalUserQuerier(userModule)
 	portalAppQ := buildPortalAppQuerier(a, appModule, issuer, accessSvc)
-	portalSessQ := buildPortalSessionQuerier(sessionMgr)
+	portalSessQ := buildPortalSessionQuerier(sessionMgr, a.Logger)
 	portalMFAQ := buildPortalMFAQuerier(userModule)
 	portalIDQ := buildPortalIdentityQuerier(userModule)
 	portalConsentQ := buildPortalConsentQuerier(appModule, accessSvc, resourceServerModule.Repo)
@@ -1767,19 +1762,12 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		}
 		return time.Duration(p.StepUpWindowSeconds) * time.Second
 	}
-	portalSecurity := portal.NewSecurityHandler(
-		session.NamespacePortal, portalUserQ, portalSessQ, portalMFAQ, portalIDQ,
-		portalLoginHistoryQ, portalAPITokenQ, tenantDefault, mfaLimiter, a.EventBus,
-	)
-	portalSecurity.SetStepUpWindowProvider(stepUpWindow)
-	portal.RegisterSecurityRoutes(a.PortalGroup, portalSecurity)
-
-	consoleSecurity := portal.NewSecurityHandler(
-		session.NamespaceConsole, portalUserQ, portalSessQ, portalMFAQ, portalIDQ,
-		portalLoginHistoryQ, portalAPITokenQ, tenantDefault, mfaLimiter, a.EventBus,
-	)
-	consoleSecurity.SetStepUpWindowProvider(stepUpWindow)
-	portal.RegisterSecurityRoutes(a.ConsoleGroup, consoleSecurity)
+	selfSecurityGates := mountSelfSecurity(a, selfSecurityDeps{
+		User: portalUserQ, Session: portalSessQ, MFA: portalMFAQ, Identity: portalIDQ,
+		History: portalLoginHistoryQ, APITokens: portalAPITokenQ,
+		TenantID: tenantDefault, Limiter: mfaLimiter, StepUpWindow: stepUpWindow,
+		Engine: authnModule.Engine, MFARequired: mfaRequired,
+	})
 
 	// Mount the bearer middleware on /openapi/v1 so every script-facing
 	// route requires a valid PAT. Per-route scope guards (apitoken.RequireScope)
@@ -1811,6 +1799,10 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	)
 	emailVerifyHandler.SetDevFallback(devFallback)
 	portal.RegisterEmailVerifyRoutes(a.ConsoleGroup, emailVerifyHandler)
+
+	// Passkeys: self-service on both surfaces, admin list/delete on console.
+	wirePasskeys(a, settingService, settingsHandler, userModule, authnModule.Engine,
+		portalSessQ.ClearStepUpOfOthers, selfSecurityGates)
 
 	// Populate the deny-by-default gateway registry now that every console route
 	// is mounted: Protect the admin surface, allow-list self-service + public

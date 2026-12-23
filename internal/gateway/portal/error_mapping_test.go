@@ -59,12 +59,16 @@ type fakeMFAQuerier struct {
 	setupErr error
 }
 
-func (f fakeMFAQuerier) ListMFA(context.Context, int64) ([]*MFAInfo, error) { return nil, nil }
-func (f fakeMFAQuerier) SetupTOTP(context.Context, int64) (string, string, error) {
+// ListMFA reports the verified TOTP that makes SetupTOTP answer "already exists".
+func (f fakeMFAQuerier) ListMFA(context.Context, int64) ([]*MFAInfo, error) {
+	return []*MFAInfo{{Type: "totp", Verified: true}}, nil
+}
+func (f fakeMFAQuerier) SetupTOTP(context.Context, int64, string) (string, string, error) {
 	return "", "", f.setupErr
 }
-func (f fakeMFAQuerier) VerifyTOTP(context.Context, int64, string) error { return nil }
-func (f fakeMFAQuerier) DeleteTOTP(context.Context, int64) error         { return nil }
+func (f fakeMFAQuerier) ActivateTOTP(context.Context, int64, string, string) error { return nil }
+func (f fakeMFAQuerier) VerifyTOTP(context.Context, int64, string) error           { return nil }
+func (f fakeMFAQuerier) DeleteTOTP(context.Context, int64) error                   { return nil }
 func (f fakeMFAQuerier) GenerateBackupCodes(context.Context, int64) ([]string, error) {
 	return nil, nil
 }
@@ -75,7 +79,7 @@ func TestSetupTOTP_AlreadyEnrolledReturns409(t *testing.T) {
 	h := &SecurityHandler{mfaQuerier: fakeMFAQuerier{setupErr: user.ErrMFAAlreadyExists}}
 
 	r := gin.New()
-	r.Use(withUser(1))
+	r.Use(withUser(1), func(c *gin.Context) { c.Set(authn.CtxSessionID, "sess-1") })
 	r.POST("/security/totp/setup", h.setupTOTP)
 
 	req := httptest.NewRequest(http.MethodPost, "/security/totp/setup", nil)

@@ -62,6 +62,8 @@ linters:
         - 'github.com/imkerbos/mxid/app\.portalSessionQuerierAdapter$'
         - 'github.com/imkerbos/mxid/app\.portalUserQuerierAdapter$'
         - 'github.com/imkerbos/mxid/app\.scimDeprovisionPayload$'
+        - 'github.com/imkerbos/mxid/app\.selfGates$'
+        - 'github.com/imkerbos/mxid/app\.selfSecurityDeps$'
         - 'github.com/imkerbos/mxid/app\.superAdminManagerAdapter$'
         - 'github.com/imkerbos/mxid/app\.userExternalResolver$'
         - 'github.com/imkerbos/mxid/app\.userLoginRecorderAdapter$'

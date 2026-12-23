@@ -90,6 +90,10 @@ type PortalHandler struct {
 	// verifyStepUpTOTP validates the challenge code, sharing the local-login
 	// verifier + rate limiter. Required when mfaChallengeRequired is set.
 	verifyStepUpTOTP func(ctx context.Context, userID int64, clientIP, code string) error
+	// federatedPasskey lets the MFA and link steps be answered with a passkey.
+	// nil = not offered: the option endpoints say so and the passkey routes
+	// answer "unavailable"; the TOTP routes are unaffected.
+	federatedPasskey *registry.FederatedPasskey
 	// mfaChallengePath is the frontend LOGIN page route the challenge redirect
 	// targets (with ?ext_mfa=<token>). It MUST be the unauthenticated login page,
 	// not loginPath — loginPath ("/") is the post-login home behind the auth
@@ -157,6 +161,9 @@ type PortalHandlerOpts struct {
 	// Both nil (unwired / policy off) keeps the direct-session behaviour.
 	MFAChallengeRequired func(ctx context.Context, tenantID, userID int64) bool
 	VerifyStepUpTOTP     func(ctx context.Context, userID int64, clientIP, code string) error
+	// FederatedPasskey offers a passkey for the same MFA and identity-link
+	// steps. nil = passkeys not offered there.
+	FederatedPasskey *registry.FederatedPasskey
 	// MFAChallengePath is the frontend login-page route the MFA challenge redirect
 	// targets. Defaults to "/login".
 	MFAChallengePath string
@@ -214,6 +221,7 @@ func NewPortalHandler(opts PortalHandlerOpts) *PortalHandler {
 		assessLoginRisk:      opts.AssessLoginRisk,
 		mfaChallengeRequired: opts.MFAChallengeRequired,
 		verifyStepUpTOTP:     opts.VerifyStepUpTOTP,
+		federatedPasskey:     opts.FederatedPasskey,
 		bindIdentity:         opts.BindIdentity,
 		stepUpFresh:          opts.StepUpFresh,
 		logger:               logger,
@@ -243,17 +251,25 @@ func (h *PortalHandler) RegisterRoutes(rg *gin.RouterGroup, callbackAuth gin.Han
 		}
 		g.GET("/:code/callback", callbackHandlers...)
 		// MFA challenge completion for federated logins gated by policy. Public
-		// (no session yet) — the pending-MFA token IS the bearer of the parked
+		// (no session yet) — the pending-MFA token plus the cookie of the browser
+		// that started the login (browser_binding.go) are the bearer of the parked
 		// login, and the TOTP verifier is rate-limited. Distinct method+path from
 		// the :code routes, so per-method routing trees don't collide.
 		g.POST("/mfa/verify", h.verifyMFA)
+		// Passkey answers to the same parked step, keyed on the same token.
+		// options says whether one is offered (only to a valid token holder).
+		g.GET("/mfa/options", h.mfaOptions)
+		g.POST("/mfa/webauthn/begin", h.mfaPasskeyBegin)
+		g.POST("/mfa/webauthn/finish", h.mfaPasskeyFinish)
 		// Identity-link completion, for an external identity that matched an
 		// existing local account. Public for the same reason as the MFA pair:
-		// there is no session yet, the parked token is the bearer, and the
+		// there is no session yet, token and browser cookie are the bearer, and the
 		// authorization is the TOTP code — which belongs to the matched
 		// account, not to whoever holds the token.
 		g.GET("/link/preview", h.linkPreview)
 		g.POST("/link/verify", h.linkVerify)
+		g.POST("/link/webauthn/begin", h.linkPasskeyBegin)
+		g.POST("/link/webauthn/finish", h.linkPasskeyFinish)
 	}
 }
 
@@ -395,18 +411,23 @@ func (h *PortalHandler) callbackURL(ctx context.Context, idpCode string) string 
 	return buildRedirectURI(callbackBase(ctx, h.urlProvider, h.tenantID, h.baseURL), portalCallbackNamespace, idpCode)
 }
 
+func (h *PortalHandler) setStartCookie(c *gin.Context, s *StartedLogin, redirectURI string) {
+	http.SetCookie(c.Writer, startCookie(s.State, s.BrowserSecret, redirectURI, h.cookieDomain, h.cookieSecure, int(stateTTL.Seconds())))
+}
+
 func (h *PortalHandler) start(c *gin.Context) {
 	code := c.Param("code")
 	finalURL := h.resolveReturnTo(c.Request.Context(), c.Query("return_to"))
 	redirectURI := h.callbackURL(c.Request.Context(), code)
-	authURL, err := h.svc.StartLogin(c.Request.Context(), h.tenantID, code, redirectURI, finalURL)
+	started, err := h.svc.StartLogin(c.Request.Context(), h.tenantID, code, redirectURI, finalURL)
 	if err != nil {
 		c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context()))
 		return
 	}
+	h.setStartCookie(c, started, redirectURI)
 	h.setExtPending(c, code)
 	metrics.ExternalLoginPhase(code, "start")
-	c.Redirect(http.StatusFound, authURL)
+	c.Redirect(http.StatusFound, started.AuthorizeURL)
 }
 
 // startBind kicks off the same authorization round-trip as start, except the
@@ -434,7 +455,7 @@ func (h *PortalHandler) startBind(c *gin.Context) {
 	idpCode := c.Param("idpCode")
 	redirectURI := h.callbackURL(c.Request.Context(), idpCode)
 	finalURL := h.frontendOrigin(c.Request.Context()) + "/security"
-	authURL, err := h.svc.StartBind(c.Request.Context(), actor.TenantID, idpCode, redirectURI, finalURL, actor.ActorID)
+	started, err := h.svc.StartBind(c.Request.Context(), actor.TenantID, idpCode, redirectURI, finalURL, actor.ActorID)
 	if err != nil {
 		response.InternalError(c, "start bind failed", err)
 		return
@@ -442,7 +463,8 @@ func (h *PortalHandler) startBind(c *gin.Context) {
 	// A POST answered with a redirect URL, not a 302: the browser must not
 	// auto-follow a cross-origin redirect from an XHR/fetch call. The SPA reads
 	// authorize_url and navigates itself.
-	response.OK(c, gin.H{"authorize_url": authURL})
+	h.setStartCookie(c, started, redirectURI)
+	response.OK(c, gin.H{"authorize_url": started.AuthorizeURL})
 }
 
 // finishBind completes a bind round-trip (callback's bindUserID > 0 branch):
@@ -508,6 +530,7 @@ func (h *PortalHandler) startIdentityLink(c *gin.Context, idp *ExternalIDP, iden
 		c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context())+"&reason=link_unconfigured")
 		return
 	}
+	secret, secretHash := newBrowserSecret()
 	token, err := h.svc.StorePendingLink(c.Request.Context(), PendingLink{
 		CandidateUserID: link.UserID,
 		TenantID:        idp.TenantID,
@@ -521,16 +544,20 @@ func (h *PortalHandler) startIdentityLink(c *gin.Context, idp *ExternalIDP, iden
 		FinalURL:        finalURL,
 		ClientIP:        c.ClientIP(),
 		UserAgent:       c.Request.UserAgent(),
+		BrowserHash:     secretHash,
 	})
 	if err != nil {
 		h.logger.Error("external identity link: park pending link failed", zap.Error(err))
 		c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context())+"&reason=link_state")
 		return
 	}
+	h.setPendingCookie(c, pendingLinkCookie, secret, pendingLinkTTL)
 	// Same reasoning as the MFA bounce: the login PAGE, not loginPath, because
 	// the latter sits behind the auth guard and would strip the query.
 	//
-	// The token travels in the URL; the identifiers do NOT. Even masked, a
+	// The token travels in the URL, so it alone must not be enough: whoever is
+	// sent that link would answer for an identity that is not theirs. The
+	// cookie above ties it to this browser, which started the login. The identifiers do NOT. Even masked, a
 	// username in a redirect lands in browser history and access logs, and the
 	// page can fetch the masked hint over XHR instead.
 	challenge := h.frontendOrigin(c.Request.Context()) + h.mfaChallengePath
@@ -549,7 +576,7 @@ func (h *PortalHandler) startIdentityLink(c *gin.Context, idp *ExternalIDP, iden
 // holding a token could read back a full address, and a differently-shaped
 // "not found" would confirm which tokens were real.
 func (h *PortalHandler) linkPreview(c *gin.Context) {
-	p, err := h.svc.PeekPendingLink(c.Request.Context(), c.Query("token"))
+	p, err := h.peekLink(c, c.Query("token"))
 	if err != nil {
 		response.BadRequest(c, errcode.NumInputRejected, "link session expired, restart login")
 		return
@@ -562,6 +589,11 @@ func (h *PortalHandler) linkPreview(c *gin.Context) {
 		"username": maskIdentifier(p.Username),
 		"email":    maskEmail(p.Email),
 		"provider": p.ProviderType,
+		// Whether this surface takes passkeys at all. Never whether the matched
+		// account holds one: that would be news to someone who has proved
+		// nothing yet (see registry.FederatedPasskey.LinkOffered).
+		"passkey": h.passkeySupported() &&
+			h.federatedPasskey.LinkOffered(tenantscope.WithTenant(c.Request.Context(), p.TenantID)),
 	})
 }
 
@@ -585,7 +617,7 @@ func (h *PortalHandler) linkVerify(c *gin.Context) {
 		response.InternalError(c, "external identity link not configured")
 		return
 	}
-	p, err := h.svc.PeekPendingLink(c.Request.Context(), req.Token)
+	p, err := h.peekLink(c, req.Token)
 	if err != nil {
 		response.BadRequest(c, errcode.NumInputRejected, "link session expired, restart login")
 		return
@@ -619,6 +651,26 @@ func (h *PortalHandler) linkVerify(c *gin.Context) {
 		return
 	}
 
+	h.completeLink(c, req.Token, p)
+}
+
+// completeLink writes the binding and issues the session once the parked
+// candidate's ownership is proved (TOTP / backup code, or a passkey).
+//
+// The token is spent first and decides the winner: a second proof that verified
+// at the same moment binds and mints nothing.
+func (h *PortalHandler) completeLink(c *gin.Context, token string, p *PendingLink) {
+	ctx := c.Request.Context()
+	won, err := h.svc.ConsumePendingLink(ctx, token)
+	if err != nil {
+		response.InternalError(c, "external identity link failed", err)
+		return
+	}
+	if !won {
+		response.BadRequest(c, errcode.NumInputRejected, "link session expired, restart login")
+		return
+	}
+	h.clearPendingCookie(c, pendingLinkCookie)
 	if err := h.bindIdentity(ctx, &registry.BindIdentityInput{
 		TenantID:     p.TenantID,
 		UserID:       p.CandidateUserID,
@@ -628,22 +680,17 @@ func (h *PortalHandler) linkVerify(c *gin.Context) {
 		DisplayName:  p.DisplayName,
 		Raw:          p.Raw,
 		// Audited distinctly from a portal self-service bind: the caller here
-		// held no session, and what authorized the write was a TOTP code.
+		// held no session, and what authorized the write was a second factor.
 		LinkedAtLogin: true,
 	}); err != nil {
 		// A conflict that appeared between the park and the proof — someone
-		// else bound this external id in the meantime, say. Keep the token
-		// unconsumed: it is useless now, but consuming it on a failure would
-		// turn a retryable conflict into "restart the whole login" with no
-		// explanation.
+		// else bound this external id in the meantime, say. The token is already
+		// spent, so the person signs in again; the message says why.
 		h.logger.Warn("external identity link: bind failed",
 			zap.Int64("user_id", p.CandidateUserID), zap.Error(err))
 		response.BadRequest(c, errcode.NumInputRejected, "could not link this identity")
 		return
 	}
-	// One proof, one binding.
-	h.svc.ConsumePendingLink(ctx, req.Token)
-
 	response.OK(c, gin.H{
 		"redirect": h.mintExternalSessions(c, p.CandidateUserID, p.TenantID, p.ProviderType, p.Username, p.FinalURL, true),
 	})
@@ -684,7 +731,8 @@ func (h *PortalHandler) callback(c *gin.Context) {
 
 	state := c.Query("state")
 	cbCode := c.Query("code")
-	idp, identity, finalURL, bindUserID, err := h.svc.FinishLogin(c.Request.Context(), state, cbCode)
+	secret := takeStartSecret(c, h.callbackURL(c.Request.Context(), c.Param("code")), h.cookieDomain, h.cookieSecure)
+	idp, identity, finalURL, bindUserID, err := h.svc.FinishLogin(c.Request.Context(), state, cbCode, secret)
 	if err != nil {
 		h.logger.Warn("external idp callback: finish login failed", zap.Error(err))
 		c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context())+"&reason="+authFailureSlug(err))
@@ -738,20 +786,23 @@ func (h *PortalHandler) callback(c *gin.Context) {
 	// a session and the enroll gate (SetEnrollDecider at session Create) forces
 	// enrolment on the next request, covering every login method uniformly.
 	if h.mfaChallengeRequired != nil && h.mfaChallengeRequired(c.Request.Context(), idp.TenantID, userID) {
+		secret, secretHash := newBrowserSecret()
 		token, perr := h.svc.StorePendingMFA(c.Request.Context(), PendingMFA{
-			UserID:    userID,
-			TenantID:  idp.TenantID,
-			Provider:  identity.ProviderType,
-			Username:  identity.Username,
-			FinalURL:  finalURL,
-			ClientIP:  c.ClientIP(),
-			UserAgent: c.Request.UserAgent(),
+			UserID:      userID,
+			TenantID:    idp.TenantID,
+			Provider:    identity.ProviderType,
+			Username:    identity.Username,
+			FinalURL:    finalURL,
+			ClientIP:    c.ClientIP(),
+			UserAgent:   c.Request.UserAgent(),
+			BrowserHash: secretHash,
 		})
 		if perr != nil {
 			h.logger.Error("external portal login: park pending mfa failed", zap.Error(perr))
 			c.Redirect(http.StatusFound, h.failureRedirect(c.Request.Context())+"&reason=mfa_state")
 			return
 		}
+		h.setPendingCookie(c, pendingMFACookie, secret, pendingMFATTL)
 		// Bounce to the unauthenticated login PAGE (not loginPath "/", which sits
 		// behind the auth guard and would strip the query on the redirect to
 		// /login). The FE reads ?ext_mfa=<token>, collects a TOTP code, and POSTs
@@ -790,8 +841,13 @@ func (h *PortalHandler) mintExternalSessions(c *gin.Context, userID, tenantID in
 	// Stamp step-up freshness on a just-passed challenge so federated users match
 	// the local-login flow (which stamps on MFA verify). Without this an external
 	// user could never satisfy a step-up (form-fill reveal, high-risk deletes).
+	//
+	// Without a challenge nothing but the login itself was proved, which is worth
+	// one thing: enrolling the first factor when policy demands one.
 	if mfaVerified {
 		_ = h.sessionMgr.MarkMFAVerified(c.Request.Context(), session.NamespacePortal, sess.ID)
+	} else {
+		_ = h.sessionMgr.MarkLoginFederated(c.Request.Context(), session.NamespacePortal, sess.ID)
 	}
 
 	// Stamp last-login. External logins bypass the password engine (the only
@@ -874,7 +930,7 @@ func (h *PortalHandler) verifyMFA(c *gin.Context) {
 		response.InternalError(c, "external mfa verify not configured")
 		return
 	}
-	p, err := h.svc.PeekPendingMFA(c.Request.Context(), req.Token)
+	p, err := h.peekMFA(c, req.Token)
 	if err != nil {
 		response.BadRequest(c, errcode.NumInputRejected, "mfa session expired, restart login")
 		return
@@ -896,7 +952,23 @@ func (h *PortalHandler) verifyMFA(c *gin.Context) {
 		h.respondMFAError(c, err)
 		return
 	}
-	h.svc.ConsumePendingMFA(ctx, req.Token)
+	h.completeMFA(c, req.Token, p)
+}
+
+// completeMFA finishes a parked federated login once its second factor
+// verified: one proof, one session. The token is spent first and decides the
+// winner when two proofs verified at the same moment.
+func (h *PortalHandler) completeMFA(c *gin.Context, token string, p *PendingMFA) {
+	won, err := h.svc.ConsumePendingMFA(c.Request.Context(), token)
+	if err != nil {
+		response.InternalError(c, "external mfa verify failed", err)
+		return
+	}
+	if !won {
+		response.BadRequest(c, errcode.NumInputRejected, "mfa session expired, restart login")
+		return
+	}
+	h.clearPendingCookie(c, pendingMFACookie)
 	response.OK(c, gin.H{
 		"redirect": h.mintExternalSessions(c, p.UserID, p.TenantID, p.Provider, p.Username, p.FinalURL, true),
 	})
@@ -927,6 +999,8 @@ func (h *PortalHandler) respondMFAError(c *gin.Context, err error) {
 		// and the portal security handler already use — reusing a generic code
 		// here would have left this one message in English.
 		response.BadRequest(c, errcode.NumTOTPCodeReused, "totp code already used, wait for the next one")
+	case errors.Is(err, mfaerr.ErrPasskeyUnavailable):
+		response.Forbidden(c, errcode.NumPasskeyUnavailable, "passkeys are not available here")
 	case errors.Is(err, mfaerr.ErrNotConfigured):
 		// A wiring fault, not the user's mistake.
 		h.logger.Error("external portal mfa verify: verifier not configured", zap.Error(err))

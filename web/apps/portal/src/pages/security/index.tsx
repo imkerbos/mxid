@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { motion } from 'framer-motion'
 import QRCode from 'qrcode'
-import { portalApi, externalIdpApi, formatDate, cn, parseUserAgent, useTranslation } from '@mxid/shared'
+import { portalApi, externalIdpApi, passkeyApi, formatDate, cn, parseUserAgent, useTranslation, factorErrorMessage, PasskeysSection } from '@mxid/shared'
 import { Field, Button, ConfirmDialog } from '@mxid/shared/ui'
 import { toast, extractMessage } from '@mxid/shared/ui/toast'
 import type { MFAInfo, SessionInfo, FormFillExtToken, IdentityInfo, PublicIDP } from '@mxid/shared'
@@ -83,6 +83,7 @@ export default function SecurityPage() {
       <div className="space-y-6">
         <ChangePasswordSection />
         <MFASection />
+        <PasskeysSection api={passkeyApi.portal} />
         <IdentitiesSection />
         <SessionsSection />
         <ConnectedExtensionsSection />
@@ -170,7 +171,9 @@ function ChangePasswordSection() {
       setConfirmPwd('')
       setTotpCode('')
     } catch (err: unknown) {
-      setMsg({ type: 'err', text: extractMessage(err, t('account.pwd.changeFailed')) })
+      // step_up_required gets here only once the prompt was dismissed: the
+      // client shows it and retries on its own.
+      setMsg({ type: 'err', text: factorErrorMessage(err, t, t('account.pwd.changeFailed')) })
     } finally {
       setSaving(false)
     }
@@ -330,8 +333,7 @@ function MFASection() {
       toast.success(t('account.mfa.disabled'))
       fetchMFA()
     } catch (err) {
-      const msg = extractMessage(err, t('common.failed'))
-      toast.error(t('account.mfa.disableFailed'), msg)
+      toast.error(t('account.mfa.disableFailed'), factorErrorMessage(err, t, t('common.failed')))
     }
   }
 
@@ -476,7 +478,7 @@ function EnrollTOTPModal({
           // QR render failed — fall back to manual entry. Not fatal.
         }
       })
-      .catch((e: Error) => alive && setErr(e.message || t('common.failed')))
+      .catch((e: Error) => alive && setErr(factorErrorMessage(e, t, t('common.failed'))))
       .finally(() => alive && setLoading(false))
     return () => {
       alive = false
@@ -492,8 +494,7 @@ function EnrollTOTPModal({
       toast.success(t('account.mfa.enabled'), t('account.mfa.enabledHint'))
       onSuccess()
     } catch (e) {
-      const msg = extractMessage(e, t('common.failed'))
-      toast.error(t('login.invalidCaptcha'), msg)
+      toast.error(t('account.mfa.verifyFailed'), factorErrorMessage(e, t, t('common.failed')))
     } finally {
       setVerifying(false)
     }

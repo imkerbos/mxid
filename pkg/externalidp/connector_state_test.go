@@ -64,11 +64,11 @@ func TestConnectorState_RoundTripsThroughSingleUseEntry(t *testing.T) {
 	svc, mr := stateService(t, p)
 	ctx := context.Background()
 
-	authURL, err := svc.StartLogin(ctx, 42, "s", "https://rp.example.com/cb", "/apps")
+	started, err := svc.StartLogin(ctx, 42, "s", "https://rp.example.com/cb", "/apps")
 	if err != nil {
 		t.Fatalf("StartLogin: %v", err)
 	}
-	state := stateFromURL(t, authURL)
+	state := stateFromURL(t, started.AuthorizeURL)
 	keys := mr.Keys()
 	if len(keys) != 1 || keys[0] != statePrefix+state {
 		t.Fatalf("redis keys = %v, want exactly the one state entry", keys)
@@ -81,14 +81,14 @@ func TestConnectorState_RoundTripsThroughSingleUseEntry(t *testing.T) {
 		t.Fatalf("connector state not inside the state entry: %s", stored)
 	}
 
-	if _, _, _, _, err := svc.FinishLogin(ctx, state, "code"); err != nil {
+	if _, _, _, _, err := svc.FinishLogin(ctx, state, "code", started.BrowserSecret); err != nil {
 		t.Fatalf("FinishLogin: %v", err)
 	}
 	if p.gotState["nonce"] != "n-1" || p.gotState["pkce_verifier"] != "v-1" || len(p.gotState) != 2 {
 		t.Fatalf("Exchange got connector state %v", p.gotState)
 	}
 	p.called = false
-	if _, _, _, _, err := svc.FinishLogin(ctx, state, "code"); !errors.Is(err, ErrStateMismatch) {
+	if _, _, _, _, err := svc.FinishLogin(ctx, state, "code", started.BrowserSecret); !errors.Is(err, ErrStateMismatch) {
 		t.Fatalf("replayed state: err = %v, want ErrStateMismatch", err)
 	}
 	if p.called {
@@ -100,16 +100,16 @@ func TestConnectorState_EmptyForConnectorsThatReturnNone(t *testing.T) {
 	p := &stateProvider{}
 	svc, mr := stateService(t, p)
 	ctx := context.Background()
-	authURL, err := svc.StartLogin(ctx, 42, "s", "https://rp.example.com/cb", "/apps")
+	started, err := svc.StartLogin(ctx, 42, "s", "https://rp.example.com/cb", "/apps")
 	if err != nil {
 		t.Fatalf("StartLogin: %v", err)
 	}
-	state := stateFromURL(t, authURL)
+	state := stateFromURL(t, started.AuthorizeURL)
 	stored, _ := mr.Get(statePrefix + state)
 	if strings.Contains(stored, "connector_state") {
 		t.Fatalf("empty connector state was serialized: %s", stored)
 	}
-	if _, _, _, _, err := svc.FinishLogin(ctx, state, "code"); err != nil {
+	if _, _, _, _, err := svc.FinishLogin(ctx, state, "code", started.BrowserSecret); err != nil {
 		t.Fatalf("FinishLogin: %v", err)
 	}
 	if len(p.gotState) != 0 {
@@ -142,7 +142,7 @@ func TestStart_RedisFailureFailsStart(t *testing.T) {
 	svc, mr := stateService(t, &stateProvider{cs: map[string]string{"nonce": "n"}})
 	mr.Close()
 	if u, err := svc.StartLogin(context.Background(), 42, "s", "https://rp.example.com/cb", "/apps"); err == nil {
-		t.Fatalf("StartLogin succeeded with Redis down: %s", u)
+		t.Fatalf("StartLogin succeeded with Redis down: %+v", u)
 	}
 }
 
@@ -164,7 +164,7 @@ func consoleSlugRequest(t *testing.T, resolver IdentityResolver, gate ConsoleGat
 	r := gin.New()
 	r.GET("/callback", h.callback)
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=c", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=c", nil), state))
 	if w.Code != http.StatusFound {
 		t.Fatalf("want 302, got %d", w.Code)
 	}

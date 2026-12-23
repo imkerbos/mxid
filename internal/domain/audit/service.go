@@ -199,6 +199,7 @@ func (s *Service) SubscribeEvents() {
 	s.eventBus.Subscribe(event.SessionKicked, s.handleGenericEvent(event.SessionKicked))
 	s.eventBus.Subscribe(event.MFAEnabled, s.handleGenericEvent(event.MFAEnabled))
 	s.eventBus.Subscribe(event.MFADisabled, s.handleGenericEvent(event.MFADisabled))
+	s.eventBus.Subscribe(event.MFAUpdated, s.handleGenericEvent(event.MFAUpdated))
 
 	// OIDC token-lifecycle events. Persisted as generic audit rows so
 	// admins can trace per-RP issuance / refresh / reuse-detection / consent

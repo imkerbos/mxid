@@ -101,7 +101,7 @@ func TestPortalCallback_Login_ExternalUserDeleted_UsesStableSlug(t *testing.T) {
 	r.GET("/callback", h.callback)
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state))
 
 	if w.Code != http.StatusFound {
 		t.Fatalf("want 302, got %d (body=%s)", w.Code, w.Body.String())
@@ -147,7 +147,7 @@ func TestPortalCallback_Bind_ExternalIDTaken_UsesStableSlug(t *testing.T) {
 	r.GET("/callback", withActor(auditctx.Actor{ActorID: userID, TenantID: tenantID}), h.callback)
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state))
 
 	if w.Code != http.StatusFound {
 		t.Fatalf("want 302, got %d (body=%s)", w.Code, w.Body.String())
@@ -194,7 +194,7 @@ func TestPortalCallback_Bind_UnexpectedError_NeverLeaksRawText(t *testing.T) {
 	r.GET("/callback", withActor(auditctx.Actor{ActorID: userID, TenantID: tenantID}), h.callback)
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil))
+	r.ServeHTTP(w, ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state))
 
 	if w.Code != http.StatusFound {
 		t.Fatalf("want 302, got %d (body=%s)", w.Code, w.Body.String())

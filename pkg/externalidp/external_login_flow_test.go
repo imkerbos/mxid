@@ -72,6 +72,15 @@ func (s *stampSpy) stamp(_ context.Context, id int64, ip string) error {
 	return nil
 }
 
+// flowBrowserSecret is what start left in the browser of a seeded login.
+const flowBrowserSecret = "flow-browser-secret"
+
+// ownBrowser makes req come from the browser that started the seeded login.
+func ownBrowser(req *http.Request, state string) *http.Request {
+	req.AddCookie(&http.Cookie{Name: startCookieName(state), Value: flowBrowserSecret})
+	return req
+}
+
 // seedState writes a valid OAuth state entry into Redis so FinishLogin resolves
 // it to the seeded IdP/tenant. Returns the state token.
 func seedState(t *testing.T, rdb *redis.Client, idpID, tenantID int64, finalURL string) string {
@@ -82,6 +91,7 @@ func seedState(t *testing.T, rdb *redis.Client, idpID, tenantID int64, finalURL 
 		TenantID:       tenantID,
 		RedirectURI:    "http://backend.test/callback",
 		FinalReturnURL: finalURL,
+		BrowserHash:    browserHash(flowBrowserSecret),
 	})
 	if err != nil {
 		t.Fatalf("marshal state: %v", err)
@@ -139,7 +149,7 @@ func TestPortalCallback_StampsLastLogin(t *testing.T) {
 	r := gin.New()
 	r.GET("/callback", h.callback)
 
-	req := httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil)
+	req := ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
@@ -196,7 +206,7 @@ func TestConsoleCallback_StampsLastLogin(t *testing.T) {
 	r := gin.New()
 	r.GET("/callback", h.callback)
 
-	req := httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil)
+	req := ownBrowser(httptest.NewRequest(http.MethodGet, "/callback?state="+state+"&code=authcode", nil), state)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 

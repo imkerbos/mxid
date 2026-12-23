@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
   ArrowLeft,
+  Fingerprint,
   KeyRound,
   Loader2,
   Lock,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react'
 import {
   userApi,
+  passkeyApi,
   groupApi,
   orgApi,
   formatDate,
@@ -33,6 +35,7 @@ import type {
   User,
   UserDetail,
   UserMFA,
+  PasskeyView,
   UserIdentity,
   UserLoginRecord,
   UserSession,
@@ -752,6 +755,119 @@ function IdentitiesTab({ userID }: { userID: string }) {
 /* ─────────────────────────── MFA tab ────────────────────────────────── */
 
 function MFATab({ userID }: { userID: string }) {
+  // The factor list below only knows TOTP; without the passkey count it would
+  // tell an administrator that a passkey-only user has no MFA at all.
+  const [passkeyCount, setPasskeyCount] = useState(0)
+  return (
+    <div className="space-y-6">
+      <MFAFactors userID={userID} hasPasskeys={passkeyCount > 0} />
+      <UserPasskeys userID={userID} onCount={setPasskeyCount} />
+    </div>
+  )
+}
+
+// UserPasskeys lists the user's passkeys and lets an administrator delete one.
+// The delete is step-up-gated server-side like the factor delete above; the
+// shared client runs the step-up prompt and replays it.
+function UserPasskeys({ userID, onCount }: { userID: string; onCount: (n: number) => void }) {
+  const { t } = useTranslation()
+  const [items, setItems] = useState<PasskeyView[]>([])
+  const [loading, setLoading] = useState(true)
+  const [del, setDel] = useState<PasskeyView | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const list = (await passkeyApi.adminList(userID)) ?? []
+      setItems(list)
+      onCount(list.length)
+    } catch {
+      // A failed read shows the empty state; reads on this tab raise no toast.
+      setItems([])
+      onCount(0)
+    } finally {
+      setLoading(false)
+    }
+  }, [userID, onCount])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const confirmRemove = async () => {
+    const pk = del
+    if (!pk) return
+    setDel(null)
+    setRemoving(pk.id)
+    try {
+      await passkeyApi.adminRemove(userID, pk.id)
+      toast.success(t('common.deleteSuccess'))
+      await load()
+    } catch (e) {
+      toast.error(t('common.deleteFailed'), extractMessage(e))
+    } finally {
+      setRemoving(null)
+    }
+  }
+
+  return (
+    <div>
+      <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-ink">
+        <Fingerprint className="h-4 w-4 text-primary" />
+        {t('passkey.admin.title')}
+      </h3>
+      {loading ? (
+        <div className="py-8 text-center text-sm text-faint"><Loader2 className="mx-auto h-5 w-5 animate-spin" /></div>
+      ) : items.length === 0 ? (
+        <div className="py-6 text-center text-sm text-faint">{t('passkey.admin.empty')}</div>
+      ) : (
+        <div className="space-y-2">
+          {items.map((pk) => (
+            <div key={pk.id} className="flex items-center justify-between rounded-lg border border-border px-4 py-3 hover:bg-surface-muted">
+              <div className="flex min-w-0 items-center gap-3">
+                <Fingerprint className="h-5 w-5 shrink-0 text-emerald-500" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium text-ink">{pk.name}</span>
+                    <span className="rounded-full bg-surface-muted px-2 py-0.5 text-xs text-muted">
+                      {pk.backup_state ? t('passkey.synced') : t('passkey.deviceBound')}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-faint">
+                    {t('passkey.createdAt', { date: formatDate(pk.created_at) })}
+                    {' · '}
+                    {pk.last_used_at
+                      ? t('passkey.lastUsedAt', { date: formatDate(pk.last_used_at) })
+                      : t('passkey.neverUsed')}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setDel(pk)}
+                disabled={removing === pk.id}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-faint hover:bg-danger/10 hover:text-danger disabled:opacity-50"
+              >
+                {removing === pk.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                {t('users.detail.mfaTab.forceRemove')}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <ConfirmDialog
+        open={!!del}
+        title={t('passkey.admin.removeConfirm', { name: del?.name ?? '' })}
+        desc={t('passkey.admin.removeDesc')}
+        loading={removing === del?.id}
+        onConfirm={confirmRemove}
+        onCancel={() => setDel(null)}
+      />
+    </div>
+  )
+}
+
+function MFAFactors({ userID, hasPasskeys }: { userID: string; hasPasskeys: boolean }) {
   const { t } = useTranslation()
   const [items, setItems] = useState<UserMFA[]>([])
   const [loading, setLoading] = useState(true)
@@ -792,7 +908,11 @@ function MFATab({ userID }: { userID: string }) {
     return <div className="py-8 text-center text-sm text-faint"><Loader2 className="mx-auto h-5 w-5 animate-spin" /></div>
   }
   if (items.length === 0) {
-    return <div className="py-8 text-center text-sm text-faint">{t('users.detail.mfaTab.empty')}</div>
+    return (
+      <div className="py-8 text-center text-sm text-faint">
+        {t(hasPasskeys ? 'users.detail.mfaTab.emptyPasskeyOnly' : 'users.detail.mfaTab.empty')}
+      </div>
+    )
   }
   return (
     <div className="space-y-2">

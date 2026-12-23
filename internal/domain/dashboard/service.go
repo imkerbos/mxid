@@ -118,10 +118,14 @@ func (s *Service) fillCounts(ctx context.Context, tenantID int64, rangeStart tim
 	// over 100%, padding the numerator with people who cannot sign in at all.
 	// The metric answers "of the people who could log in, how many hold a
 	// second factor", so a locked or disabled account belongs on neither side.
-	if err := db.Table("mxid_user_mfa AS m").
-		Joins("JOIN mxid_user u ON u.id = m.user_id AND u.deleted_at IS NULL").
-		Where("u.tenant_id = ? AND u.status = ? AND m.verified = true", tenantID, statusActive).
-		Distinct("m.user_id").Count(&c.MFAEnrolled).Error; err != nil {
+	//
+	// A passkey is a second factor too, so a passkey-only user is covered. The
+	// passkey table carries its own tenant_id and is scoped by it as well.
+	if err := db.Table("mxid_user AS u").
+		Where("u.tenant_id = ? AND u.status = ? AND u.deleted_at IS NULL", tenantID, statusActive).
+		Where("(EXISTS (SELECT 1 FROM mxid_user_mfa m WHERE m.user_id = u.id AND m.verified = true) "+
+			"OR EXISTS (SELECT 1 FROM mxid_user_passkey p WHERE p.user_id = u.id AND p.tenant_id = ?))", tenantID).
+		Count(&c.MFAEnrolled).Error; err != nil {
 		return err
 	}
 	if c.UsersActive > 0 {

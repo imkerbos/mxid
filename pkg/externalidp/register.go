@@ -86,6 +86,7 @@ func initFeature(ic *registry.InitContext) error {
 		// Enforce MFA on federated login when policy requires it (all / admin_only).
 		MFAChallengeRequired: ic.MFAChallengeRequired,
 		VerifyStepUpTOTP:     ic.VerifyStepUpTOTP,
+		FederatedPasskey:     ic.FederatedPasskey,
 		// Identity rebind: link a bind round-trip's result to the
 		// already-authenticated caller, gated on the same sudo window as console.
 		BindIdentity: ic.BindIdentity,

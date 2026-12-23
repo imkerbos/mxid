@@ -35,6 +35,10 @@ var (
 	// code-was-wrong message: the next attempt fails no matter what the user
 	// types, so "try again" is actively misleading advice.
 	ErrRateLimited = errors.New("too many MFA verification attempts; account temporarily locked")
+
+	// ErrPasskeyUnavailable — passkeys cannot be used on this surface (no
+	// relying party resolves) or the passkey domain is not wired.
+	ErrPasskeyUnavailable = errors.New("passkeys are not available here")
 )
 
 // RetryAfterer is implemented by a rate-limit error that knows how long its

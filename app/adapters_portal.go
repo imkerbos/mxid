@@ -24,6 +24,7 @@ import (
 	"github.com/imkerbos/mxid/pkg/event"
 	"github.com/imkerbos/mxid/pkg/session"
 	"github.com/imkerbos/mxid/pkg/snowflake"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -607,10 +608,13 @@ func (a *portalAppQuerierAdapter) AppName(ctx context.Context, appID int64) (str
 
 /* ─────────── Session ─────────── */
 
-type portalSessionQuerierAdapter struct{ sessionMgr *session.Manager }
+type portalSessionQuerierAdapter struct {
+	sessionMgr *session.Manager
+	logger     *zap.Logger
+}
 
-func buildPortalSessionQuerier(mgr *session.Manager) portal.SessionQuerier {
-	return &portalSessionQuerierAdapter{sessionMgr: mgr}
+func buildPortalSessionQuerier(mgr *session.Manager, logger *zap.Logger) portal.SessionQuerier {
+	return &portalSessionQuerierAdapter{sessionMgr: mgr, logger: logger}
 }
 
 func (a *portalSessionQuerierAdapter) ListSessions(ctx context.Context, namespace string, userID int64) ([]*portal.SessionInfo, error) {
@@ -658,7 +662,13 @@ func (a *portalSessionQuerierAdapter) MarkStepUpFresh(ctx context.Context, names
 	return a.sessionMgr.MarkMFAVerified(ctx, namespace, sessionID)
 }
 
-func (a *portalSessionQuerierAdapter) StepUpFreshWithin(ctx context.Context, namespace, sessionID string, window time.Duration) bool {
+func (a *portalSessionQuerierAdapter) ClearStepUpOfOthers(ctx context.Context, userID int64, keepSessionID string) {
+	if err := a.sessionMgr.ClearStepUpOfOthers(ctx, userID, keepSessionID); err != nil {
+		a.logger.Warn("clear step-up of other sessions failed", zap.Int64("user_id", userID), zap.Error(err))
+	}
+}
+
+func (a *portalSessionQuerierAdapter) StepUpFreshWithin(ctx context.Context, namespace, sessionID string, window time.Duration, hasFactor bool) bool {
 	if sessionID == "" {
 		return false
 	}
@@ -666,7 +676,15 @@ func (a *portalSessionQuerierAdapter) StepUpFreshWithin(ctx context.Context, nam
 	if err != nil || sess == nil {
 		return false
 	}
-	return sess.StepUpFresh(time.Now(), window)
+	return sess.StepUpFresh(time.Now(), window, hasFactor)
+}
+
+func (a *portalSessionQuerierAdapter) LoginProofFreshWithin(ctx context.Context, namespace, sessionID string, window time.Duration) bool {
+	if sessionID == "" {
+		return false
+	}
+	sess, err := a.sessionMgr.Get(ctx, namespace, sessionID)
+	return err == nil && sess != nil && sess.LoginProofFresh(time.Now(), window)
 }
 
 /* ─────────── MFA ─────────── */
@@ -689,8 +707,12 @@ func (a *portalMFAQuerierAdapter) ListMFA(ctx context.Context, userID int64) ([]
 	return result, nil
 }
 
-func (a *portalMFAQuerierAdapter) SetupTOTP(ctx context.Context, userID int64) (string, string, error) {
-	return a.userModule.Service.SetupTOTP(ctx, userID)
+func (a *portalMFAQuerierAdapter) SetupTOTP(ctx context.Context, userID int64, sessionID string) (string, string, error) {
+	return a.userModule.Service.SetupTOTP(ctx, userID, sessionID)
+}
+
+func (a *portalMFAQuerierAdapter) ActivateTOTP(ctx context.Context, userID int64, sessionID, code string) error {
+	return a.userModule.Service.ActivateTOTP(ctx, userID, sessionID, code)
 }
 
 func (a *portalMFAQuerierAdapter) VerifyTOTP(ctx context.Context, userID int64, code string) error {
