@@ -87,7 +87,7 @@ func newLocalLogin(t *testing.T) *localLogin {
 	auth.RegisterPortalRoutes(r.Group("/portal"))
 	auth.RegisterConsoleRoutes(r.Group("/console"))
 	public := r.Group("/api/v1/portal-public")
-	users := buildPortalUserQuerier(x.module)
+	users := buildPortalUserQuerier(x.module, zap.NewNop())
 	portal.RegisterSMSOTPRoutes(public, portal.NewSMSOTPHandler(portal.SMSOTPHandlerOpts{
 		Redis: x.rdb, Users: users, Logger: zap.NewNop(), SessionMgr: x.sessions,
 		RequireActive: engine.RequireActiveAccount, DefaultTID: extTenant, DevFallback: true,

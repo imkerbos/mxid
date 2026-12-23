@@ -185,7 +185,8 @@ func (h *PasswordResetHandler) forgot(c *gin.Context) {
 	smtpOK := false
 	if h.mailer != nil {
 		var displayName, username string
-		if u, err := h.users.GetByID(c.Request.Context(), userID); err == nil {
+		u, err := h.users.GetByID(c.Request.Context(), userID)
+		if err == nil {
 			displayName = u.DisplayName
 			username = u.Username
 			if displayName == "" {
@@ -196,7 +197,12 @@ func (h *PasswordResetHandler) forgot(c *gin.Context) {
 		// who'd rather hand-type) work; templates pick {{.Link}} or
 		// {{.Code}} as appropriate.
 		code := token[:8]
-		if err := h.mailer.SendPasswordResetEmail(c.Request.Context(), tenantID, email, displayName, username, link, code); err == nil {
+		if err == nil {
+			// The lookup ignores case, so mail the address on file rather than
+			// the one typed into this public form.
+			err = h.mailer.SendPasswordResetEmail(c.Request.Context(), tenantID, u.Email, displayName, username, link, code)
+		}
+		if err == nil {
 			smtpOK = true
 		} else {
 			h.logger.Warn("password reset email send failed, falling back to dev_link",

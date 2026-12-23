@@ -314,10 +314,10 @@ func (s *Service) Create(ctx context.Context, tenantID int64, req *CreateUserReq
 
 	// Check email uniqueness if provided
 	if req.Email != nil && *req.Email != "" {
-		if _, err := s.repo.GetByEmail(ctx, tenantID, *req.Email); err == nil {
+		if taken, err := EmailTaken(ctx, s.repo, tenantID, *req.Email, 0); err != nil {
+			return nil, err
+		} else if taken {
 			return nil, ErrEmailExists
-		} else if !dberr.IsNotFound(err) {
-			return nil, fmt.Errorf("check email: %w", err)
 		}
 	}
 
@@ -430,10 +430,10 @@ func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *Upd
 	// Check email uniqueness if changed
 	if req.Email != nil && *req.Email != "" {
 		if user.Email == nil || *user.Email != *req.Email {
-			if _, err := s.repo.GetByEmail(ctx, tenantID, *req.Email); err == nil {
+			if taken, err := EmailTaken(ctx, s.repo, tenantID, *req.Email, id); err != nil {
+				return nil, err
+			} else if taken {
 				return nil, ErrEmailExists
-			} else if !dberr.IsNotFound(err) {
-				return nil, fmt.Errorf("check email: %w", err)
 			}
 		}
 		user.Email = req.Email
@@ -511,6 +511,21 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 // is a separate, separately-audited decision made per binding on the user
 // detail page (see RestoreIdentity).
 func (s *Service) RestoreUser(ctx context.Context, id int64) error {
+	// The address may have gone to somebody else since the delete.
+	u, err := s.repo.GetAnyByID(ctx, id)
+	if err != nil {
+		if dberr.IsNotFound(err) {
+			return ErrUserNotFound
+		}
+		return fmt.Errorf("get user: %w", err)
+	}
+	if u.Email != nil && *u.Email != "" {
+		if taken, err := EmailTaken(ctx, s.repo, u.TenantID, *u.Email, id); err != nil {
+			return err
+		} else if taken {
+			return ErrEmailExists
+		}
+	}
 	if err := s.repo.RestoreUser(ctx, id); err != nil {
 		if dberr.IsNotFound(err) {
 			return ErrUserNotFound

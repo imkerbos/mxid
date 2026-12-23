@@ -305,7 +305,7 @@ func (s *Service) ResolveExternalLogin(ctx context.Context, in *ExternalLoginInp
 	}
 	if in.Email != "" {
 		// Only set email if not already used; otherwise leave blank.
-		if _, err := s.repo.GetByEmail(ctx, in.TenantID, in.Email); err != nil && dberr.IsNotFound(err) {
+		if taken, err := EmailTaken(ctx, s.repo, in.TenantID, in.Email, 0); err == nil && !taken {
 			e := in.Email
 			user.Email = &e
 		}
@@ -394,8 +394,8 @@ func (s *Service) ResolveExternalLogin(ctx context.Context, in *ExternalLoginInp
 func (s *Service) refuseContactOfBlockedAccount(ctx context.Context, in *ExternalLoginInput) error {
 	var holders []*User
 	if in.Email != "" {
-		// Every match, in any case: email uniqueness is case-sensitive, so
-		// several accounts can hold one address and any of them may be blocked.
+		// Every match: accounts older than the case-insensitive uniqueness
+		// check may share one address, and any of them may be blocked.
 		found, err := s.repo.FindByEmailFold(ctx, in.TenantID, in.Email, -1)
 		if err != nil {
 			return fmt.Errorf("check email holder: %w", err)

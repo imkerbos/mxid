@@ -43,6 +43,9 @@ type Repository interface {
 	// deleted would be false).
 	GetAnyByID(ctx context.Context, id int64) (*User, error)
 	GetByUsername(ctx context.Context, tenantID int64, username string) (*User, error)
+	// GetByEmail ignores case. It returns *AmbiguousEmailError, never a pick,
+	// when several live users hold the address. To ask whether an address is
+	// free, use EmailTaken.
 	GetByEmail(ctx context.Context, tenantID int64, email string) (*User, error)
 	// FindByUsernameFold returns the live users in the tenant whose username
 	// matches case-insensitively, capped at limit. Distinct from
@@ -52,8 +55,7 @@ type Repository interface {
 	// that ambiguity rather than silently act on whichever row sorted first.
 	FindByUsernameFold(ctx context.Context, tenantID int64, username string, limit int) ([]*User, error)
 	// FindByEmailFold returns the live users in the tenant whose email matches
-	// case-insensitively, capped at limit (-1 for all). The unique index is on
-	// the raw value, so GetByEmail misses an address stored in another case.
+	// case-insensitively, capped at limit (-1 for all).
 	FindByEmailFold(ctx context.Context, tenantID int64, email string, limit int) ([]*User, error)
 	GetByPhone(ctx context.Context, tenantID int64, phone string) (*User, error)
 	Update(ctx context.Context, user *User) error

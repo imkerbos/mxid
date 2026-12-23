@@ -356,7 +356,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 			return toUserAuth(u), nil
 		},
 		func(ctx context.Context, tenantID int64, email string) (*authn.UserAuth, error) {
-			u, err := userModule.Repo.GetByEmail(ctx, tenantID, email)
+			u, err := accountByEmail(ctx, userModule.Repo, a.Logger, tenantID, email)
 			if err != nil {
 				return nil, err
 			}
@@ -1658,7 +1658,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	}
 
 	// 8. Register portal gateway (user-facing API)
-	portalUserQ := buildPortalUserQuerier(userModule)
+	portalUserQ := buildPortalUserQuerier(userModule, a.Logger)
 	portalAppQ := buildPortalAppQuerier(a, appModule, issuer, accessSvc)
 	portalSessQ := buildPortalSessionQuerier(sessionMgr)
 	portalMFAQ := buildPortalMFAQuerier(userModule)

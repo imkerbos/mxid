@@ -240,24 +240,39 @@ func (r *gormRepository) GetByUsername(ctx context.Context, tenantID int64, user
 	return &user, nil
 }
 
-// GetByEmail finds a user by tenant and email.
+// ambiguousEmailCap bounds how many colliding users one lookup loads.
+const ambiguousEmailCap = 10
+
+// GetByEmail finds a user by tenant and email, WITHOUT regard to case.
+//
+// Several matches are refused rather than resolved to the first row: callers
+// sign in or mail a credential to whoever this returns.
+//
+// The unique index is on the raw value, so rows differing only by case can
+// exist: from before the pre-checks ignored case, or from two writes racing.
 func (r *gormRepository) GetByEmail(ctx context.Context, tenantID int64, email string) (*User, error) {
-	var user User
-	err := r.db.WithContext(ctx).
-		Where("tenant_id = ? AND email = ?", tenantID, email).
-		First(&user).Error
+	users, err := r.FindByEmailFold(ctx, tenantID, email, ambiguousEmailCap)
 	if err != nil {
 		return nil, fmt.Errorf("get user by email: %w", err)
 	}
-	return &user, nil
+	switch len(users) {
+	case 0:
+		return nil, fmt.Errorf("get user by email: %w", gorm.ErrRecordNotFound)
+	case 1:
+		return users[0], nil
+	}
+	ids := make([]int64, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	return nil, fmt.Errorf("get user by email: %w", &AmbiguousEmailError{UserIDs: ids})
 }
 
 // FindByEmailFold finds live users by case-insensitive email, capped at limit.
 //
-// lower(email) cannot use the plain index on email, which is fine at this
-// scale and deliberate: the alternative is an expression index that every
-// other email lookup would have to agree to use. The cap exists so the caller
-// pays for at most "is it ambiguous?" rather than for every duplicate.
+// lower(email) cannot use the email part of the plain index, which is fine at
+// this scale. The cap exists so the caller pays for at most "is it ambiguous?"
+// rather than for every duplicate.
 func (r *gormRepository) FindByEmailFold(ctx context.Context, tenantID int64, email string, limit int) ([]*User, error) {
 	var users []*User
 	err := r.db.WithContext(ctx).

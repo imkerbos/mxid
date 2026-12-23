@@ -193,14 +193,20 @@ func (h *MagicLinkHandler) send(c *gin.Context) {
 	smtpOK := false
 	if h.mailer != nil {
 		var displayName, username string
-		if u, err := h.users.GetByID(c.Request.Context(), userID); err == nil {
+		u, err := h.users.GetByID(c.Request.Context(), userID)
+		if err == nil {
 			displayName = u.DisplayName
 			username = u.Username
 			if displayName == "" {
 				displayName = username
 			}
 		}
-		if err := h.mailer.SendMagicLinkEmail(c.Request.Context(), tenantID, email, displayName, username, link); err == nil {
+		if err == nil {
+			// The lookup ignores case, so mail the address on file rather than
+			// the one typed into this public form.
+			err = h.mailer.SendMagicLinkEmail(c.Request.Context(), tenantID, u.Email, displayName, username, link)
+		}
+		if err == nil {
 			smtpOK = true
 		} else {
 			h.logger.Warn("magic link mail send failed, falling back to dev_link",

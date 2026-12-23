@@ -32,10 +32,25 @@ import (
 
 type portalUserQuerierAdapter struct {
 	userModule *user.Module
+	logger     *zap.Logger
 }
 
-func buildPortalUserQuerier(m *user.Module) portal.UserQuerier {
-	return &portalUserQuerierAdapter{userModule: m}
+func buildPortalUserQuerier(m *user.Module, logger *zap.Logger) portal.UserQuerier {
+	return &portalUserQuerierAdapter{userModule: m, logger: logger}
+}
+
+// accountByEmail finds the account an address signs in to or receives a
+// credential for. An address several accounts hold identifies none of them: the
+// caller sees "no such account" and the log names the accounts, by id only.
+func accountByEmail(ctx context.Context, repo user.Repository, logger *zap.Logger, tenantID int64, email string) (*user.User, error) {
+	u, err := repo.GetByEmail(ctx, tenantID, email)
+	var ambiguous *user.AmbiguousEmailError
+	if errors.As(err, &ambiguous) {
+		logger.Warn("email lookup refused: several accounts hold the address",
+			zap.Int64s("user_ids", ambiguous.UserIDs))
+		return nil, gorm.ErrRecordNotFound
+	}
+	return u, err
 }
 
 func (a *portalUserQuerierAdapter) GetByID(ctx context.Context, userID int64) (*portal.UserInfo, error) {
@@ -110,10 +125,10 @@ func (a *portalUserQuerierAdapter) UpdateProfile(ctx context.Context, userID int
 	}
 	emailChanged := !equalStringPtr(u.Email, newEmail)
 	if emailChanged && newEmail != nil {
-		if _, err := a.userModule.Repo.GetByEmail(ctx, u.TenantID, *newEmail); err == nil {
+		if taken, err := user.EmailTaken(ctx, a.userModule.Repo, u.TenantID, *newEmail, userID); err != nil {
+			return err
+		} else if taken {
 			return user.ErrEmailExists
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return fmt.Errorf("check email: %w", err)
 		}
 	}
 	u.Email = newEmail
@@ -185,7 +200,7 @@ func (a *portalUserQuerierAdapter) SetInitialPassword(ctx context.Context, userI
 // other than not-found bubble up; not-found returns (0, nil) so the handler
 // can keep the response timing identical between hit and miss.
 func (a *portalUserQuerierAdapter) LookupByEmail(ctx context.Context, tenantID int64, email string) (int64, error) {
-	u, err := a.userModule.Repo.GetByEmail(ctx, tenantID, email)
+	u, err := accountByEmail(ctx, a.userModule.Repo, a.logger, tenantID, email)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return 0, nil
