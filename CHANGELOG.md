@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.18.6] — 2026-12-24
+
+### Fixed
+
+- Signing out through CAS or SAML left the browser on a page of raw JSON when
+  the sign-out link carried no return address (`service` or `RelayState`), or
+  one the app does not have registered. It now opens the portal instead.
+  Registered return addresses are still followed as before.
+- E-mail addresses no longer depend on upper or lower case. An account stored
+  as `Alice@Example.com` never received a magic link or password-reset mail and
+  could not sign in as `alice@example.com`, while a second account could take the
+  same address in another case. Sign-in and mailed links now find the account in
+  any case and write to the address on file. Creating, editing or restoring a
+  user, changing one's own address and automatic account creation all treat a
+  case variant as taken. An address that several existing accounts share in
+  different cases now signs in to none of them and receives no links until only
+  one keeps it; signing in by username still works.
+
 ## [1.18.5] — 2026-12-23
 
 ### Security
@@ -32,19 +50,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The portal app list left apps out when the catalogue held more than 100, and
   its sidebar counts could disagree with it. Both now come from the same set:
   every enabled app the user may open, up to the 1,000 newest.
-- Signing out through CAS or SAML left the browser on a page of raw JSON when
-  the sign-out link carried no return address (`service` or `RelayState`), or
-  one the app does not have registered. It now opens the portal instead.
-  Registered return addresses are still followed as before.
-- E-mail addresses no longer depend on upper or lower case. An account stored
-  as `Alice@Example.com` never received a magic link or password-reset mail and
-  could not sign in as `alice@example.com`, while a second account could take the
-  same address in another case. Sign-in and mailed links now find the account in
-  any case and write to the address on file. Creating, editing or restoring a
-  user, changing one's own address and automatic account creation all treat a
-  case variant as taken. An address that several existing accounts share in
-  different cases now signs in to none of them and receives no links until only
-  one keeps it; signing in by username still works.
 
 ## [1.18.3] — 2026-12-23
 
@@ -2035,7 +2040,8 @@ Initial public preview. Two integrations verified end-to-end: **Grafana (OIDC)**
 - pnpm workspaces (`console` / `portal` / `shared`).
 - Tailwind v4 monorepo `@source` directive so shared package UI compiles into both SPAs.
 
-[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.5...HEAD
+[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.6...HEAD
+[1.18.6]: https://github.com/imkerbos/mxid/compare/v1.18.5...v1.18.6
 [1.18.5]: https://github.com/imkerbos/mxid/compare/v1.18.4...v1.18.5
 [1.18.4]: https://github.com/imkerbos/mxid/compare/v1.18.3...v1.18.4
 [1.18.3]: https://github.com/imkerbos/mxid/compare/v1.18.2...v1.18.3
