@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.18.3] — 2026-12-23
+
+### Changed
+
+- The embedded license verification key was replaced. Licenses issued before
+  this release stop verifying on upgrade, and the installation falls back to
+  Community features until a newly issued license is activated.
+  **Upgrade first, then activate the new license:** in this release and
+  earlier, submitting a license that fails verification overwrites the stored
+  one, so a new license pasted before the upgrade removes the working one.
+
 ## [1.18.2] — 2026-12-18
 
 ### Fixed
@@ -1985,7 +1996,8 @@ Initial public preview. Two integrations verified end-to-end: **Grafana (OIDC)**
 - pnpm workspaces (`console` / `portal` / `shared`).
 - Tailwind v4 monorepo `@source` directive so shared package UI compiles into both SPAs.
 
-[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.2...HEAD
+[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.3...HEAD
+[1.18.3]: https://github.com/imkerbos/mxid/compare/v1.18.2...v1.18.3
 [1.18.2]: https://github.com/imkerbos/mxid/compare/v1.18.1...v1.18.2
 [1.18.1]: https://github.com/imkerbos/mxid/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/imkerbos/mxid/compare/v1.17.1...v1.18.0

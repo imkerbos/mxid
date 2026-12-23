@@ -11,10 +11,9 @@ import (
 // operator to swap it would let them forge any license. The matching private
 // key is held offline by the vendor (see cmd/license-sign).
 //
-// DEV KEY — this is a development key pair generated for local testing. Before
-// any real release, generate the production vendor key in the private license
-// repo and replace this constant with its public half.
-const vendorPublicKeyB64 = "kDytldykOxFOttul68P706SGTkiiK23HKrnQ7EITBbo="
+// This is the vendor signing key with key id 2026-12. It replaced the original
+// key in v1.18.3; licenses signed by the previous key no longer verify.
+const vendorPublicKeyB64 = "qHepGKzkHYJJ8qxSigg8xqfpvKsRRlSIVCnUD6kVCO4="
 
 func publicKey() (ed25519.PublicKey, error) {
 	if vendorPublicKeyB64 == "" {
