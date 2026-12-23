@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.18.4] — 2026-12-23
+
 ### Security
 
 - CAS sign-in now enforces app access policies, as OIDC and SAML do, and so does
@@ -2008,7 +2010,8 @@ Initial public preview. Two integrations verified end-to-end: **Grafana (OIDC)**
 - pnpm workspaces (`console` / `portal` / `shared`).
 - Tailwind v4 monorepo `@source` directive so shared package UI compiles into both SPAs.
 
-[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.3...HEAD
+[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.4...HEAD
+[1.18.4]: https://github.com/imkerbos/mxid/compare/v1.18.3...v1.18.4
 [1.18.3]: https://github.com/imkerbos/mxid/compare/v1.18.2...v1.18.3
 [1.18.2]: https://github.com/imkerbos/mxid/compare/v1.18.1...v1.18.2
 [1.18.1]: https://github.com/imkerbos/mxid/compare/v1.18.0...v1.18.1
