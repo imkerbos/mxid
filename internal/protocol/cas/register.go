@@ -26,6 +26,7 @@ func Register(
 	sessRes resolver.SessionResolver,
 	tenantRes resolver.TenantResolver,
 	appRoles AppRoleResolver,
+	access AccessChecker,
 	logger *zap.Logger,
 ) *Module {
 	store := NewTicketStore(rdb)
@@ -33,6 +34,7 @@ func Register(
 	handler := NewHandler(issuer, portalURL, appRes, idRes, sessRes, tenantRes, store, serviceRegistry, logger)
 	handler.confirm = ssoflow.NewConfirmStore(rdb)
 	handler.appRoles = appRoles
+	handler.access = access
 	handler.RegisterRoutes(rg)
 	return &Module{
 		Handler:         handler,

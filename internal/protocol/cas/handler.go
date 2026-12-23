@@ -33,6 +33,13 @@ type AppRoleResolver interface {
 	ResolveAppRoles(ctx context.Context, userID, appID, tenantID int64) ([]string, error)
 }
 
+// AccessChecker reports whether a user may access an app under its access
+// policy (public/user/group/org/role allow+deny rules). Same contract as the
+// OIDC and SAML checkers, so one adapter serves all three.
+type AccessChecker interface {
+	CheckAppAccess(ctx context.Context, userID, appID, tenantID int64) (allowed bool, reason string, err error)
+}
+
 // Handler serves CAS protocol endpoints.
 type Handler struct {
 	issuer          string
@@ -45,6 +52,9 @@ type Handler struct {
 	store           *TicketStore
 	serviceRegistry *ServiceRegistry
 	logger          *zap.Logger
+	// access enforces the app-access policy before any ticket is minted. Set by
+	// Register. nil = every request is denied: a missing decision is not an allow.
+	access AccessChecker
 	// confirm mints/consumes the one-time SSO login-confirmation token. Set by
 	// Register. nil = confirmation feature off (every login is seamless).
 	confirm *ssoflow.ConfirmStore
@@ -113,6 +123,29 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	}
 }
 
+// appAccessAllowed reports whether the app-access policy lets the user into the
+// app. It fails closed: only an explicit allow is an allow, so a missing checker
+// or a failed lookup denies. The reason goes to the log and never to the
+// response, because it can name an internal policy subject.
+func (h *Handler) appAccessAllowed(ctx context.Context, app *resolver.AppConfig, userID, tenantID int64) bool {
+	if h.access == nil {
+		h.logger.Error("cas: app-access checker not wired, denying",
+			zap.String("app_code", app.Code), zap.Int64("user_id", userID))
+		return false
+	}
+	allowed, reason, err := h.access.CheckAppAccess(ctx, userID, app.ID, tenantID)
+	if err != nil {
+		h.logger.Error("cas: app-access check failed",
+			zap.String("app_code", app.Code), zap.Int64("user_id", userID), zap.Error(err))
+		return false
+	}
+	if !allowed {
+		h.logger.Warn("cas: access denied by policy",
+			zap.String("app_code", app.Code), zap.Int64("user_id", userID), zap.String("reason", reason))
+	}
+	return allowed
+}
+
 // login handles the CAS login endpoint.
 func (h *Handler) login(c *gin.Context) {
 	appCode := c.Param("app_code")
@@ -174,6 +207,16 @@ func (h *Handler) login(c *gin.Context) {
 		c.Redirect(http.StatusFound, service)
 		return
 	}
+
+	// Enforce the app-access policy for every login, portal-launched or not.
+	// Before the confirmation, so a denied user is neither asked to confirm nor
+	// has the one-time token spent; the answer stays on this origin rather than
+	// going back to the service.
+	if !h.appAccessAllowed(c.Request.Context(), app, ssoSess.UserID, ssoSess.TenantID) {
+		response.Error(c, http.StatusForbidden, errcode.NumAccessDenied, "access denied", "")
+		return
+	}
+
 	if c.Query("idp_initiated") != "1" && h.confirm != nil {
 		if !h.confirm.Consume(c.Request.Context(), c.Query("sso_confirm"), ssoSess.UserID, app.ID) {
 			h.redirectToConsent(c, app.ID, appCode, service)

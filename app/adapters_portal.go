@@ -24,6 +24,7 @@ import (
 	"github.com/imkerbos/mxid/pkg/event"
 	"github.com/imkerbos/mxid/pkg/session"
 	"github.com/imkerbos/mxid/pkg/snowflake"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -247,24 +248,44 @@ func buildPortalAppQuerier(a *bootstrap.App, m *app.Module, issuer string, acces
 	return &portalAppQuerierAdapter{app: a, idGen: a.IDGen, appModule: m, issuer: issuer, accessSvc: accessSvc}
 }
 
-func (a *portalAppQuerierAdapter) ListAuthorizedApps(ctx context.Context, userID, tenantID int64, q string) ([]*portal.AppInfo, error) {
-	q = strings.TrimSpace(q)
-	apps, _, err := a.appModule.Repo.List(ctx, tenantID, app.ListAppParams{Page: 1, PageSize: 100, Search: q})
-	if err != nil {
-		return nil, err
-	}
+// maxPortalApps bounds the apps one portal request loads: twice what the sidebar
+// counts used to load, well above what a person can browse as cards. Past it the
+// newest maxPortalApps are both listed and counted, and the cut is logged. The
+// API's q filters before the bound, so it still reaches the rest; the portal
+// page searches only what it was sent.
+const maxPortalApps = 1000
+
+// authorizedApps is the one set the card list and the sidebar counts are both
+// built from: apps the access policy allows the user, enabled, visible to the
+// tenant, matching q, newest first, at most maxPortalApps. Authorisation is
+// applied before the bound, so apps the user cannot open never use it up.
+func (a *portalAppQuerierAdapter) authorizedApps(ctx context.Context, userID, tenantID int64, q string) ([]*app.App, error) {
 	if a.accessSvc == nil {
 		return nil, errNoAppAccessService
 	}
-	allowed := map[int64]struct{}{}
-	{
-		ids, err := a.accessSvc.AppsForUser(ctx, userID, tenantID)
-		if err != nil {
-			return nil, fmt.Errorf("apps for user: %w", err)
+	ids, err := a.accessSvc.AppsForUser(ctx, userID, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("apps for user: %w", err)
+	}
+	// One row past the bound tells "exactly full" from "cut".
+	apps, err := a.appModule.Repo.ListEnabledByIDs(ctx, tenantID, ids, strings.TrimSpace(q), maxPortalApps+1)
+	if err != nil {
+		return nil, err
+	}
+	if len(apps) > maxPortalApps {
+		apps = apps[:maxPortalApps]
+		if a.app.Logger != nil {
+			a.app.Logger.Warn("portal app list truncated",
+				zap.Int64("user_id", userID), zap.Int64("tenant_id", tenantID), zap.Int("limit", maxPortalApps))
 		}
-		for _, id := range ids {
-			allowed[id] = struct{}{}
-		}
+	}
+	return apps, nil
+}
+
+func (a *portalAppQuerierAdapter) ListAuthorizedApps(ctx context.Context, userID, tenantID int64, q string) ([]*portal.AppInfo, error) {
+	apps, err := a.authorizedApps(ctx, userID, tenantID, q)
+	if err != nil {
+		return nil, err
 	}
 	// Pre-fetch group memberships for the candidate app set so we set
 	// AppInfo.GroupIDs in O(N) without N round-trips.
@@ -292,12 +313,6 @@ func (a *portalAppQuerierAdapter) ListAuthorizedApps(ctx context.Context, userID
 	}
 	result := make([]*portal.AppInfo, 0, len(apps))
 	for _, ap := range apps {
-		if ap.Status != app.StatusEnabled {
-			continue
-		}
-		if _, ok := allowed[ap.ID]; !ok {
-			continue
-		}
 		gids := groupsByApp[ap.ID]
 		gidStrs := make([]string, len(gids))
 		for i, gid := range gids {
@@ -334,39 +349,20 @@ func (a *portalAppQuerierAdapter) ListAuthorizedApps(ctx context.Context, userID
 // returned so the sidebar shape stays stable (frontend hides empty ones
 // if it wants — server stays declarative).
 func (a *portalAppQuerierAdapter) ListAuthorizedAppGroups(ctx context.Context, userID, tenantID int64) ([]*portal.AppGroupInfo, error) {
-	if a.accessSvc == nil {
-		return nil, errNoAppAccessService
+	// Count exactly the apps the card list renders. A rel row may point at a
+	// hard-deleted app (orphan rel whose FK cascade never fired), a disabled one
+	// or one the user cannot open; none of those may inflate the sidebar number.
+	apps, err := a.authorizedApps(ctx, userID, tenantID, "")
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[int64]struct{}, len(apps))
+	for _, ap := range apps {
+		listed[ap.ID] = struct{}{}
 	}
 	groups, err := a.appModule.Repo.ListGroups(ctx, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list groups: %w", err)
-	}
-	allowed := map[int64]struct{}{}
-	{
-		ids, err := a.accessSvc.AppsForUser(ctx, userID, tenantID)
-		if err != nil {
-			return nil, fmt.Errorf("apps for user: %w", err)
-		}
-		for _, id := range ids {
-			allowed[id] = struct{}{}
-		}
-	}
-	// Set of apps that actually surface in the card list: they exist AND are
-	// enabled. The count MUST be gated by this — otherwise a rel row pointing at
-	// a hard-deleted app (orphan rel whose FK cascade never fired) or a disabled
-	// app inflates the sidebar number past what the list renders. Mirrors the
-	// status filter in ListAuthorizedApps (status != StatusEnabled → skip).
-	liveEnabled := map[int64]struct{}{}
-	{
-		apps, _, err := a.appModule.Repo.List(ctx, tenantID, app.ListAppParams{Page: 1, PageSize: 500})
-		if err != nil {
-			return nil, fmt.Errorf("list apps for group count: %w", err)
-		}
-		for _, ap := range apps {
-			if ap.Status == app.StatusEnabled {
-				liveEnabled[ap.ID] = struct{}{}
-			}
-		}
 	}
 	// Pull group → app_ids in one shot.
 	type rel struct {
@@ -389,10 +385,7 @@ func (a *portalAppQuerierAdapter) ListAuthorizedAppGroups(ctx context.Context, u
 	}
 	countByGroup := map[int64]int{}
 	for _, r := range rels {
-		if _, ok := liveEnabled[r.AppID]; !ok {
-			continue // deleted (orphan rel) or disabled app — not shown, not counted
-		}
-		if _, ok := allowed[r.AppID]; !ok {
+		if _, ok := listed[r.AppID]; !ok {
 			continue
 		}
 		countByGroup[r.GroupID]++

@@ -1538,7 +1538,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	appModule.Service.SetTokenRevoker(oidcTokenRevoker)
 	samlSessionIdx := saml.NewSessionIndexStore(a.Redis)
 	samlModule := saml.Register(a.ProtocolGroup, issuer, a.Config.Server.PortalURL, appResolver, idResolver, sessResolver, tenantResolver, samlSessionIdx, appRolesAdapter, accessAdapter, a.Redis, a.Logger)
-	casModule := cas.Register(a.ProtocolGroup, issuer, a.Config.Server.PortalURL, a.Redis, appResolver, idResolver, sessResolver, tenantResolver, appRolesAdapter, a.Logger)
+	casModule := cas.Register(a.ProtocolGroup, issuer, a.Config.Server.PortalURL, a.Redis, appResolver, idResolver, sessResolver, tenantResolver, appRolesAdapter, accessAdapter, a.Logger)
 
 	// Global Single-Logout: when a user logs out of the portal/console, fan SLO
 	// out to every downstream SP they're signed into so no SP session survives

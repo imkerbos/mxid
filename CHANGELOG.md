@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- CAS sign-in now enforces app access policies, as OIDC and SAML do, and so does
+  issuing CAS proxy tickets. **Upgrade note:** a CAS app with no access policy
+  is now denied to everyone — add a policy before upgrading.
+
+### Fixed
+
+- The portal app list left apps out when the catalogue held more than 100, and
+  its sidebar counts could disagree with it. Both now come from the same set:
+  every enabled app the user may open, up to the 1,000 newest.
+
 ## [1.18.3] — 2026-12-23
 
 ### Changed

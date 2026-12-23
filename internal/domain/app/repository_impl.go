@@ -427,3 +427,24 @@ func (r *gormRepository) DeleteCert(ctx context.Context, id int64) error {
 	}
 	return nil
 }
+
+// ListEnabledByIDs loads the enabled apps among ids, with List's tenant/shared
+// visibility and search. The id tie-break keeps the cut at limit deterministic
+// for apps created in the same instant (bulk imports).
+func (r *gormRepository) ListEnabledByIDs(ctx context.Context, tenantID int64, ids []int64, search string, limit int) ([]*App, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	enabled := StatusEnabled
+	var apps []*App
+	if err := r.db.WithContext(ctx).Model(&App{}).
+		Where("tenant_id = ? OR scope = ?", tenantID, ScopeShared).
+		Where("id IN ?", ids).
+		Scopes(appSearchScope(search), appStatusScope(&enabled)).
+		Order("created_at DESC, id DESC").
+		Limit(limit).
+		Find(&apps).Error; err != nil {
+		return nil, fmt.Errorf("list enabled apps by ids: %w", err)
+	}
+	return apps, nil
+}
