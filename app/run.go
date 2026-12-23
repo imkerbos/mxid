@@ -1729,6 +1729,8 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		CookieSecure: a.Config.Session.CookieSecure,
 		DevFallback:  devFallback,
 		Limiter:      smsLoginLimiter,
+
+		RequireActive: authnModule.Engine.RequireActiveAccount,
 	}))
 
 	// Public magic-link routes. Gated by LoginMethods.EmailMagicLink — the
@@ -1754,6 +1756,8 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		CookieSecure: a.Config.Session.CookieSecure,
 		DevFallback:  devFallback,
 		Limiter:      magicLinkLimiter,
+
+		RequireActive: authnModule.Engine.RequireActiveAccount,
 	}))
 
 	// 9. Mount /security on BOTH portal and console groups so the rate

@@ -7,8 +7,8 @@
 //	       configured SMS provider. Always returns 200 (no enumeration).
 //
 //	POST /api/v1/portal-public/auth/sms/login  {phone, code, tenant?}
-//	     → consume the code, create a portal session, return the user
-//	       payload + set the session cookie.
+//	     → consume the code, refuse a locked or disabled account, create a
+//	       portal session, return the user payload + set the session cookie.
 //
 // Gated by LoginMethods.SMSOTP. Disabled → 403 on /send.
 package portal
@@ -57,6 +57,7 @@ type SMSEnabledChecker func(ctx context.Context) bool
 type SMSOTPHandler struct {
 	rdb        *redis.Client
 	users      UserQuerier
+	active     AccountCheck
 	logger     *zap.Logger
 	smsSvc     *sms.Service
 	sessionMgr *session.Manager
@@ -92,12 +93,15 @@ type SMSOTPHandlerOpts struct {
 	// Limiter is the per-phone brute-force cap on /auth/sms/login. nil
 	// disables the cap (legacy behaviour).
 	Limiter *ratelimit.Limiter
+	// RequireActive refuses accounts that may not sign in. nil refuses all.
+	RequireActive AccountCheck
 }
 
 func NewSMSOTPHandler(o SMSOTPHandlerOpts) *SMSOTPHandler {
 	return &SMSOTPHandler{
 		rdb:         o.Redis,
 		users:       o.Users,
+		active:      o.RequireActive,
 		logger:      o.Logger,
 		smsSvc:      o.SMS,
 		sessionMgr:  o.SessionMgr,
@@ -273,6 +277,13 @@ func (h *SMSOTPHandler) login(c *gin.Context) {
 	// Correct code — clear the phone's failure budget.
 	h.limiter.Reset(c.Request.Context(), "phone:"+phone)
 
+	// Only now, with the code spent: the reply says what state the account is
+	// in, so it is for whoever holds the phone, and once per code.
+	if err := h.active.check(c, tenantID, userID, "sms_otp"); err != nil {
+		respondAccountRefused(c, err)
+		return
+	}
+
 	user, err := h.users.GetByID(c.Request.Context(), userID)
 	if err != nil {
 		response.InternalError(c, "failed to read user", err)
@@ -329,8 +340,11 @@ func (h *SMSOTPHandler) consumeCode(ctx context.Context, phone, code string) (in
 		// Otherwise one fat-fingered keystroke would force a resend.
 		return 0, errSMSCodeInvalid
 	}
-	// Correct — clear so it can't be reused.
-	_ = h.rdb.Del(ctx, key).Err()
+	// Correct — clear so it can't be reused. A code that would stay usable is
+	// not accepted.
+	if err := h.rdb.Del(ctx, key).Err(); err != nil {
+		return 0, fmt.Errorf("clear code: %w", err)
+	}
 	return userID, nil
 }
 

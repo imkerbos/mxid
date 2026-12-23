@@ -548,6 +548,11 @@ func (e *Engine) VerifyMFAChallenge(ctx context.Context, challenge, code string)
 		ClientIP:  payload.ClientIP,
 		UserAgent: payload.UserAgent,
 	}
+	// The password step read the status when it issued the challenge, and the
+	// account can be locked or disabled while the challenge waits.
+	if err := e.RequireActiveAccount(ctx, payload.UserID, authReq, "mfa"); err != nil {
+		return nil, err
+	}
 	result := &AuthResult{
 		UserID:      payload.UserID,
 		Username:    payload.Username,
@@ -981,11 +986,12 @@ func (e *Engine) publishLoginEvent(ctx context.Context, result *AuthResult, req 
 	}
 }
 
-// RequireActiveAccount refuses a sign-in that Login did not authenticate (an
-// external identity provider's) unless the account may sign in, by the rule
-// password sign-in uses. It reads the status afresh and an unreadable one is a
-// refusal. A refused account is recorded as Login records it: a login.failed
-// event and a login record, both with the reason.
+// RequireActiveAccount refuses a sign-in that Login did not just authenticate
+// (external identity provider, SMS code, magic link, MFA second step) unless
+// the account may sign in, by the rule password sign-in uses. It reads the
+// status afresh and an unreadable one is a refusal. A refused account is
+// recorded as Login records it: a login.failed event and a login record, both
+// with the reason.
 func (e *Engine) RequireActiveAccount(ctx context.Context, userID int64, req *AuthRequest, stage string) error {
 	u, err := e.userRepo.GetByID(ctx, userID)
 	if err != nil {

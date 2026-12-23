@@ -8,8 +8,8 @@
 //	       whether the email exists (no enumeration).
 //
 //	GET  /api/v1/portal-public/auth/magic-link/callback?token=...&tenant=...
-//	     → consume the token, create a portal session, set the session
-//	       cookie, redirect to the portal home.
+//	     → consume the token, refuse a locked or disabled account, create a
+//	       portal session, set the session cookie, redirect to the portal home.
 //
 // Gated by LoginMethods.EmailMagicLink: when admin disables magic-link
 // the /send endpoint returns 403; /callback still works for tokens issued
@@ -49,6 +49,7 @@ type MagicLinkEnabledChecker func(ctx context.Context) bool
 type MagicLinkHandler struct {
 	rdb        *redis.Client
 	users      UserQuerier
+	active     AccountCheck
 	logger     *zap.Logger
 	publicURL  string
 	mailer     *mailer.Mailer
@@ -86,12 +87,15 @@ type MagicLinkHandlerOpts struct {
 	DevFallback bool
 	// Limiter throttles send per email. nil disables throttling.
 	Limiter *ratelimit.Limiter
+	// RequireActive refuses accounts that may not sign in. nil refuses all.
+	RequireActive AccountCheck
 }
 
 func NewMagicLinkHandler(o MagicLinkHandlerOpts) *MagicLinkHandler {
 	return &MagicLinkHandler{
 		rdb:         o.Redis,
 		users:       o.Users,
+		active:      o.RequireActive,
 		logger:      o.Logger,
 		publicURL:   o.PortalURL,
 		mailer:      o.Mailer,
@@ -229,6 +233,14 @@ func (h *MagicLinkHandler) callback(c *gin.Context) {
 		// Redirect back to login with an error so the user sees a UI hint
 		// instead of a bare JSON 400.
 		c.Redirect(http.StatusFound, h.publicURL+"/login?err=magic_expired")
+		return
+	}
+	// Public route: nothing else sets the tenant the user reads below need.
+	c.Request = c.Request.WithContext(tenantscope.WithTenant(c.Request.Context(), tenantID))
+	if err := h.active.check(c, tenantID, userID, "magic_link"); err != nil {
+		h.logger.Warn("magic link login refused", zap.Int64("user_id", userID), zap.Error(err))
+		// One value for every cause: URLs end up in history and proxy logs.
+		c.Redirect(http.StatusFound, h.publicURL+"/login?err=magic_refused")
 		return
 	}
 

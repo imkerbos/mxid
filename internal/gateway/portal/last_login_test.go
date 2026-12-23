@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"github.com/imkerbos/mxid/internal/domain/authn"
 	"github.com/imkerbos/mxid/pkg/session"
 )
 
@@ -48,6 +50,9 @@ func (s *lastLoginSpy) UpdateLastLogin(_ context.Context, id int64, ip string) e
 	return nil
 }
 
+// allowAccount is an AccountCheck every account passes.
+func allowAccount(context.Context, int64, *authn.AuthRequest, string) error { return nil }
+
 func newSessionMgr(t *testing.T) (*session.Manager, *miniredis.Miniredis) {
 	t.Helper()
 	mr := miniredis.RunT(t)
@@ -67,11 +72,12 @@ func TestSMSLogin_StampsLastLogin(t *testing.T) {
 
 	spy := &lastLoginSpy{}
 	h := NewSMSOTPHandler(SMSOTPHandlerOpts{
-		Redis:      rdb,
-		Users:      spy,
-		SessionMgr: mgr,
-		DefaultTID: 1,
-		Logger:     zap.NewNop(),
+		Redis:         rdb,
+		Users:         spy,
+		RequireActive: allowAccount,
+		SessionMgr:    mgr,
+		DefaultTID:    1,
+		Logger:        zap.NewNop(),
 	})
 
 	const phone = "13800138000"
@@ -110,12 +116,13 @@ func TestMagicLinkCallback_StampsLastLogin(t *testing.T) {
 
 	spy := &lastLoginSpy{}
 	h := NewMagicLinkHandler(MagicLinkHandlerOpts{
-		Redis:      rdb,
-		Users:      spy,
-		SessionMgr: mgr,
-		DefaultTID: 1,
-		PortalURL:  "http://portal.test",
-		Logger:     zap.NewNop(),
+		Redis:         rdb,
+		Users:         spy,
+		RequireActive: allowAccount,
+		SessionMgr:    mgr,
+		DefaultTID:    1,
+		PortalURL:     "http://portal.test",
+		Logger:        zap.NewNop(),
 	})
 
 	const token = "magic-token-abc"
@@ -139,5 +146,83 @@ func TestMagicLinkCallback_StampsLastLogin(t *testing.T) {
 	}
 	if spy.calledUser != uid {
 		t.Fatalf("UpdateLastLogin userID: want %d, got %d", uid, spy.calledUser)
+	}
+}
+
+// A handler built without the account check signs nobody in.
+func TestPasswordlessLogin_MissingAccountCheckRefuses(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr, _ := newSessionMgr(t)
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	ctx := context.Background()
+	const phone, token = "13800138000", "magic-token-abc"
+	if err := rdb.Set(ctx, smsOTPKeyPrefix+phone, "7:123456", 5*time.Minute).Err(); err != nil {
+		t.Fatalf("seed code: %v", err)
+	}
+	if err := rdb.Set(ctx, magicLinkKeyPrefix+token, "7:1", 5*time.Minute).Err(); err != nil {
+		t.Fatalf("seed token: %v", err)
+	}
+
+	r := gin.New()
+	RegisterSMSOTPRoutes(r.Group(""), NewSMSOTPHandler(SMSOTPHandlerOpts{
+		Redis: rdb, Users: &lastLoginSpy{}, SessionMgr: mgr, DefaultTID: 1, Logger: zap.NewNop(),
+	}))
+	RegisterMagicLinkRoutes(r.Group(""), NewMagicLinkHandler(MagicLinkHandlerOpts{
+		Redis: rdb, Users: &lastLoginSpy{}, SessionMgr: mgr, DefaultTID: 1, Logger: zap.NewNop(),
+	}))
+
+	sms := postSMSLogin(r, phone, "123456")
+	if sms.Code != http.StatusInternalServerError {
+		t.Errorf("sms: HTTP %d, want 500", sms.Code)
+	}
+	link := httptest.NewRecorder()
+	r.ServeHTTP(link, httptest.NewRequest(http.MethodGet, "/auth/magic-link/callback?token="+token, nil))
+	if loc := link.Header().Get("Location"); loc != "/login?err=magic_refused" {
+		t.Errorf("magic link: Location %q, want a refusal", loc)
+	}
+	if n, err := mgr.CountActive(ctx, session.NamespacePortal); err != nil || n != 0 {
+		t.Errorf("sessions = %d (%v), want none", n, err)
+	}
+}
+
+// failDel makes every DEL fail.
+type failDel struct{}
+
+func (failDel) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (failDel) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "del" {
+			err := errors.New("redis detail")
+			cmd.SetErr(err)
+			return err
+		}
+		return next(ctx, cmd)
+	}
+}
+func (failDel) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+// A code that cannot be cleared would answer again, so it is not accepted.
+func TestSMSLogin_CodeThatCannotBeSpentIsRefused(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr, _ := newSessionMgr(t)
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	const phone = "13800138000"
+	if err := rdb.Set(context.Background(), smsOTPKeyPrefix+phone, "7:123456", 5*time.Minute).Err(); err != nil {
+		t.Fatalf("seed code: %v", err)
+	}
+	rdb.AddHook(failDel{})
+	r := gin.New()
+	RegisterSMSOTPRoutes(r.Group(""), NewSMSOTPHandler(SMSOTPHandlerOpts{
+		Redis: rdb, Users: &lastLoginSpy{}, SessionMgr: mgr, DefaultTID: 1,
+		Logger: zap.NewNop(), RequireActive: allowAccount,
+	}))
+	w := postSMSLogin(r, phone, "123456")
+	if n, err := mgr.CountActive(context.Background(), session.NamespacePortal); w.Code != http.StatusInternalServerError || err != nil || n != 0 {
+		t.Errorf("HTTP %d, sessions = %d (%v), want 500 and none", w.Code, n, err)
+	}
+	if strings.Contains(w.Body.String(), "redis detail") {
+		t.Error("the reply carries the internal error")
 	}
 }
