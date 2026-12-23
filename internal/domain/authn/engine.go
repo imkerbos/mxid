@@ -981,6 +981,38 @@ func (e *Engine) publishLoginEvent(ctx context.Context, result *AuthResult, req 
 	}
 }
 
+// RequireActiveAccount refuses a sign-in that Login did not authenticate (an
+// external identity provider's) unless the account may sign in, by the rule
+// password sign-in uses. It reads the status afresh and an unreadable one is a
+// refusal. A refused account is recorded as Login records it: a login.failed
+// event and a login record, both with the reason.
+func (e *Engine) RequireActiveAccount(ctx context.Context, userID int64, req *AuthRequest, stage string) error {
+	u, err := e.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("read account status: %w", err)
+	}
+	if u == nil {
+		return ErrAuthFailed
+	}
+	standing := accountStanding(u.Status)
+	if standing == AuthSuccess {
+		return nil
+	}
+	e.publishLoginEvent(ctx, &AuthResult{
+		UserID:   u.ID,
+		Username: u.Username,
+		Status:   standing,
+	}, req, false, stage)
+	switch standing {
+	case AuthLocked:
+		return ErrAccountLocked
+	case AuthDisabled:
+		return ErrAccountDisabled
+	default:
+		return ErrAuthFailed
+	}
+}
+
 // SessionManager returns the underlying session manager (for middleware use).
 func (e *Engine) SessionManager() *session.Manager {
 	return e.sessionMgr

@@ -1181,10 +1181,11 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// declared here so the CanLaunchApp seam closure can capture it — the closure
 	// only runs at request time, long after assignment.
 	var accessSvc *appaccess.Service
+	externalGate := externalLoginGate{engine: authnModule.Engine, logger: a.Logger}
 	if err := registry.RunInit(&registry.InitContext{
 		App:           a,
 		SessionMgr:    sessionMgr,
-		ExternalLogin: newUserExternalResolver(userModule).Resolve,
+		ExternalLogin: newUserExternalResolver(userModule, externalGate).Resolve,
 		BindIdentity:  bindIdentityAdapter(userModule.Service),
 		RecordLogin:   recordLoginAdapter(loginRecorder),
 		UpdateLastLogin: func(ctx context.Context, userID int64, ip string) error {
@@ -1279,7 +1280,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 			return err == nil && has
 		},
 		// Shared TOTP verifier + rate limiter for the external-IdP MFA challenge.
-		VerifyStepUpTOTP: authnModule.Engine.VerifyStepUp,
+		VerifyStepUpTOTP: externalGate.verifyTOTP,
 		// Conditional access over federated logins: feeds the device history and
 		// records a risky sign-in. Same service instance the local path uses.
 		AssessLoginRisk: assessLoginRiskAdapter(conditionalAccess,

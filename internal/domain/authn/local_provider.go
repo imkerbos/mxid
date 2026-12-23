@@ -49,6 +49,22 @@ const (
 	statusDisabled = 3
 )
 
+// accountStanding is the only definition of which account statuses may sign in:
+// AuthSuccess for an active account, the matching refusal for any other. A
+// status it does not know is a refusal.
+func accountStanding(status int) AuthStatus {
+	switch status {
+	case statusActive:
+		return AuthSuccess
+	case statusLocked:
+		return AuthLocked
+	case statusDisabled:
+		return AuthDisabled
+	default:
+		return AuthFailed
+	}
+}
+
 // LocalProvider authenticates users via username and password stored locally.
 type LocalProvider struct {
 	userRepo UserAuthQuerier
@@ -94,22 +110,13 @@ func (p *LocalProvider) Authenticate(ctx context.Context, req *AuthRequest) (*Au
 	// of the misleading "wrong password". This fixes offboarded users being
 	// told their (correct) password is wrong, without leaking which accounts
 	// exist or are disabled.
-	switch u.Status {
-	case statusLocked:
+	standing := accountStanding(u.Status)
+	if standing != AuthSuccess && standing != AuthDisabled {
 		burnDummyCompare(password)
 		return &AuthResult{
 			UserID:   u.ID,
 			Username: u.Username,
-			Status:   AuthLocked,
-		}, nil
-	case statusActive, statusDisabled:
-		// proceed to password verification
-	default:
-		burnDummyCompare(password)
-		return &AuthResult{
-			UserID:   u.ID,
-			Username: u.Username,
-			Status:   AuthFailed,
+			Status:   standing,
 		}, nil
 	}
 
@@ -124,7 +131,7 @@ func (p *LocalProvider) Authenticate(ctx context.Context, req *AuthRequest) (*Au
 
 	// Password verified. Reveal a disabled account only now — the caller proved
 	// ownership, so this discloses nothing to an attacker guessing usernames.
-	if u.Status == statusDisabled {
+	if standing == AuthDisabled {
 		return &AuthResult{
 			UserID:   u.ID,
 			Username: u.Username,
