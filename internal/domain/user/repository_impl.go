@@ -490,6 +490,43 @@ func (r *gormRepository) UpdateLastLogin(ctx context.Context, id int64, ip strin
 	return nil
 }
 
+// MarkEmailVerified writes only its own columns: saving the whole row would
+// undo any change committed since it was read. The address is part of the
+// condition so that a new one is not vouched for by a link to the old one.
+func (r *gormRepository) MarkEmailVerified(ctx context.Context, id int64, email string) error {
+	now := time.Now()
+	result := r.db.WithContext(ctx).
+		Model(&User{}).
+		Where("id = ? AND email = ?", id, email).
+		Updates(map[string]any{
+			"email_verified":    true,
+			"email_verified_at": now,
+			"updated_at":        now,
+		})
+	if result.Error != nil {
+		return fmt.Errorf("mark email verified: %w", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+// UpdateAvatar writes only the avatar, for the reason MarkEmailVerified gives.
+func (r *gormRepository) UpdateAvatar(ctx context.Context, id int64, avatar string) error {
+	result := r.db.WithContext(ctx).
+		Model(&User{}).
+		Where("id = ?", id).
+		Updates(map[string]any{"avatar": avatar, "updated_at": time.Now()})
+	if result.Error != nil {
+		return fmt.Errorf("update avatar: %w", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
 // CreateDetail inserts a new user detail record.
 func (r *gormRepository) CreateDetail(ctx context.Context, detail *UserDetail) error {
 	if err := r.db.WithContext(ctx).Create(detail).Error; err != nil {

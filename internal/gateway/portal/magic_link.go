@@ -27,6 +27,7 @@ import (
 	"github.com/imkerbos/mxid/internal/domain/authn"
 	"github.com/imkerbos/mxid/pkg/errcode"
 	"github.com/imkerbos/mxid/pkg/mailer"
+	"github.com/imkerbos/mxid/pkg/mask"
 	"github.com/imkerbos/mxid/pkg/ratelimit"
 	"github.com/imkerbos/mxid/pkg/response"
 	"github.com/imkerbos/mxid/pkg/session"
@@ -163,7 +164,7 @@ func (h *MagicLinkHandler) send(c *gin.Context) {
 	c.Request = c.Request.WithContext(tenantscope.WithTenant(c.Request.Context(), tenantID))
 	userID, err := h.users.LookupByEmail(c.Request.Context(), tenantID, email)
 	if err != nil {
-		h.logger.Warn("magic link send: lookup failed", zap.String("email", email), zap.Error(err))
+		h.logger.Warn("magic link send: lookup failed", zap.String("email", mask.Email(email)), zap.Error(err))
 		response.OK(c, resp)
 		return
 	}
@@ -192,9 +193,10 @@ func (h *MagicLinkHandler) send(c *gin.Context) {
 
 	smtpOK := false
 	if h.mailer != nil {
-		var displayName, username string
+		var to, displayName, username string
 		u, err := h.users.GetByID(c.Request.Context(), userID)
 		if err == nil {
+			to = u.Email
 			displayName = u.DisplayName
 			username = u.Username
 			if displayName == "" {
@@ -204,13 +206,13 @@ func (h *MagicLinkHandler) send(c *gin.Context) {
 		if err == nil {
 			// The lookup ignores case, so mail the address on file rather than
 			// the one typed into this public form.
-			err = h.mailer.SendMagicLinkEmail(c.Request.Context(), tenantID, u.Email, displayName, username, link)
+			err = h.mailer.SendMagicLinkEmail(c.Request.Context(), tenantID, to, displayName, username, link)
 		}
 		if err == nil {
 			smtpOK = true
 		} else {
 			h.logger.Warn("magic link mail send failed, falling back to dev_link",
-				zap.String("email", email), zap.Error(err))
+				zap.Int64("user_id", userID), mailError(err, to))
 		}
 	}
 	if !smtpOK {
@@ -218,7 +220,6 @@ func (h *MagicLinkHandler) send(c *gin.Context) {
 			resp.DevLink = link
 			h.logger.Info("magic link (no SMTP / fallback)",
 				zap.Int64("user_id", userID),
-				zap.String("email", email),
 				zap.String("link", link))
 		} else {
 			h.logger.Warn("magic link mail send failed (no dev fallback in release)",

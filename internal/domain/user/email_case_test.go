@@ -205,3 +205,126 @@ func TestEmailWrites_RefusedWhenLookupFails(t *testing.T) {
 		t.Error("restore went through")
 	}
 }
+
+func TestUpdate_NewEmailIsUnverified(t *testing.T) {
+	verifiedAt := time.Now().UTC().Add(-time.Hour)
+	str := func(s string) *string { return &s }
+	for _, tc := range []struct {
+		name         string
+		stored       *string
+		req          UpdateUserRequest
+		wantVerified bool
+	}{
+		{"another address", str("alice@example.com"), UpdateUserRequest{Email: str("alice@example.org")}, false},
+		{"first address", nil, UpdateUserRequest{Email: str("alice@example.com")}, false},
+		{"same address", str("alice@example.com"), UpdateUserRequest{Email: str("alice@example.com")}, true},
+		{"same address, new case", str("alice@example.com"), UpdateUserRequest{Email: str("Alice@Example.com")}, true},
+		{"address not sent", str("alice@example.com"), UpdateUserRequest{DisplayName: str("Alice")}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newEmailCase(t)
+			if err := c.db.Model(&User{}).Where("id = ?", 10).Updates(map[string]any{
+				"email": tc.stored, "email_verified": true, "email_verified_at": verifiedAt,
+			}).Error; err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			if _, err := c.svc.Update(context.Background(), 10, 1, &tc.req); err != nil {
+				t.Fatalf("update: %v", err)
+			}
+			u, err := c.repo.GetByID(context.Background(), 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.EmailVerified != tc.wantVerified || (u.EmailVerifiedAt != nil) != tc.wantVerified {
+				t.Errorf("verified = %v at %v, want verified = %v", u.EmailVerified, u.EmailVerifiedAt, tc.wantVerified)
+			}
+		})
+	}
+}
+
+// setPhone gives a seeded user a phone number.
+func (c *emailCase) setPhone(t *testing.T, id int64, phone string) {
+	t.Helper()
+	if err := c.db.Model(&User{}).Where("id = ?", id).Update("phone", phone).Error; err != nil {
+		t.Fatalf("set phone: %v", err)
+	}
+}
+
+func TestRestoreUser_RefusesWhenUsernameOrPhoneWasReused(t *testing.T) {
+	ctx := context.Background()
+	const phone = "13800000000"
+	for _, tc := range []struct {
+		name            string
+		tenantID        int64
+		username, phone string
+		want            error
+	}{
+		{"username", 1, "alice", "13900000000", ErrUsernameExists},
+		{"username in another case", 1, "ALICE", "13900000000", ErrUsernameExists},
+		{"phone", 1, "bob", phone, ErrPhoneExists},
+		{"both free", 1, "bob", "13900000000", nil},
+		{"held in another tenant", 2, "alice", phone, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newEmailCase(t)
+			c.setPhone(t, 10, phone)
+			if err := c.repo.Delete(ctx, 10); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			c.seed(t, 11, tc.tenantID, tc.username, "bob@example.com")
+			c.setPhone(t, 11, tc.phone)
+
+			if err := c.svc.RestoreUser(ctx, 10); !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+			if _, err := c.repo.GetByID(ctx, 10); (err == nil) != (tc.want == nil) {
+				t.Errorf("after restore: load err = %v, want restored = %v", err, tc.want == nil)
+			}
+		})
+	}
+}
+
+// An account that was never deleted holds its own username and phone, which is
+// not a conflict.
+func TestRestoreUser_LiveAccountIsNotFound(t *testing.T) {
+	c := newEmailCase(t)
+	c.setPhone(t, 10, "13800000000")
+	if err := c.svc.RestoreUser(context.Background(), 10); !errors.Is(err, ErrUserNotFound) {
+		t.Errorf("err = %v, want ErrUserNotFound", err)
+	}
+}
+
+type brokenNameLookup struct{ Repository }
+
+func (brokenNameLookup) GetByUsername(context.Context, int64, string) (*User, error) {
+	return nil, errors.New("database is down")
+}
+
+type brokenPhoneLookup struct{ Repository }
+
+func (brokenPhoneLookup) GetByPhone(context.Context, int64, string) (*User, error) {
+	return nil, errors.New("database is down")
+}
+
+func TestRestoreUser_RefusedWhenLookupFails(t *testing.T) {
+	ctx := context.Background()
+	for name, broken := range map[string]func(Repository) Repository{
+		"username": func(r Repository) Repository { return brokenNameLookup{r} },
+		"phone":    func(r Repository) Repository { return brokenPhoneLookup{r} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newEmailCase(t)
+			c.setPhone(t, 10, "13800000000")
+			if err := c.repo.Delete(ctx, 10); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			c.svc.repo = broken(c.repo)
+			if err := c.svc.RestoreUser(ctx, 10); err == nil {
+				t.Error("restore went through")
+			}
+			if _, err := c.repo.GetByID(ctx, 10); !dberr.IsNotFound(err) {
+				t.Errorf("a refused restore left the account live (%v)", err)
+			}
+		})
+	}
+}

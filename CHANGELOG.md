@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   production config is not loaded). Set the variable to the portal's public URL;
   the shipped Compose file and Helm chart already do. A localhost portal URL
   already saved in the console settings is not detected; correct it there.
+- Changing a user's e-mail address in the console now clears its verified mark,
+  as changing one's own address in the portal does, so OIDC `email_verified` is
+  true only for an address its holder confirmed. Changing only upper or lower
+  case keeps the mark. Addresses changed in the console before this release are
+  not re-examined.
 
 ### Fixed
 
@@ -60,6 +65,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   case variant as taken. An address that several existing accounts share in
   different cases now signs in to none of them and receives no links until only
   one keeps it; signing in by username still works.
+- Restoring a deleted user whose username or phone number now belongs to another
+  user answered `500`. It now says which one is taken (`409`), as for the e-mail
+  address.
+- Confirming an e-mail address or changing an avatar could undo a change made to
+  the same account at the same moment, such as a new e-mail address or password.
+  Both now write only their own fields.
+- The server log no longer contains full e-mail addresses when a magic link or
+  password-reset mail cannot be sent. It names the user id, or a masked address
+  when no account was resolved.
+
+### Changed
+
+- Dynamic group rules on `username` and `email` now ignore upper and lower case
+  for "equals" and "not equals", as the other operators on these fields, sign-in
+  and uniqueness already did. Rules on other fields are unchanged.
+  **Upgrade note:** group membership, and any access that depends on it, can
+  change without further action, within about 30 minutes of the upgrade. A group
+  with an "equals" condition can gain a user whose username or e-mail differed
+  from the value only in case; one with a "not equals" condition can lose such a
+  user. List the rules to review before upgrading: `SELECT g.tenant_id, g.id,
+  g.name, r.status, c->>'field' AS field, c->>'cmp' AS cmp, c->>'value' AS value
+  FROM mxid_user_group_rule r JOIN mxid_user_group g ON g.id = r.group_id CROSS
+  JOIN LATERAL jsonb_array_elements(r.expr->'conditions') AS c WHERE g.deleted_at
+  IS NULL AND c->>'field' IN ('username', 'email')`; `eq` and `ne` are the ones
+  affected.
 
 ## [1.18.5] — 2026-12-23
 

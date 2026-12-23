@@ -157,10 +157,10 @@ func (a *portalUserQuerierAdapter) MarkEmailVerified(ctx context.Context, userID
 	if u.EmailVerified {
 		return nil
 	}
-	now := time.Now()
-	u.EmailVerified = true
-	u.EmailVerifiedAt = &now
-	return a.userModule.Repo.Update(ctx, u)
+	if u.Email == nil {
+		return errors.New("mark email verified: user has no email")
+	}
+	return a.userModule.Repo.MarkEmailVerified(ctx, userID, *u.Email)
 }
 
 func (a *portalUserQuerierAdapter) GetEmail(ctx context.Context, userID int64) (string, error) {
@@ -175,12 +175,7 @@ func (a *portalUserQuerierAdapter) GetEmail(ctx context.Context, userID int64) (
 }
 
 func (a *portalUserQuerierAdapter) UpdateAvatar(ctx context.Context, userID int64, avatar string) error {
-	u, err := a.userModule.Repo.GetByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-	u.Avatar = &avatar
-	return a.userModule.Repo.Update(ctx, u)
+	return a.userModule.Repo.UpdateAvatar(ctx, userID, avatar)
 }
 
 func (a *portalUserQuerierAdapter) ChangePassword(ctx context.Context, userID int64, oldPassword, newPassword string) error {

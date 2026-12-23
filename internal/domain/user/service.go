@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/imkerbos/mxid/internal/bootstrap"
@@ -436,6 +437,11 @@ func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *Upd
 				return nil, ErrEmailExists
 			}
 		}
+		// Nobody has proved they hold a new address. A new case is the same one.
+		if user.Email == nil || !strings.EqualFold(*user.Email, *req.Email) {
+			user.EmailVerified = false
+			user.EmailVerifiedAt = nil
+		}
 		user.Email = req.Email
 	}
 
@@ -511,7 +517,8 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 // is a separate, separately-audited decision made per binding on the user
 // detail page (see RestoreIdentity).
 func (s *Service) RestoreUser(ctx context.Context, id int64) error {
-	// The address may have gone to somebody else since the delete.
+	// The username, address or phone may have gone to somebody else since the
+	// delete. An account that was never deleted finds itself, hence the ids.
 	u, err := s.repo.GetAnyByID(ctx, id)
 	if err != nil {
 		if dberr.IsNotFound(err) {
@@ -519,11 +526,27 @@ func (s *Service) RestoreUser(ctx context.Context, id int64) error {
 		}
 		return fmt.Errorf("get user: %w", err)
 	}
+	if holder, err := s.repo.GetByUsername(ctx, u.TenantID, u.Username); err == nil {
+		if holder.ID != id {
+			return ErrUsernameExists
+		}
+	} else if !dberr.IsNotFound(err) {
+		return fmt.Errorf("check username: %w", err)
+	}
 	if u.Email != nil && *u.Email != "" {
 		if taken, err := EmailTaken(ctx, s.repo, u.TenantID, *u.Email, id); err != nil {
 			return err
 		} else if taken {
 			return ErrEmailExists
+		}
+	}
+	if u.Phone != nil && *u.Phone != "" {
+		if holder, err := s.repo.GetByPhone(ctx, u.TenantID, *u.Phone); err == nil {
+			if holder.ID != id {
+				return ErrPhoneExists
+			}
+		} else if !dberr.IsNotFound(err) {
+			return fmt.Errorf("check phone: %w", err)
 		}
 	}
 	if err := s.repo.RestoreUser(ctx, id); err != nil {

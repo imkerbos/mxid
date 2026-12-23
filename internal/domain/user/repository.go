@@ -68,6 +68,10 @@ type Repository interface {
 	UpdateStatus(ctx context.Context, id int64, status int) error
 	UpdatePassword(ctx context.Context, id int64, hash string) error
 	UpdateLastLogin(ctx context.Context, id int64, ip string) error
+	// MarkEmailVerified marks the user's address verified, if it is still
+	// email; otherwise it writes nothing and returns gorm.ErrRecordNotFound.
+	MarkEmailVerified(ctx context.Context, id int64, email string) error
+	UpdateAvatar(ctx context.Context, id int64, avatar string) error
 	// CountByTenant returns the total number of users in the tenant. Used
 	// by the license-quota pre-flight check on Create.
 	CountByTenant(ctx context.Context, tenantID int64) (int64, error)
