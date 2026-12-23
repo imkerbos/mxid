@@ -542,8 +542,7 @@ func (h *Handler) logout(c *gin.Context) {
 	// unlike the old comment claimed we DO have an app context here — resolve
 	// it and bind the service to that app's allow-list. Without this guard
 	// /cas/:app_code/logout?service=https://evil is an open redirect on the
-	// IdP origin. Empty allow-list => no match => render the local logged-out
-	// page instead of redirecting.
+	// IdP origin. Empty allow-list => no match => land on the portal instead.
 	if service != "" {
 		appCode := c.Param("app_code")
 		if app, err := h.appRes.GetApp(c.Request.Context(), appCode); err == nil && app != nil {
@@ -555,6 +554,11 @@ func (h *Handler) logout(c *gin.Context) {
 		}
 	}
 
+	if home, ok := urlswap.PortalHome(c.Request.Context(), h.urlProvider,
+		urlswap.URLs{Issuer: h.issuer, Portal: h.portalURL}); ok {
+		c.Redirect(http.StatusFound, home)
+		return
+	}
 	response.OK(c, gin.H{"message": "logged out"})
 }
 

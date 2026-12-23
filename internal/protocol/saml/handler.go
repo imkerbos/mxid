@@ -653,12 +653,17 @@ func (h *Handler) slo(c *gin.Context) {
 	}
 
 	// IdP-initiated / plain logout: no LogoutRequest to answer. Honour a
-	// safe RelayState redirect, else report success.
+	// safe RelayState redirect, else land on the portal.
 	if relayState != "" && h.isAllowedSLORedirect(c, relayState) {
 		c.Redirect(http.StatusFound, relayState)
 		return
 	}
 
+	if home, ok := urlswap.PortalHome(c.Request.Context(), h.urlProvider,
+		urlswap.URLs{Issuer: h.issuer, Portal: h.portalURL}); ok {
+		c.Redirect(http.StatusFound, home)
+		return
+	}
 	response.OK(c, gin.H{"message": "logged out"})
 }
 

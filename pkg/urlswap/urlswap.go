@@ -20,6 +20,8 @@ import (
 	"context"
 	"net/url"
 	"strings"
+
+	"github.com/imkerbos/mxid/pkg/saferedirect"
 )
 
 // URLs groups the externally-reachable base URLs every protocol handler
@@ -62,6 +64,24 @@ func Resolve(ctx context.Context, provider Provider, defaults URLs, reqHost stri
 	out.Portal = SwapLocalhostHost(out.Portal, reqHost)
 	out.Console = SwapLocalhostHost(out.Console, reqHost)
 	return out
+}
+
+// PortalHome returns the configured portal root, where a protocol logout lands
+// when it has no accepted address to go to. An unset portal falls back to the
+// issuer (single-domain deploy). Unlike Resolve it takes no request host: a
+// logout landing must not follow a header the client controls. ok is false when
+// no usable base is configured; the caller must then not redirect.
+func PortalHome(ctx context.Context, provider Provider, defaults URLs) (home string, ok bool) {
+	urls := Resolve(ctx, provider, defaults, "")
+	base := urls.Portal
+	if base == "" {
+		base = urls.Issuer
+	}
+	if base == "" {
+		return "", false
+	}
+	home, err := saferedirect.ValidateShape(strings.TrimRight(base, "/") + "/")
+	return home, err == nil
 }
 
 // SwapLocalhostHost rewrites base.Host to reqHost.Hostname when base

@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The portal app list left apps out when the catalogue held more than 100, and
   its sidebar counts could disagree with it. Both now come from the same set:
   every enabled app the user may open, up to the 1,000 newest.
+- Signing out through CAS or SAML left the browser on a page of raw JSON when
+  the sign-out link carried no return address (`service` or `RelayState`), or
+  one the app does not have registered. It now opens the portal instead.
+  Registered return addresses are still followed as before.
 - E-mail addresses no longer depend on upper or lower case. An account stored
   as `Alice@Example.com` never received a magic link or password-reset mail and
   could not sign in as `alice@example.com`, while a second account could take the

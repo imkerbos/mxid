@@ -4,9 +4,11 @@
 //
 // # Who actually calls this (keep this list honest)
 //
-// One production caller, and it uses the weakest of the three validators:
-// the portal consent handler passes `return_to` to ValidateShape. The other
-// two validators currently have no caller outside this package's tests.
+// Every production caller uses the weakest of the three validators,
+// ValidateShape: the portal consent handler for `return_to`, SAML for an app's
+// configured default RelayState, and urlswap.PortalHome for the configured
+// portal URL that CAS and SAML logout land on. The other two validators
+// currently have no caller outside this package's tests.
 //
 // The other redirect sinks named by this package's original comment do NOT
 // come through here; each protocol validates its own, and at a different
