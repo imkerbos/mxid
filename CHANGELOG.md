@@ -7,18 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.18.7] — 2026-12-24
+
 ### Security
 
-- CAS sign-in now enforces app access policies, as OIDC and SAML do, and so does
-  issuing CAS proxy tickets. **Upgrade note:** a CAS app with no access policy
-  is now denied to everyone — add a policy before upgrading.
-- Signing in through an external identity provider, with an SMS code or with an
-  emailed link now refuses disabled and locked accounts, as password sign-in
-  does. So does the second step of password sign-in, for an account disabled or
-  locked after its password was accepted.
-- Automatic account creation on external sign-in is now refused when the email
-  or phone the identity provider reports already belongs to a disabled or locked
-  account.
 - SAML sign-out requests sent by POST are now verified like those sent by
   redirect, when the app has a signing certificate. On both, the request must
   also name the app's own entity ID as its issuer, a redirect may carry each
@@ -148,13 +140,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   do for any entry with an actor but no name.
 - The dashboard's recent audit list no longer fills up with generic API entries,
   which the audit page already hides by default.
-- The portal app list left apps out when the catalogue held more than 100, and
-  its sidebar counts could disagree with it. Both now come from the same set:
-  every enabled app the user may open, up to the 1,000 newest.
-- Signing out through CAS or SAML left the browser on a page of raw JSON when
-  the sign-out link carried no return address (`service` or `RelayState`), or
-  one the app does not have registered. It now opens the portal instead.
-  Registered return addresses are still followed as before.
 - Signing in to a CAS app whose service address has a query of its own
   (`?a=1&b=2`) lost everything after the first `&` on the way through the login
   page, so the sign-in failed or returned to the wrong address. The address now
@@ -163,15 +148,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   portal whenever the SP's entity ID differed from the app code, which is nearly
   always. It is now followed when the request names the app's own entity ID and
   the address is on the host of its registered sign-out or ACS URL.
-- E-mail addresses no longer depend on upper or lower case. An account stored
-  as `Alice@Example.com` never received a magic link or password-reset mail and
-  could not sign in as `alice@example.com`, while a second account could take the
-  same address in another case. Sign-in and mailed links now find the account in
-  any case and write to the address on file. Creating, editing or restoring a
-  user, changing one's own address and automatic account creation all treat a
-  case variant as taken. An address that several existing accounts share in
-  different cases now signs in to none of them and receives no links until only
-  one keeps it; signing in by username still works.
 - Restoring a deleted user whose username or phone number now belongs to another
   user answered `500`. It now says which one is taken (`409`), as for the e-mail
   address.
@@ -243,6 +219,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   JOIN LATERAL jsonb_array_elements(r.expr->'conditions') AS c WHERE g.deleted_at
   IS NULL AND c->>'field' IN ('username', 'email')`; `eq` and `ne` are the ones
   affected.
+
+## [1.18.6] — 2026-12-24
+
+### Fixed
+
+- Signing out through CAS or SAML left the browser on a page of raw JSON when
+  the sign-out link carried no return address (`service` or `RelayState`), or
+  one the app does not have registered. It now opens the portal instead.
+  Registered return addresses are still followed as before.
+- E-mail addresses no longer depend on upper or lower case. An account stored
+  as `Alice@Example.com` never received a magic link or password-reset mail and
+  could not sign in as `alice@example.com`, while a second account could take the
+  same address in another case. Sign-in and mailed links now find the account in
+  any case and write to the address on file. Creating, editing or restoring a
+  user, changing one's own address and automatic account creation all treat a
+  case variant as taken. An address that several existing accounts share in
+  different cases now signs in to none of them and receives no links until only
+  one keeps it; signing in by username still works.
 
 ## [1.18.5] — 2026-12-23
 
@@ -2259,7 +2253,8 @@ Initial public preview. Two integrations verified end-to-end: **Grafana (OIDC)**
 - pnpm workspaces (`console` / `portal` / `shared`).
 - Tailwind v4 monorepo `@source` directive so shared package UI compiles into both SPAs.
 
-[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.6...HEAD
+[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.7...HEAD
+[1.18.7]: https://github.com/imkerbos/mxid/compare/v1.18.6...v1.18.7
 [1.18.6]: https://github.com/imkerbos/mxid/compare/v1.18.5...v1.18.6
 [1.18.5]: https://github.com/imkerbos/mxid/compare/v1.18.4...v1.18.5
 [1.18.4]: https://github.com/imkerbos/mxid/compare/v1.18.3...v1.18.4
