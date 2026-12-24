@@ -84,6 +84,27 @@ func parseSAMLRequestHead(xmlBytes []byte) (samlRequestHead, error) {
 	return head, nil
 }
 
+// parseLogoutRequestHead is parseSAMLRequestHead for a message that must be a
+// LogoutRequest. Every path to a sign-out goes through it, with the bytes that
+// were verified: an SP signs other messages with the same key, and one of those
+// is not a wish to sign the user out.
+//
+// Errors carry no text from the message, as they are logged.
+func parseLogoutRequestHead(xmlBytes []byte) (samlRequestHead, error) {
+	var root struct{ XMLName xml.Name }
+	if err := safeXMLDecode(xmlBytes, &root); err != nil {
+		return samlRequestHead{}, errors.New("LogoutRequest is not usable XML")
+	}
+	if root.XMLName != (xml.Name{Space: samlProtocolNS, Local: "LogoutRequest"}) {
+		return samlRequestHead{}, errors.New("message is not a LogoutRequest")
+	}
+	head, err := parseSAMLRequestHead(xmlBytes)
+	if err != nil {
+		return samlRequestHead{}, errors.New("LogoutRequest is not usable XML")
+	}
+	return head, nil
+}
+
 // safeXMLDecode is the single XML entry point for inbound SAML payloads.
 //
 // Defenses layered here:

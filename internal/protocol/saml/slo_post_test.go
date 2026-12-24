@@ -50,6 +50,7 @@ func (e *sloEnv) post(query string, form url.Values) *httptest.ResponseRecorder 
 	req := httptest.NewRequest(http.MethodPost, "/protocol/saml/aws/slo?"+query, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "mxid_proto_sid", Value: e.sid})
+	req.Header.Set("Sec-Fetch-Site", "none") // as in slo()
 	w := httptest.NewRecorder()
 	e.engine.ServeHTTP(w, req)
 	return w
@@ -434,7 +435,7 @@ func TestSLO_InflatedSizeIsBounded(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		t.Run(method, func(t *testing.T) {
 			e := newSPEnv(t, sloSPSLOURL, "")
-			assertSLORedirect(t, e, e.slo(method, url.Values{"SAMLRequest": {bomb}}.Encode(), nil), sloTestPortal+"/")
+			assertSLORejected(t, e, e.slo(method, url.Values{"SAMLRequest": {bomb}}.Encode(), nil))
 		})
 	}
 }
@@ -488,11 +489,10 @@ func TestSLO_RelayStateFollowsTheRouteAppAndItsEntityID(t *testing.T) {
 		{"Issuer is the app code", url.Values{
 			"SAMLRequest": {b64(elXML(t, logoutRequestEl("req-7", "aws")))}, "RelayState": {sloSPBye}}, home},
 		{"no Issuer", url.Values{
-			"SAMLRequest": {b64(`<LogoutRequest ID="req-7"/>`)}, "RelayState": {sloSPBye}}, home},
+			"SAMLRequest": {b64(`<LogoutRequest xmlns="` + samlProtocolNS + `" ID="req-7"/>`)}, "RelayState": {sloSPBye}}, home},
 		{"foreign host", url.Values{"SAMLRequest": {own}, "RelayState": {"https://evil.example/"}}, home},
 		{"other scheme", url.Values{"SAMLRequest": {own}, "RelayState": {"http://sp.example.com/bye"}}, home},
 		{"no SAMLRequest", url.Values{"RelayState": {sloSPBye}}, home},
-		{"undecodable SAMLRequest", url.Values{"SAMLRequest": {"!!!"}, "RelayState": {sloSPBye}}, home},
 	} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			t.Run(tc.name+", "+method, func(t *testing.T) {
@@ -535,7 +535,7 @@ func TestSLO_RelayStateNeedsARegisteredEntityID(t *testing.T) {
 	e := newSLOEnv(t, sloTestIssuer, sloTestPortal, "")
 	e.h.appRes = codeOnlyApps(t, map[string]map[string]any{"aws": {"acs_url": sloTestACS}})
 	w := e.slo(http.MethodGet, url.Values{
-		"SAMLRequest": {b64(`<LogoutRequest ID="req-7"/>`)}, "RelayState": {sloSPBye}}.Encode(), nil)
+		"SAMLRequest": {b64(`<LogoutRequest xmlns="` + samlProtocolNS + `" ID="req-7"/>`)}, "RelayState": {sloSPBye}}.Encode(), nil)
 	assertSLORedirect(t, e, w, sloTestPortal+"/")
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/imkerbos/mxid/pkg/safehttp"
 	"github.com/imkerbos/mxid/pkg/session"
 	"github.com/imkerbos/mxid/pkg/ssoflow"
+	"github.com/imkerbos/mxid/pkg/urlswap"
 )
 
 // wireOIDCOP builds and mounts the zitadel OpenID Provider plus the BFF login
@@ -41,6 +42,7 @@ func wireOIDCOP(
 	tenantResolver resolver.TenantResolver,
 	appRoles oidcop.AppRoleResolver,
 	issuerResolver func(context.Context) string,
+	urlProvider urlswap.Provider,
 	resourceServers oidcop.ResourceServerResolver,
 	clientMetadata *oidcop.ClientMetadataResolver,
 ) (*oidclogout.Service, app.TokenRevoker, error) {
@@ -101,7 +103,11 @@ func wireOIDCOP(
 			return issuerResolver(r.Context())
 		}
 	}
-	provider, err := oidcop.NewProvider(opIssuer, storage, cryptoKey, true, dynamicIssuer)
+	// Same source as SAML's and CAS's logout landing.
+	portalHome := func(ctx context.Context) (string, bool) {
+		return urlswap.PortalHome(ctx, urlProvider, urlswap.URLs{Issuer: issuer, Portal: a.Config.Server.PortalURL})
+	}
+	provider, err := oidcop.NewProvider(opIssuer, storage, cryptoKey, true, dynamicIssuer, portalHome)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -17,6 +17,7 @@ import (
 	crewjam "github.com/crewjam/saml"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/imkerbos/mxid/internal/protocol/logoutconfirm"
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
 	"github.com/imkerbos/mxid/pkg/dberr"
 	"github.com/imkerbos/mxid/pkg/errcode"
@@ -59,6 +60,11 @@ type Handler struct {
 	// confirm mints/consumes the one-time SSO login-confirmation token. Set by
 	// Register. nil = confirmation feature off (SP-initiated stays seamless).
 	confirm *ssoflow.ConfirmStore
+	// logoutTokens backs the sign-out confirmation page. Set by Register. nil =
+	// a sign-out that needs confirming is refused.
+	logoutTokens *ssoflow.LogoutConfirmStore
+	// productName names the product on that page.
+	productName func(context.Context) string
 	// appRoles resolves the user's effective app roles (JIT elevations first) to
 	// emit as a multi-value SAML attribute. nil = no role attribute.
 	appRoles AppRoleResolver
@@ -78,6 +84,10 @@ type httpDoer interface {
 // SetURLProvider wires the runtime URL lookup. nil = stick with the
 // issuer + portal URL captured at construction.
 func (h *Handler) SetURLProvider(p urlswap.Provider) { h.urlProvider = p }
+
+// SetProductName installs the product name lookup for the sign-out
+// confirmation page. nil = the built-in name.
+func (h *Handler) SetProductName(f func(context.Context) string) { h.productName = f }
 
 func (h *Handler) resolveURLs(ctx context.Context, reqHost string) urlswap.URLs {
 	return urlswap.Resolve(ctx, h.urlProvider, urlswap.URLs{
@@ -452,6 +462,16 @@ func buildResponseAttributes(samlCfg *SAMLConfig, attrs map[string]string, roleC
 // element ordering / canonicalisation, and renders the auto-submit POST form.
 // Handles both SP-initiated (requestID set) and IdP-initiated (empty) flows.
 func (h *Handler) emitCrewjamResponse(c *gin.Context, appCode string, appID, userID int64, loginExpiresAt time.Time, samlCfg *SAMLConfig, requestID, relayState, nameIDValue string, attrs map[string]string, roleCodes, groupCodes []string) {
+	// Without a key to encrypt to, crewjam sends the assertion in the clear, and
+	// a config stored before saving checked this may still lack one.
+	if samlCfg.EncryptAssertion {
+		if _, err := rsaPublicKeyFromCertPEM(samlCfg.SPCert); err != nil {
+			h.logger.Error("saml sso: encrypt_assertion is on but sp_cert cannot be used, sign-in refused",
+				zap.String("app_code", appCode), zap.Int64("app_id", appID), zap.Error(err))
+			response.InternalError(c, "")
+			return
+		}
+	}
 	key, cert, err := h.loadKeyAndCert(c.Request.Context(), appID)
 	if err != nil {
 		h.logger.Error("saml sso: load signing key failed", zap.Int64("app_id", appID), zap.Error(err))
@@ -635,9 +655,14 @@ var (
 func (h *Handler) slo(c *gin.Context) {
 	// A LogoutRequest is authenticated BEFORE the SSO session is torn down or a
 	// signed LogoutResponse is emitted: when the SP has a signing cert on file, a
-	// request that does not verify changes nothing. This is not logout-CSRF
-	// protection. A call without a SAMLRequest, or for an SP without a cert,
-	// ends the session on the cookie alone.
+	// request that does not verify changes nothing. One that does verify is the
+	// SP's own word and acts at once.
+	//
+	// Everything else, a call without a SAMLRequest or for an SP without a cert,
+	// comes with nothing but the cookie, which any site can make a browser send.
+	// It acts at once only when the browser says that the user, this site or a
+	// page of the SP started it; otherwise the user is asked, and until they
+	// confirm neither the session nor the SP hears of it (see logoutconfirm).
 	req, err := h.logoutRequest(c)
 	if err != nil {
 		h.refuseSLO(c, err)
@@ -645,8 +670,20 @@ func (h *Handler) slo(c *gin.Context) {
 	}
 
 	sessionCookie, _ := c.Cookie("mxid_proto_sid")
+	home, hasHome := urlswap.PortalHome(c.Request.Context(), h.urlProvider,
+		urlswap.URLs{Issuer: h.issuer, Portal: h.portalURL})
 
-	if sessionCookie != "" {
+	gate := logoutconfirm.Gate{Sessions: h.sessRes, Tokens: h.logoutTokens, ProductName: h.productName, Logger: h.logger}
+	decision := gate.Check(c, sessionCookie, logoutconfirm.Request{
+		Authenticated: req != nil && req.authenticated,
+		AppURLs:       func() []string { return h.spURLs(c, req) },
+		Home:          home,
+		Fields:        sloFormFields(c, req),
+	})
+	if decision == logoutconfirm.Answered {
+		return
+	}
+	if decision == logoutconfirm.End && sessionCookie != "" {
 		_ = h.sessRes.DeleteSSOSession(c.Request.Context(), sessionCookie)
 		c.SetSameSite(http.SameSiteLaxMode)
 		c.SetCookie("mxid_proto_sid", "", -1, "/", "", false, true)
@@ -667,12 +704,35 @@ func (h *Handler) slo(c *gin.Context) {
 		return
 	}
 
-	if home, ok := urlswap.PortalHome(c.Request.Context(), h.urlProvider,
-		urlswap.URLs{Issuer: h.issuer, Portal: h.portalURL}); ok {
+	if hasHome {
 		c.Redirect(http.StatusFound, home)
 		return
 	}
 	response.OK(c, gin.H{"message": "logged out"})
+}
+
+// spURLs returns the SP's registered ACS and SLO URLs. req may be nil.
+func (h *Handler) spURLs(c *gin.Context, req *sloRequest) []string {
+	if req != nil {
+		return []string{req.cfg.ACSURL, req.cfg.SLOURL}
+	}
+	app, err := h.appRes.GetApp(c.Request.Context(), c.Param("app_code"))
+	if err != nil || app == nil {
+		return nil
+	}
+	cfg := h.parseSAMLConfig(app.ProtocolConfig)
+	return []string{cfg.ACSURL, cfg.SLOURL}
+}
+
+// sloFormFields are the call's parameters as the confirmation form repeats them.
+func sloFormFields(c *gin.Context, req *sloRequest) []logoutconfirm.Field {
+	if req == nil {
+		return []logoutconfirm.Field{{Name: "RelayState", Value: firstRelayState(c)}}
+	}
+	return []logoutconfirm.Field{
+		{Name: "SAMLRequest", Value: req.encoded},
+		{Name: "RelayState", Value: req.relayState},
+	}
 }
 
 // refuseSLO answers an SLO call that must not change anything.
@@ -701,15 +761,20 @@ type sloRequest struct {
 	// relayState is covered by the signature on the redirect binding only. On
 	// HTTP-POST SAML leaves it unsigned (saml-bindings §3.5.3).
 	relayState string
+	// authenticated: the signature was checked, as opposed to the SP having no
+	// cert to check it with.
+	authenticated bool
+	// encoded is the message as it came; set only when not authenticated.
+	encoded string
 }
 
 // logoutRequest returns the call's LogoutRequest, authenticated when the SP has
 // a signing cert on file: the signature must verify and the Issuer must be the
 // SP's own entity ID. An SP without a cert has nothing to verify against and is
-// let through (legacy SPs that don't sign logout). It returns nil when there is
-// no LogoutRequest, the app does not exist or, without a cert, the payload is
-// unusable: a plain logout, which neither answers the SP nor follows a
-// RelayState.
+// let through (legacy SPs that don't sign logout), though a message that is not a
+// LogoutRequest is refused all the same. It returns nil when there is no
+// SAMLRequest or the app does not exist: a plain logout, which neither answers
+// the SP nor follows a RelayState.
 func (h *Handler) logoutRequest(c *gin.Context) (*sloRequest, error) {
 	query, body := c.Query("SAMLRequest"), c.PostForm("SAMLRequest")
 	// Any copy counts here, or an empty first one would hide the others.
@@ -736,19 +801,20 @@ func (h *Handler) logoutRequest(c *gin.Context) (*sloRequest, error) {
 		if err != nil {
 			return nil, err
 		}
+		req.authenticated = true
 		return req, nil
 	}
 
-	encoded := query
-	if encoded == "" {
-		encoded = body
+	req.encoded = query
+	if req.encoded == "" {
+		req.encoded = body
 	}
-	xmlBytes, err := decodeSAMLRequest(encoded)
+	xmlBytes, err := decodeSAMLRequest(req.encoded)
 	if err != nil {
-		return nil, nil
+		return nil, err
 	}
-	if req.samlRequestHead, err = parseSAMLRequestHead(xmlBytes); err != nil {
-		return nil, nil
+	if req.samlRequestHead, err = parseLogoutRequestHead(xmlBytes); err != nil {
+		return nil, err
 	}
 	req.relayState = firstRelayState(c)
 	return req, nil
@@ -771,9 +837,8 @@ func authenticateLogout(c *gin.Context, query, body string, cfg *SAMLConfig) (he
 		if err != nil {
 			return samlRequestHead{}, "", err
 		}
-		if head, err = parseSAMLRequestHead(xmlBytes); err != nil {
-			// The cause quotes the message, and this error is logged.
-			return samlRequestHead{}, "", errors.New("signed LogoutRequest is not usable XML")
+		if head, err = parseLogoutRequestHead(xmlBytes); err != nil {
+			return samlRequestHead{}, "", err
 		}
 		relayState = verified.relayState
 	default:

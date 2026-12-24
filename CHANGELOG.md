@@ -29,8 +29,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expired, with RSA-SHA256, a SHA-256 digest and exclusive canonicalization. If
   such an SP cannot sign, remove its certificate from the app — unless the app
   encrypts assertions, which needs it. For either method, check that the entity
-  ID on file is exactly the one the SP sends. Apps without a certificate behave
-  as before.
+  ID on file is exactly the one the SP sends. For every app, with or without a
+  certificate, a message that is not a SAML sign-out request, or that cannot be
+  read, is refused and changes nothing.
+- Opening a CAS or SAML sign-out address no longer signs anyone out by itself.
+  It still does when the request comes from MXID or a site under the same
+  parent domain, when it is typed or bookmarked, when the link was followed from
+  the app being signed out of, and when it is a signed SAML sign-out request.
+  Anything else shows a page asking the user to confirm. **Upgrade note:** users
+  will now see that page when the app hides where the link came from (for
+  example with `Referrer-Policy: no-referrer`), when the sign-out link is on a
+  site that is not registered for the app, and always when MXID is served over
+  plain HTTP, because browsers then do not say where a request comes from. For
+  SAML, registering the SP's certificate and signing sign-out requests avoids
+  it.
+- SAML sign-in to an app with assertion encryption on is now refused when the
+  app has no SP certificate that can encrypt; in some cases the assertion used
+  to be sent unencrypted. **Upgrade note:** such an app stops signing users in
+  until its certificate is corrected or encryption is turned off. Check every
+  app that encrypts assertions before upgrading: it needs a valid RSA
+  certificate.
 - A SAML sign-out request is now refused, and the user stays signed in, when the
   server cannot look up the app or cannot read the app's SAML settings.
   **Upgrade note:** settings holding a value of the wrong type, such as text
@@ -94,9 +112,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Confirming an e-mail address or changing an avatar could undo a change made to
   the same account at the same moment, such as a new e-mail address or password.
   Both now write only their own fields.
+- Editing a user in the console, or one's own profile in the portal, could undo
+  a change made to the same user at the same moment, such as a new password or a
+  disabled account, and could bring back an account that had just been deleted.
+  Only the fields that were changed are written now.
+- Signing out through OIDC without a return address opened the root of the
+  server's own address; it now opens the configured portal. A
+  `post_logout_redirect_uri` that is not registered for the client left the
+  browser on a page of raw JSON; it now opens the portal, the user stays signed
+  in, and the unregistered address is still never followed.
 - The server log no longer contains full e-mail addresses when a magic link or
   password-reset mail cannot be sent. It names the user id, or a masked address
   when no account was resolved.
+
+### Added
+
+- OIDC apps can register more than one address to return to after signing out:
+  `post_logout_redirect_uris` in the app's protocol settings, up to 20 absolute
+  http(s) URLs, matched exactly, in addition to the logout URL. For now it can
+  be set only through the API (`PATCH /apps/:id/config`).
 
 ### Changed
 

@@ -428,9 +428,14 @@ func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *Upd
 		return nil, fmt.Errorf("get user: %w", err)
 	}
 
+	// Only what the request changes is written. A value sent back as it was
+	// read is not a change, and must not undo one made since.
+	columns := map[string]any{}
+
 	// Check email uniqueness if changed
 	if req.Email != nil && *req.Email != "" {
-		if user.Email == nil || *user.Email != *req.Email {
+		changed := user.Email == nil || *user.Email != *req.Email
+		if changed {
 			if taken, err := EmailTaken(ctx, s.repo, tenantID, *req.Email, id); err != nil {
 				return nil, err
 			} else if taken {
@@ -443,6 +448,12 @@ func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *Upd
 			user.EmailVerifiedAt = nil
 		}
 		user.Email = req.Email
+		if changed {
+			columns["email"] = user.Email
+			// Always with the address: the flag speaks for that one only.
+			columns["email_verified"] = user.EmailVerified
+			columns["email_verified_at"] = user.EmailVerifiedAt
+		}
 	}
 
 	// Check phone uniqueness if changed
@@ -453,23 +464,36 @@ func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *Upd
 			} else if !dberr.IsNotFound(err) {
 				return nil, fmt.Errorf("check phone: %w", err)
 			}
+			columns["phone"] = req.Phone
 		}
 		user.Phone = req.Phone
 	}
 
 	if req.DisplayName != nil {
+		if user.DisplayName == nil || *user.DisplayName != *req.DisplayName {
+			columns["display_name"] = req.DisplayName
+		}
 		user.DisplayName = req.DisplayName
 	}
 	if req.Avatar != nil {
+		if user.Avatar == nil || *user.Avatar != *req.Avatar {
+			columns["avatar"] = req.Avatar
+		}
 		user.Avatar = req.Avatar
 	}
 	if req.Status != nil {
+		if user.Status != *req.Status {
+			columns["status"] = *req.Status
+		}
 		user.Status = *req.Status
 	}
 
 	user.UpdatedAt = time.Now()
 
-	if err := s.repo.Update(ctx, user); err != nil {
+	if err := s.repo.UpdateFields(ctx, id, columns); err != nil {
+		if dberr.IsNotFound(err) {
+			return nil, ErrUserNotFound
+		}
 		return nil, fmt.Errorf("update user: %w", err)
 	}
 

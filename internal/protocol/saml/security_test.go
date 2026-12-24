@@ -597,24 +597,23 @@ func TestPemCertBytes(t *testing.T) {
 // they like, so it has to refuse rather than fall back to the shape check.
 func TestIsAllowedSLORedirectFailsClosedWithoutAnSP(t *testing.T) {
 	h := &Handler{logger: zap.NewNop()}
-	requestFor := func(target string) *sloRequest {
+	requestFor := func(target string) (*sloRequest, error) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodGet, target, nil)
 		h.appRes = codeOnlyApps(t, map[string]map[string]any{"": {"acs_url": "https://evil.example.com/acs"}})
-		req, err := h.logoutRequest(c)
-		if err != nil {
-			t.Fatalf("logoutRequest: %v", err)
-		}
-		return req
+		return h.logoutRequest(c)
 	}
 
-	plain := requestFor("/slo?RelayState=https%3A%2F%2Fevil.example.com")
+	plain, err := requestFor("/slo?RelayState=https%3A%2F%2Fevil.example.com")
+	if err != nil {
+		t.Fatalf("logoutRequest: %v", err)
+	}
 	if h.isAllowedSLORedirect(plain) {
 		t.Fatal("a plain GET with no SAMLRequest was allowed to pick the landing URL")
 	}
 	// Same conclusion by a different route: a SAMLRequest that does not decode
-	// leaves the SP unidentified.
-	if h.isAllowedSLORedirect(requestFor("/slo?SAMLRequest=%21%21%21&RelayState=https%3A%2F%2Fevil.example.com")) {
+	// is refused outright.
+	if _, err := requestFor("/slo?SAMLRequest=%21%21%21&RelayState=https%3A%2F%2Fevil.example.com"); err == nil {
 		t.Fatal("an undecodable SAMLRequest was treated as a known SP")
 	}
 	// Even an identified SP does not get a target the shape check rejects.

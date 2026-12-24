@@ -189,17 +189,13 @@ func verifyPostSignature(encoded, certPEM string) (samlRequestHead, error) {
 	if err != nil {
 		return samlRequestHead{}, errors.New("XML signature does not verify against the SP cert")
 	}
-	// A signature the SP made over another kind of message is not a logout.
-	if signed.Tag != "LogoutRequest" || signed.NamespaceURI() != samlProtocolNS {
-		return samlRequestHead{}, errors.New("signed element is not a LogoutRequest")
-	}
 	out := etree.NewDocument()
 	out.SetRoot(signed.Copy())
 	xmlBytes, err := out.WriteToBytes()
 	if err != nil {
 		return samlRequestHead{}, errors.New("serialize the signed LogoutRequest")
 	}
-	return parseSAMLRequestHead(xmlBytes)
+	return parseLogoutRequestHead(xmlBytes)
 }
 
 // checkEnvelopedSignature admits only the one signature shape SAML allows

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -116,5 +117,60 @@ func TestUserColumnWrites_StayInTenant(t *testing.T) {
 	}
 	if err := l.users.MarkEmailVerified(l.ctx, 9); err == nil {
 		t.Error("another tenant's user was marked verified")
+	}
+}
+
+func TestUpdateProfile_WritesOnlyChangedColumns(t *testing.T) {
+	const concurrent = `UPDATE mxid_user SET phone = '13900000000', email = 'new@example.com', email_verified = true, password_hash = 'new-hash', status = 3 WHERE id = 7`
+	l := newMailLogin(t, nil)
+	l.seedHolder(t, extUser, "alice", storedEmail, "13800000000", user.StatusActive)
+	old := l.backdate(t)
+	l.changeBeforeNextUpdate(t, concurrent)
+	// The form sends phone and address back as it was opened with them.
+	if err := l.users.UpdateProfile(l.ctx, extUser, "Alice", "13800000000", storedEmail); err != nil {
+		t.Fatal(err)
+	}
+	u := l.load(t)
+	assertAdminChangeKept(t, u)
+	if u.Email == nil || *u.Email != "new@example.com" || !u.EmailVerified {
+		t.Errorf("concurrent address was overwritten: %v verified %v", u.Email, u.EmailVerified)
+	}
+	if u.DisplayName == nil || *u.DisplayName != "Alice" || !u.UpdatedAt.After(old) {
+		t.Errorf("name %v, updated %v", u.DisplayName, u.UpdatedAt)
+	}
+}
+
+func TestUpdateProfile_WritesWhatWasAsked(t *testing.T) {
+	l := newMailLogin(t, nil)
+	l.seedHolder(t, extUser, "alice", storedEmail, "13800000000", user.StatusActive)
+	if err := l.users.MarkEmailVerified(l.ctx, extUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.users.UpdateProfile(l.ctx, extUser, "Alice", "13700000000", "new@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	u := l.load(t)
+	if *u.DisplayName != "Alice" || *u.Phone != "13700000000" || *u.Email != "new@example.com" || u.EmailVerified || u.EmailVerifiedAt != nil {
+		t.Errorf("%+v", u)
+	}
+	// Blank clears phone and address, and leaves the name.
+	if err := l.users.UpdateProfile(l.ctx, extUser, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if u := l.load(t); *u.DisplayName != "Alice" || u.Phone != nil || u.Email != nil {
+		t.Errorf("after blanks: name %v, phone %v, email %v", u.DisplayName, u.Phone, u.Email)
+	}
+}
+
+func TestUpdateProfile_AccountGoneMeanwhile(t *testing.T) {
+	l := newMailLogin(t, nil)
+	l.seedHolder(t, extUser, "alice", storedEmail, "", user.StatusActive)
+	l.changeBeforeNextUpdate(t, `UPDATE mxid_user SET deleted_at = CURRENT_TIMESTAMP WHERE id = 7`)
+	if err := l.users.UpdateProfile(l.ctx, extUser, "Alice", "", storedEmail); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Errorf("err = %v, want not found", err)
+	}
+	var live int64
+	if err := l.db.WithContext(l.ctx).Model(&user.User{}).Where("id = ?", extUser).Count(&live).Error; err != nil || live != 0 {
+		t.Errorf("the deleted account is back: %d live, %v", live, err)
 	}
 }

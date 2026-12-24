@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/imkerbos/mxid/pkg/dberr"
@@ -317,10 +318,22 @@ func (r *gormRepository) GetByPhone(ctx context.Context, tenantID int64, phone s
 	return &user, nil
 }
 
-// Update saves changes to an existing user.
-func (r *gormRepository) Update(ctx context.Context, user *User) error {
-	if err := r.db.WithContext(ctx).Save(user).Error; err != nil {
-		return fmt.Errorf("update user: %w", err)
+// UpdateFields writes only the columns it is given, for the reason
+// MarkEmailVerified gives. Saving the row would also insert it again when it is
+// gone, which brings a deleted account back.
+func (r *gormRepository) UpdateFields(ctx context.Context, id int64, columns map[string]any) error {
+	set := make(map[string]any, len(columns)+1)
+	maps.Copy(set, columns)
+	set["updated_at"] = time.Now()
+	result := r.db.WithContext(ctx).
+		Model(&User{}).
+		Where("id = ?", id).
+		Updates(set)
+	if result.Error != nil {
+		return fmt.Errorf("update user: %w", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
 	}
 	return nil
 }

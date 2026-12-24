@@ -33,11 +33,14 @@ var (
 	// Each key a scope of an exchange_subject_resource_ids resource, each value
 	// a list of scopes of resource_server_ids resources.
 	ErrBadExchangeScopeMap = fmt.Errorf("exchange_scope_map must map scopes of exchange_subject_resource_ids to lists of scopes of resource_server_ids (at most %d entries of %d scopes)", maxExchangeScopeMap, maxExchangeScopeTargets)
+	// Extra addresses a logout may land on, matched exactly by the engine.
+	ErrBadPostLogoutURIs = fmt.Errorf("post_logout_redirect_uris must list at most %d absolute http(s) URLs without credentials or fragment, each at most %d characters", maxPostLogoutURIs, resourceid.MaxLen)
 )
 
 const (
 	maxExchangeScopeMap     = 32
 	maxExchangeScopeTargets = 8
+	maxPostLogoutURIs       = 20
 )
 
 func init() {
@@ -53,6 +56,7 @@ func init() {
 	bind(ErrBadTokenExchange, errcode.NumTokenExchangeInvalid)
 	bind(ErrTokenExchangeNeeds, errcode.NumTokenExchangeNeeds)
 	bind(ErrBadExchangeScopeMap, errcode.NumExchangeScopeMapInvalid)
+	bind(ErrBadPostLogoutURIs, errcode.NumInvalidInput)
 }
 
 // The translated sentences cannot know these limits, so the refusal carries
@@ -99,11 +103,14 @@ var mapperReservedClaims = []string{"token_use", "jti", "azp", "iss", "sub", "au
 
 const maxResourceAllowlist = 50
 
-// validateOIDCResourceConfig checks the resource-related keys of cfg. tenantID
-// is the app's tenant, 0 for a shared app.
+// validateOIDCResourceConfig checks the resource-related keys of cfg and
+// post_logout_redirect_uris. tenantID is the app's tenant, 0 for a shared app.
 func (s *Service) validateOIDCResourceConfig(ctx context.Context, protocol string, tenantID int64, cfg map[string]any) error {
 	if protocol != ProtocolOIDC || cfg == nil {
 		return nil
+	}
+	if !validPostLogoutURIs(cfg["post_logout_redirect_uris"]) {
+		return ErrBadPostLogoutURIs
 	}
 	if v, ok := cfg["jwt_access_token"]; ok && v != nil {
 		if _, isBool := v.(bool); !isBool {
@@ -153,6 +160,24 @@ func (s *Service) validateOIDCResourceConfig(ctx context.Context, protocol strin
 		}
 	}
 	return s.validateExchangeScopeMap(ctx, tenantID, cfg["exchange_scope_map"], subjects, targets)
+}
+
+// validPostLogoutURIs checks the shape only. resourceid.Valid is the same rule
+// the engine applies when it reads the list.
+func validPostLogoutURIs(v any) bool {
+	if v == nil {
+		return true
+	}
+	list, isList := v.([]any)
+	if !isList || len(list) > maxPostLogoutURIs {
+		return false
+	}
+	for _, e := range list {
+		if uri, _ := e.(string); !resourceid.Valid(uri) {
+			return false
+		}
+	}
+	return true
 }
 
 // validateExchangeScopeMap checks exchange_scope_map against the scopes the

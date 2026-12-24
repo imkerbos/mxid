@@ -58,7 +58,9 @@ type Repository interface {
 	// case-insensitively, capped at limit (-1 for all).
 	FindByEmailFold(ctx context.Context, tenantID int64, email string, limit int) ([]*User, error)
 	GetByPhone(ctx context.Context, tenantID int64, phone string) (*User, error)
-	Update(ctx context.Context, user *User) error
+	// UpdateFields writes the named columns, and updated_at, of a live user.
+	// Without such a user it writes nothing and returns gorm.ErrRecordNotFound.
+	UpdateFields(ctx context.Context, id int64, columns map[string]any) error
 	Delete(ctx context.Context, id int64) error
 	// RestoreUser clears deleted_at on a soft-deleted account. Its identity
 	// bindings stay unbound — restoring them is a separate, separately-audited

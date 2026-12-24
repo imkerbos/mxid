@@ -186,6 +186,8 @@ type rsEnv struct {
 	metadata *ClientMetadataResolver
 	mu       sync.Mutex
 	events   []event.Event
+	// portalHome is read per request, as the runtime setting is.
+	portalHome string
 }
 
 func newRSEnv(t *testing.T) *rsEnv {
@@ -244,7 +246,7 @@ func newRSEnv(t *testing.T) *rsEnv {
 		WithResourceServers(env.registry, env.access, claims)
 
 	var cryptoKey [32]byte
-	provider, err := NewProvider(rsIssuerURL, env.storage, cryptoKey, true, nil)
+	provider, err := NewProvider(rsIssuerURL, env.storage, cryptoKey, true, nil, func(context.Context) (string, bool) { return env.portalHome, env.portalHome != "" })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -26,9 +26,13 @@ type DynamicIssuer func(r *http.Request) string
 // the issuer is always the static one (previous behaviour). The static issuer
 // is still validated at construction either way, so a broken boot issuer fails
 // loud at startup.
-func NewProvider(issuer string, storage op.Storage, cryptoKey [32]byte, allowInsecure bool, dynamicIssuer DynamicIssuer) (op.OpenIDProvider, error) {
+//
+// portalHome is where a logout lands that has no registered address to go to
+// (see endsession.go). nil = the root of whatever host serves the issuer.
+func NewProvider(issuer string, storage op.Storage, cryptoKey [32]byte, allowInsecure bool, dynamicIssuer DynamicIssuer, portalHome PortalHome) (op.OpenIDProvider, error) {
 	config := &op.Config{
-		CryptoKey:                cryptoKey,
+		CryptoKey: cryptoKey,
+		// Used only when portalHome has no answer.
 		DefaultLogoutRedirectURI: "/",
 		CodeMethodS256:           true, // PKCE S256
 		AuthMethodPost:           true, // client_secret_post
@@ -78,12 +82,14 @@ func NewProvider(issuer string, storage op.Storage, cryptoKey [32]byte, allowIns
 	// not a wrapper in mountedChain: only inside op's router is the issuer on
 	// the request context.
 	issParam := &authResponseIssuer{}
-	opts = append(opts, op.WithHttpInterceptors(issParam.interceptor))
+	endSession := &endSessionLanding{portalHome: portalHome}
+	opts = append(opts, op.WithHttpInterceptors(issParam.interceptor, endSession.interceptor))
 	provider, err := op.NewProvider(config, storage, issuerOption(issuer, dynamicIssuer), opts...)
 	if err != nil {
 		return nil, err
 	}
 	issParam.provider = provider
+	endSession.provider = provider
 	return provider, nil
 }
 

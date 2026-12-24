@@ -33,6 +33,7 @@ func Register(
 	serviceRegistry := NewServiceRegistry(rdb)
 	handler := NewHandler(issuer, portalURL, appRes, idRes, sessRes, tenantRes, store, serviceRegistry, logger)
 	handler.confirm = ssoflow.NewConfirmStore(rdb)
+	handler.logoutTokens = ssoflow.NewLogoutConfirmStore(rdb)
 	handler.appRoles = appRoles
 	handler.access = access
 	handler.RegisterRoutes(rg)

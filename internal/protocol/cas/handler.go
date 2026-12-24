@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/imkerbos/mxid/internal/protocol/logoutconfirm"
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
 	"github.com/imkerbos/mxid/pkg/errcode"
 	"github.com/imkerbos/mxid/pkg/response"
@@ -58,6 +59,11 @@ type Handler struct {
 	// confirm mints/consumes the one-time SSO login-confirmation token. Set by
 	// Register. nil = confirmation feature off (every login is seamless).
 	confirm *ssoflow.ConfirmStore
+	// logoutTokens backs the sign-out confirmation page. Set by Register. nil =
+	// a sign-out that needs confirming is refused.
+	logoutTokens *ssoflow.LogoutConfirmStore
+	// productName names the product on that page.
+	productName func(context.Context) string
 	// appRoles resolves the user's effective app roles (JIT elevations first) to
 	// emit as a multi-value CAS attribute. nil = no role attribute.
 	appRoles AppRoleResolver
@@ -70,6 +76,10 @@ type Handler struct {
 // SetURLProvider installs the runtime URL lookup. nil = stick with
 // config defaults (legacy behaviour).
 func (h *Handler) SetURLProvider(p urlswap.Provider) { h.urlProvider = p }
+
+// SetProductName installs the product name lookup for the sign-out
+// confirmation page. nil = the built-in name.
+func (h *Handler) SetProductName(f func(context.Context) string) { h.productName = f }
 
 func (h *Handler) resolveURLs(c *gin.Context) urlswap.URLs {
 	return urlswap.Resolve(c.Request.Context(), h.urlProvider, urlswap.URLs{
@@ -120,6 +130,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 		cas.GET("/proxyValidate", h.proxyValidate)
 		cas.GET("/p3/proxyValidate", h.p3ProxyValidate)
 		cas.GET("/logout", h.logout)
+		cas.POST("/logout", h.logout) // the confirmation page's form
 	}
 }
 
@@ -527,16 +538,39 @@ func (h *Handler) doValidate(c *gin.Context, includeAttributes, allowProxy bool)
 	c.Data(http.StatusOK, "application/xml; charset=utf-8", append([]byte(xml.Header), xmlBytes...))
 }
 
-// logout handles CAS logout.
+// logout handles CAS logout. CAS signs nothing, so the session ends at once only
+// when the browser vouches for who asked (see logoutconfirm); otherwise the user
+// is asked first.
 func (h *Handler) logout(c *gin.Context) {
 	sessionCookie, _ := c.Cookie("mxid_proto_sid")
-	if sessionCookie != "" {
+	service := c.Query("service")
+	if service == "" {
+		service = c.PostForm("service")
+	}
+	home, hasHome := urlswap.PortalHome(c.Request.Context(), h.urlProvider,
+		urlswap.URLs{Issuer: h.issuer, Portal: h.portalURL})
+
+	gate := logoutconfirm.Gate{Sessions: h.sessRes, Tokens: h.logoutTokens, ProductName: h.productName, Logger: h.logger}
+	decision := gate.Check(c, sessionCookie, logoutconfirm.Request{
+		AppURLs: func() []string {
+			app, err := h.appRes.GetApp(c.Request.Context(), c.Param("app_code"))
+			if err != nil || app == nil {
+				return nil
+			}
+			return h.parseCASConfig(app.ProtocolConfig).ServiceURLs
+		},
+		Home:   home,
+		Fields: []logoutconfirm.Field{{Name: "service", Value: service}},
+	})
+	if decision == logoutconfirm.Answered {
+		return
+	}
+	if decision == logoutconfirm.End && sessionCookie != "" {
 		_ = h.sessRes.DeleteSSOSession(c.Request.Context(), sessionCookie)
 		c.SetSameSite(http.SameSiteLaxMode)
 		c.SetCookie("mxid_proto_sid", "", -1, "/", "", false, true)
 	}
 
-	service := c.Query("service")
 	// FAIL-CLOSED: only follow ?service= on logout when it matches the
 	// calling SP's registered ServiceURLs. The route carries :app_code, so
 	// unlike the old comment claimed we DO have an app context here — resolve
@@ -554,8 +588,7 @@ func (h *Handler) logout(c *gin.Context) {
 		}
 	}
 
-	if home, ok := urlswap.PortalHome(c.Request.Context(), h.urlProvider,
-		urlswap.URLs{Issuer: h.issuer, Portal: h.portalURL}); ok {
+	if hasHome {
 		c.Redirect(http.StatusFound, home)
 		return
 	}

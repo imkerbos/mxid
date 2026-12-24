@@ -84,12 +84,16 @@ func newSLOEnv(t *testing.T, issuer, portal, spCert string) *sloEnv {
 	apps := codeOnlyApps(t, map[string]map[string]any{
 		"aws": {"sp_entity_id": "sp", "acs_url": sloTestACS, "sp_cert": spCert},
 	})
-	h := NewHandler(issuer, portal, apps, nil, sessions, nil, nil, nil)
 	engine := gin.New()
-	h.RegisterRoutes(engine.Group("/protocol"))
-	return &sloEnv{engine: engine, rdb: rdb, h: h, sid: sess.ID}
+	module := Register(engine.Group("/protocol"), issuer, portal, apps, nil, sessions, nil, nil, nil, nil, rdb, nil)
+	// The sign-in confirmation is not under test; without it /sso and /resume
+	// answer directly.
+	module.Handler.confirm = nil
+	return &sloEnv{engine: engine, rdb: rdb, h: module.Handler, sid: sess.ID}
 }
 
+// slo is a sign-out the user started, unless mutate says otherwise: with
+// Sec-Fetch-Site: none it needs no confirmation (see slo_confirm_test.go).
 func (e *sloEnv) slo(method, rawParams string, mutate func(*http.Request)) *httptest.ResponseRecorder {
 	const path = "/protocol/saml/aws/slo"
 	req := httptest.NewRequest(http.MethodGet, path+"?"+rawParams, nil)
@@ -98,6 +102,7 @@ func (e *sloEnv) slo(method, rawParams string, mutate func(*http.Request)) *http
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	req.AddCookie(&http.Cookie{Name: "mxid_proto_sid", Value: e.sid})
+	req.Header.Set("Sec-Fetch-Site", "none")
 	if mutate != nil {
 		mutate(req)
 	}
@@ -162,7 +167,6 @@ func TestSLO_LandsOnPortalOrAcceptedRelayState(t *testing.T) {
 		{"foreign RelayState, POST", http.MethodPost, url.Values{"RelayState": {"https://evil.example/"}}, home},
 		{"foreign RelayState from a known SP", http.MethodGet,
 			url.Values{"SAMLRequest": {request}, "RelayState": {"https://evil.example/"}}, home},
-		{"undecodable LogoutRequest", http.MethodGet, url.Values{"SAMLRequest": {"!!!"}}, home},
 		{"accepted RelayState", http.MethodGet,
 			url.Values{"SAMLRequest": {request}, "RelayState": {"https://sp.example.com/bye"}}, "https://sp.example.com/bye"},
 	} {

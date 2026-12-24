@@ -101,22 +101,27 @@ func (a *portalUserQuerierAdapter) UpdateProfile(ctx context.Context, userID int
 	if err != nil {
 		return err
 	}
-	if displayName != "" {
-		u.DisplayName = &displayName
+	// Only what changed is written, as in user.Service.Update.
+	columns := map[string]any{}
+	if displayName != "" && !equalStringPtr(u.DisplayName, &displayName) {
+		columns["display_name"] = displayName
 	}
 	pCopy := phone
 	newPhone := &pCopy
 	if phone == "" {
 		newPhone = nil
 	}
-	if !equalStringPtr(u.Phone, newPhone) && newPhone != nil {
+	phoneChanged := !equalStringPtr(u.Phone, newPhone)
+	if phoneChanged && newPhone != nil {
 		if _, err := a.userModule.Repo.GetByPhone(ctx, u.TenantID, *newPhone); err == nil {
 			return user.ErrPhoneExists
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("check phone: %w", err)
 		}
 	}
-	u.Phone = newPhone
+	if phoneChanged {
+		columns["phone"] = newPhone
+	}
 
 	eCopy := email
 	newEmail := &eCopy
@@ -131,12 +136,12 @@ func (a *portalUserQuerierAdapter) UpdateProfile(ctx context.Context, userID int
 			return user.ErrEmailExists
 		}
 	}
-	u.Email = newEmail
 	if emailChanged {
-		u.EmailVerified = false
-		u.EmailVerifiedAt = nil
+		columns["email"] = newEmail
+		columns["email_verified"] = false
+		columns["email_verified_at"] = nil
 	}
-	return a.userModule.Repo.Update(ctx, u)
+	return a.userModule.Repo.UpdateFields(ctx, userID, columns)
 }
 
 func equalStringPtr(a, b *string) bool {

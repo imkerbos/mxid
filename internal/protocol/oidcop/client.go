@@ -62,6 +62,8 @@ type clientConfig struct {
 	// field name/shape as the hand-rolled engine's oidc.Config.RateLimitPerMin
 	// so a client's configured limit carries over unchanged across engines.
 	RateLimitPerMin int `json:"rate_limit_per_min"`
+	// PostLogoutRedirectURIs are registered in addition to the app's logout_url.
+	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
 
 	// RFC 8707 resource indicators. All three are read only when a request
 	// actually names a resource this client is allowed (see resource.go), so an
@@ -166,10 +168,18 @@ func (c *oidcClient) DevMode() bool             { return false }
 func (c *oidcClient) ClockSkew() time.Duration  { return 0 }
 
 func (c *oidcClient) PostLogoutRedirectURIs() []string {
+	var out []string
 	if c.app.LogoutURL != "" {
-		return []string{c.app.LogoutURL}
+		out = append(out, c.app.LogoutURL)
 	}
-	return nil
+	for _, uri := range c.cfg.PostLogoutRedirectURIs {
+		// Checked again because a value stored before the key had a meaning was
+		// never validated.
+		if resourceid.Valid(uri) {
+			out = append(out, uri)
+		}
+	}
+	return out
 }
 
 func (c *oidcClient) ApplicationType() op.ApplicationType {

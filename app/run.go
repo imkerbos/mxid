@@ -1506,7 +1506,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// the engine reads documents through it, and the console verifies a URL
 	// with it before an app is registered under it.
 	clientMetadata := oidcop.NewClientMetadataResolver(a.Redis, a.Logger)
-	oidcLogoutSvc, oidcTokenRevoker, err := wireOIDCOP(workerCtx, a, issuer, appResolver, idResolver, sessResolver, sessionMgr, accessAdapter, tenantResolver, appRolesAdapter, oidcIssuerResolver, resourceserver.ProtocolResolver{Repo: resourceServerModule.Repo}, clientMetadata)
+	oidcLogoutSvc, oidcTokenRevoker, err := wireOIDCOP(workerCtx, a, issuer, appResolver, idResolver, sessResolver, sessionMgr, accessAdapter, tenantResolver, appRolesAdapter, oidcIssuerResolver, urlProvider, resourceserver.ProtocolResolver{Repo: resourceServerModule.Repo}, clientMetadata)
 	if err != nil {
 		a.Logger.Fatal("wire zitadel OIDC engine: " + err.Error())
 	}
@@ -1582,6 +1582,13 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// urlProvider (defined above, before wireOIDCOP) also drives SAML/CAS.
 	samlModule.Handler.SetURLProvider(urlProvider)
 	casModule.Handler.SetURLProvider(urlProvider)
+	// The name on their sign-out confirmation page.
+	productName := func(ctx context.Context) string {
+		branding, _ := settingService.Branding(ctx, a.Config.Tenant.DefaultID)
+		return branding.ProductName
+	}
+	samlModule.Handler.SetProductName(productName)
+	casModule.Handler.SetProductName(productName)
 
 	// JIT access service (deferred from §6.8 until the protocol handlers exist).
 	//

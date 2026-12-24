@@ -170,7 +170,7 @@ func TestWellKnownAliases_RealProvider_IssuerNotFromHost(t *testing.T) {
 	storage := NewStorage(rdb, rsKeys{key: key}, clients, nil, nil, nil, DefaultConfig())
 	var cryptoKey [32]byte
 	const issuer = "https://idp.example.com" + wkIssuerPath
-	provider, err := NewProvider(issuer, storage, cryptoKey, true, nil)
+	provider, err := NewProvider(issuer, storage, cryptoKey, true, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
