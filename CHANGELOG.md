@@ -82,6 +82,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   true only for an address its holder confirmed. Changing only upper or lower
   case keeps the mark. Addresses changed in the console before this release are
   not re-examined.
+- Signing out of an OIDC app now revokes that app's tokens for the user under
+  every subject strategy, and reports an error when it cannot. JWT access tokens
+  already handed to an app stay valid there until they expire. **Upgrade note:**
+  for sign-ins made before the upgrade this can miss tokens when the user's
+  username or email, or the app's subject strategy, has changed since, or when
+  that sign-in has no refresh token left while others of the user's do; the
+  server log then names the app. If two accounts share the email an app
+  identifies users by, signing out with such a sign-in fails until one of them
+  is changed. The app's emergency revoke ends all its tokens at once, and also
+  replaces its client secret.
 
 ### Fixed
 

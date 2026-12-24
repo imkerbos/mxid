@@ -51,6 +51,7 @@ linters:
         - 'github.com/imkerbos/mxid/app\.offboardWebhookDispatcher$'
         - 'github.com/imkerbos/mxid/app\.oidcAccessAdapter$'
         - 'github.com/imkerbos/mxid/app\.oidcAppRolesAdapter$'
+        - 'github.com/imkerbos/mxid/app\.oidcSubjectUsers$'
         - 'github.com/imkerbos/mxid/app\.permissionGroupLookupAdapter$'
         - 'github.com/imkerbos/mxid/app\.permissionOrgLookupAdapter$'
         - 'github.com/imkerbos/mxid/app\.portalAPITokenAdapter$'

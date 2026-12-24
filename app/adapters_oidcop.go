@@ -16,6 +16,7 @@ import (
 	"github.com/imkerbos/mxid/internal/bootstrap"
 	"github.com/imkerbos/mxid/internal/domain/app"
 	"github.com/imkerbos/mxid/internal/domain/oidckey"
+	"github.com/imkerbos/mxid/internal/domain/user"
 	"github.com/imkerbos/mxid/internal/protocol/oidclogout"
 	"github.com/imkerbos/mxid/internal/protocol/oidcop"
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
@@ -23,6 +24,7 @@ import (
 	"github.com/imkerbos/mxid/pkg/safehttp"
 	"github.com/imkerbos/mxid/pkg/session"
 	"github.com/imkerbos/mxid/pkg/ssoflow"
+	"github.com/imkerbos/mxid/pkg/tenantscope"
 	"github.com/imkerbos/mxid/pkg/urlswap"
 )
 
@@ -87,7 +89,8 @@ func wireOIDCOP(
 	// reuse-detection audit signal (event.OIDCTokenReuse); nil-safe if ever
 	// unwired.
 	storage := oidcop.NewStorage(a.Redis, keySvc, clients, claims, claims, a.EventBus, oidcop.DefaultConfig()).
-		WithResourceServers(resourceServers, access, claims)
+		WithResourceServers(resourceServers, access, claims).
+		WithSubjectUsers(oidcSubjectUsers{repo: user.NewGormRepository(a.DB)}, tenantResolver, a.Config.Tenant.DefaultID)
 
 	cryptoKey := a.MasterKey.Derive("oidc-op-crypto-v1")
 	// Dynamic issuer: honour a runtime external-URL override (settings) the same
@@ -197,4 +200,27 @@ func wireOIDCOP(
 	// the OIDC token store, which is Redis state owned by this layer. Handing
 	// the domain service a function keeps the dependency pointing inward.
 	return logoutSvc, storage.RevokeAllForClient, nil
+}
+
+// oidcSubjectUsers finds the users an id_token's `sub` can name. The end-session
+// endpoint has no session, so the tenant is the app's.
+type oidcSubjectUsers struct{ repo user.Repository }
+
+// subjectUserCap bounds legacy accounts that differ only by case.
+const subjectUserCap = 10
+
+func (u oidcSubjectUsers) UserIDsByUsername(ctx context.Context, tenantID int64, username string) ([]int64, error) {
+	return userIDs(u.repo.FindByUsernameFold(tenantscope.WithTenant(ctx, tenantID), tenantID, username, subjectUserCap))
+}
+
+func (u oidcSubjectUsers) UserIDsByEmail(ctx context.Context, tenantID int64, email string) ([]int64, error) {
+	return userIDs(u.repo.FindByEmailFold(tenantscope.WithTenant(ctx, tenantID), tenantID, email, subjectUserCap))
+}
+
+func userIDs(users []*user.User, err error) ([]int64, error) {
+	ids := make([]int64, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	return ids, err
 }

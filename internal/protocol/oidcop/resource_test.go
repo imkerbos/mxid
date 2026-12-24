@@ -188,6 +188,8 @@ type rsEnv struct {
 	events   []event.Event
 	// portalHome is read per request, as the runtime setting is.
 	portalHome string
+	// authAt is when the next login happens; zero means now.
+	authAt time.Time
 }
 
 func newRSEnv(t *testing.T) *rsEnv {
@@ -291,13 +293,22 @@ func (e *rsEnv) authorize(clientID string, extra url.Values) *http.Response {
 // the authorization code.
 func (e *rsEnv) login(clientID string, extra url.Values) string {
 	e.t.Helper()
+	return e.loginAs(clientID, rsUserID, "", extra)
+}
+
+func (e *rsEnv) loginAs(clientID string, userID int64, sid string, extra url.Values) string {
+	e.t.Helper()
 	resp := e.authorize(clientID, extra)
 	loc, err := url.Parse(resp.Header.Get("Location"))
 	if err != nil || loc.Query().Get("authRequestID") == "" {
 		e.t.Fatalf("authorize did not reach login: status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	id := loc.Query().Get("authRequestID")
-	if err := e.storage.AuthRequestDone(context.Background(), id, strconv.FormatInt(rsUserID, 10), time.Now(), []string{"pwd"}, ""); err != nil {
+	authAt := e.authAt
+	if authAt.IsZero() {
+		authAt = time.Now()
+	}
+	if err := e.storage.AuthRequestDone(context.Background(), id, strconv.FormatInt(userID, 10), authAt, []string{"pwd"}, sid); err != nil {
 		e.t.Fatal(err)
 	}
 	cb, err := rsHTTP.Get(e.srv.URL + rsMountPrefix + "/authorize/callback?id=" + url.QueryEscape(id))
