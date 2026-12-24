@@ -1048,6 +1048,10 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		}
 		return total
 	})
+	dashboardModule.Service.SetMailEnabledCheck(func(ctx context.Context, tenantID int64) (bool, error) {
+		cfg, err := settingService.MailSMTP(ctx, tenantID)
+		return cfg.Enabled, err
+	})
 
 	consentModule := consent.Register(a)
 

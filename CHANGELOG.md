@@ -129,6 +129,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- "Logins today" on the dashboard could disagree with the last day of the login
+  trend when the server and the database ran in different time zones. Both now
+  follow the time zone of the administrator's browser.
+- Audit entries for issued OIDC tokens now carry the user as actor and the app as
+  resource; both columns used to be empty. Tokens issued to an app on its own
+  behalf still have no actor. Existing entries are unchanged. These entries hold
+  no user name, so the audit page and the dashboard show the user ID, as they now
+  do for any entry with an actor but no name.
+- The dashboard's recent audit list no longer fills up with generic API entries,
+  which the audit page already hides by default.
+- The portal app list left apps out when the catalogue held more than 100, and
+  its sidebar counts could disagree with it. Both now come from the same set:
+  every enabled app the user may open, up to the 1,000 newest.
 - Signing out through CAS or SAML left the browser on a page of raw JSON when
   the sign-out link carried no return address (`service` or `RelayState`), or
   one the app does not have registered. It now opens the portal instead.
@@ -171,6 +184,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The console dashboard now also shows live sessions, organizations, groups and
+  identity sources; enabled accounts and apps unused for 30 days; access requests
+  and offboardings waiting for an administrator; sign-ins by hour of day; sign-in
+  failures by reason; second factors in use; change against the previous period;
+  and a health panel with the license state, the next expiry of the OIDC signing
+  key and SAML signing certificates, and whether outgoing mail is on. The accounts
+  and source addresses with the most failed sign-ins appear only for
+  administrators who may read the audit log. Dormant apps include SAML and CAS
+  apps that people open from the app's side, because such sign-ins are not
+  recorded; the card says how many those are.
 - OIDC apps can register more than one address to return to after signing out:
   `post_logout_redirect_uris` in the app's protocol settings, up to 20 absolute
   http(s) URLs, in addition to the logout URL. An address must match exactly,
@@ -180,6 +203,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Dashboard figures will differ after the upgrade. Active users now include
+  people who opened an app or were issued an OIDC token, not only those who
+  signed in, and the week and month count whole days including today. "Last 7
+  days" and "last 30 days" mean that many calendar days, today included, in every
+  card and chart. "Top apps" adds OIDC tokens issued to portal launches and shows
+  the two apart.
+- `GET /api/v1/console/dashboard/overview` accepts `tz`, an IANA time zone in
+  which days are counted (UTC when missing or unknown). `range` accepts 7 and 30;
+  any other value now means 7.
+- Sign-ins from private, loopback, link-local and carrier-grade NAT addresses are
+  shown as "Internal network" in the dashboard's country chart instead of
+  "unknown".
+- The dashboard's "Export CSV" button is now called "Export audit log", which is
+  what it has always exported.
 - Dynamic group rules on `username` and `email` now ignore upper and lower case
   for "equals" and "not equals", as the other operators on these fields, sign-in
   and uniqueness already did. Rules on other fields are unchanged.
