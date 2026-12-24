@@ -87,6 +87,9 @@ func rsaPublicKeyFromCertPEM(certPEM string) (*rsa.PublicKey, error) {
 type verifiedRedirect struct {
 	samlRequest string
 	relayState  string
+	// query is the signed string and its signature, as sent: verifying it again
+	// gives the same result.
+	query string
 }
 
 // verifyRedirectSignature authenticates an incoming HTTP-Redirect binding SAML
@@ -144,7 +147,47 @@ func verifyRedirectSignature(rawQuery, certPEM string) (verifiedRedirect, error)
 	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig); err != nil {
 		return verifiedRedirect{}, err
 	}
-	return verifiedRedirect{samlRequest: decoded["SAMLRequest"], relayState: decoded["RelayState"]}, nil
+	return verifiedRedirect{
+		samlRequest: decoded["SAMLRequest"],
+		relayState:  decoded["RelayState"],
+		query:       signed + "&Signature=" + raw["Signature"],
+	}, nil
+}
+
+const (
+	// maxLogoutRequestAge is how long after it was issued a signed LogoutRequest
+	// may still act by itself, whatever lifetime it gives itself.
+	maxLogoutRequestAge = 5 * time.Minute
+	// maxLogoutClockSkew is how far the SP's clock may be ahead or behind.
+	maxLogoutClockSkew = 2 * time.Minute
+)
+
+// checkCurrent reports why a verified LogoutRequest is not a wish of the SP for
+// this endpoint at this moment, or nil. Anything missing or unreadable counts
+// against it, except Destination, which is only compared when present, as for an
+// AuthnRequest.
+//
+// Errors carry no text from the message, as they are logged.
+func (r samlRequestHead) checkCurrent(now time.Time, sloURL string) error {
+	expires, err := time.Parse(time.RFC3339, r.NotOnOrAfter)
+	if err != nil {
+		return errors.New("NotOnOrAfter missing or unreadable")
+	}
+	issued, err := time.Parse(time.RFC3339, r.IssueInstant)
+	if err != nil {
+		return errors.New("IssueInstant missing or unreadable")
+	}
+	switch {
+	case !now.Before(expires.Add(maxLogoutClockSkew)):
+		return errors.New("NotOnOrAfter has passed")
+	case now.Sub(issued) > maxLogoutRequestAge:
+		return errors.New("IssueInstant is too long ago")
+	case issued.Sub(now) > maxLogoutClockSkew:
+		return errors.New("IssueInstant is in the future")
+	case r.Destination != "" && r.Destination != sloURL:
+		return errors.New("Destination is not this endpoint")
+	}
+	return nil
 }
 
 // verifyPostSignature authenticates an HTTP-POST binding LogoutRequest by its

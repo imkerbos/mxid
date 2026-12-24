@@ -113,6 +113,16 @@ func TestCASLogout_WhoMayActWithoutConfirmation(t *testing.T) {
 			r.Header.Set("Origin", "https://app.example.com")
 		}, true},
 
+		{"image on this site", fetchedBy("same-origin", "no-cors", "image", ""), false},
+		{"fetch from this site", fetchedBy("same-origin", "cors", "empty", ""), false},
+		{"iframe on this site", fetchedBy("same-origin", "navigate", "iframe", ""), false},
+		{"image on the same site", fetchedBy("same-site", "no-cors", "image", ""), false},
+		{"iframe on the same site", fetchedBy("same-site", "navigate", "iframe", ""), false},
+		{"document that is no navigation, same site", fetchedBy("same-site", "no-cors", "document", ""), false},
+		{"image not started by a page", fetchedBy("none", "no-cors", "image", ""), false},
+		{"not started by a page, no destination", fetchedBy("none", "navigate", "", ""), false},
+		{"not started by a page, no mode", fetchedBy("none", "", "document", ""), false},
+
 		{"no Referer", crossSiteNavigation(""), false},
 		{"another site", crossSiteNavigation(evil), false},
 		{"look-alike host", crossSiteNavigation("https://app.example.com.evil.example/"), false},
@@ -426,5 +436,94 @@ func TestCASLogout_OneTokenPerSession(t *testing.T) {
 	}
 	if ttl := e.rdb.TTL(ctx, "ssologout:"+e.sid).Val(); ttl <= 0 || ttl > 10*time.Minute {
 		t.Errorf("token TTL = %v", ttl)
+	}
+}
+
+// A browser that loads the address ahead of time has not signed anyone out, and
+// what it loaded must still work if the user then goes there.
+func TestCASLogout_PrefetchChangesNothing(t *testing.T) {
+	for name, header := range map[string][2]string{
+		"prefetch":             {"Sec-Purpose", "prefetch"},
+		"prerender":            {"Sec-Purpose", "prefetch;prerender"},
+		"prerender alone":      {"Sec-Purpose", "prerender"},
+		"through a proxy":      {"Sec-Purpose", "prefetch;anonymous-client-ip"},
+		"other case":           {"Sec-Purpose", "Prefetch"},
+		"older browser":        {"Purpose", "prefetch"},
+		"older Mozilla":        {"X-Moz", "prefetch"},
+		"beside another value": {"Purpose", "x, prefetch"},
+	} {
+		for from, headers := range map[string]func(*http.Request){
+			"address bar":     fetchedBy("none", "navigate", "document", ""),
+			"this site":       fetchedBy("same-origin", "navigate", "document", ""),
+			"the app":         crossSiteNavigation("https://app.example.com/"),
+			"unknown browser": fetchedBy("", "", "", ""),
+		} {
+			t.Run(name+", "+from, func(t *testing.T) {
+				e := newLogoutEnv(t, logoutTestIssuer, logoutTestPortal, nil)
+				before := e.rdb.DBSize(context.Background()).Val()
+				w := e.logout("app1", logoutTestService, func(r *http.Request) {
+					headers(r)
+					r.Header.Set(header[0], header[1])
+				})
+				assertConfirmationPage(t, e, w)
+				if after := e.rdb.DBSize(context.Background()).Val(); after != before {
+					t.Errorf("stored keys %d -> %d", before, after)
+				}
+				if got := w.Header().Get("Cache-Control"); got != "no-store" {
+					t.Errorf("Cache-Control = %q", got)
+				}
+				action, form := pageForm(t, w)
+				if form.Has("confirm_token") {
+					t.Fatal("a prefetched page carries a token")
+				}
+				assertLogoutRedirect(t, e, e.submit(action, form, e.sid, nil), logoutTestService)
+			})
+		}
+	}
+	t.Run("does not spend a token", func(t *testing.T) {
+		e := newLogoutEnv(t, logoutTestIssuer, logoutTestPortal, nil)
+		action, form := pageForm(t, e.logout("app1", "", crossSiteNavigation("")))
+		assertConfirmationPage(t, e, e.submit(action, form, e.sid, func(r *http.Request) { r.Header.Set("Sec-Purpose", "prefetch") }))
+		assertLogoutRedirect(t, e, e.submit(action, form, e.sid, nil), logoutTestPortal+"/")
+	})
+	t.Run("another purpose is none of ours", func(t *testing.T) {
+		e := newLogoutEnv(t, logoutTestIssuer, logoutTestPortal, nil)
+		w := e.logout("app1", "", func(r *http.Request) { r.Header.Set("Purpose", "x") })
+		assertLogoutRedirect(t, e, w, logoutTestPortal+"/")
+	})
+}
+
+func TestCASLogout_DisabledAppIsNotTrusted(t *testing.T) {
+	for _, status := range []int{0, 2} {
+		e := newLogoutEnv(t, logoutTestIssuer, logoutTestPortal, nil)
+		app := casAppConfig(9, false, logoutTestService)
+		app.Status = status
+		e.module.Handler.appRes = stubAppResolver{app: app}
+		assertConfirmationPage(t, e, e.logout("app1", "", crossSiteNavigation("https://app.example.com/")))
+		// The user still can.
+		assertLogoutRedirect(t, e, e.logout("app1", "", nil), logoutTestPortal+"/")
+	}
+}
+
+func TestCASLogout_OverlongServiceIsDropped(t *testing.T) {
+	longest := logoutTestService + "/" + strings.Repeat("a", 4096-len(logoutTestService)-1)
+	for name, tc := range map[string]struct{ service, echoed, want string }{
+		"at the limit":   {longest, longest, longest},
+		"over the limit": {longest + "a", "", logoutTestPortal + "/"},
+		"megabytes":      {strings.Repeat("a", 3<<20), "", logoutTestPortal + "/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLogoutEnv(t, logoutTestIssuer, logoutTestPortal, nil)
+			w := e.submit(casLogoutPath, url.Values{"service": {tc.service}}, e.sid, crossSiteNavigation(""))
+			assertConfirmationPage(t, e, w)
+			action, form := pageForm(t, w)
+			if form.Get("service") != tc.echoed || w.Body.Len() > 16<<10 {
+				t.Fatalf("page of %d bytes repeats a service of %d", w.Body.Len(), len(form.Get("service")))
+			}
+			assertLogoutRedirect(t, e, e.submit(action, form, e.sid, nil), tc.want)
+			// The same without the page in between.
+			e = newLogoutEnv(t, logoutTestIssuer, logoutTestPortal, nil)
+			assertLogoutRedirect(t, e, e.submit(casLogoutPath, url.Values{"service": {tc.service}}, e.sid, nil), tc.want)
+		})
 	}
 }

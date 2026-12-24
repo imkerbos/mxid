@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"html"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -42,7 +43,7 @@ var pageTmpl = template.Must(template.New("logout").Parse(`<!DOCTYPE html>
 <main>
 <h1>{{.Text.Before}}{{.Product}}{{.Text.After}}</h1>
 <p>{{.Text.Why}}</p>
-<form method="post" action="{{.Action}}">
+<form method="post" {{.Action}}>
 {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
 {{end}}<button type="submit">{{.Text.Confirm}}</button>
 {{with .Home}}<a href="{{.}}">{{$.Text.Cancel}}</a>
@@ -82,6 +83,15 @@ func textFor(acceptLanguage string) pageText {
 	return pageTexts[i]
 }
 
+// formAction is the form's action attribute: this endpoint, with query as it
+// is. The template would normalize the query's percent-encoding, and with it
+// break the signature over it, so the attribute is escaped here instead.
+func formAction(path, query string) template.HTMLAttr {
+	action := (&url.URL{Path: path, RawQuery: query}).String()
+	return template.HTMLAttr(`action="` + html.EscapeString(action) + `"`) //nolint:gosec // escaped, and path starts with a slash
+}
+
+// render writes the page. Without a token it can be shown but proves nothing.
 func (g Gate) render(c *gin.Context, req Request, token string) {
 	product := defaultProductName
 	if g.ProductName != nil {
@@ -95,16 +105,19 @@ func (g Gate) render(c *gin.Context, req Request, token string) {
 			fields = append(fields, f)
 		}
 	}
-	fields = append(fields, Field{tokenField, token})
+	if token != "" {
+		fields = append(fields, Field{tokenField, token})
+	}
 
 	var buf bytes.Buffer
 	if err := pageTmpl.Execute(&buf, struct {
-		Text                  pageText
-		Product, Action, Home string
-		Fields                []Field
+		Text          pageText
+		Product, Home string
+		Action        template.HTMLAttr
+		Fields        []Field
 	}{
 		textFor(c.GetHeader("Accept-Language")),
-		product, (&url.URL{Path: c.Request.URL.Path}).EscapedPath(), req.Home, fields,
+		product, req.Home, formAction(c.Request.URL.Path, req.Query), fields,
 	}); err != nil {
 		g.logger().Error("render logout confirmation", zap.Error(err))
 		response.InternalError(c, "")

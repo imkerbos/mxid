@@ -103,6 +103,10 @@ const (
 	resourceTokenLifetimeDefault = resourceid.TokenLifetimeDefault
 )
 
+// ConfigShape is a value of the type protocol_config is read into, for the app
+// domain to learn its keys from.
+func ConfigShape() any { return clientConfig{} }
+
 // claimMapper is one declarative per-app claim projection (Keycloak "mapper" /
 // Auth0 "rule" equivalent): emit Claim from the dotted identity Source, gated by
 // Scope ("" or "*" = always).

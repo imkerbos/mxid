@@ -45,6 +45,10 @@ type oidcProtocolConfig struct {
 	BackchannelLogoutSessionRequired bool   `json:"backchannel_logout_session_required"`
 }
 
+// ConfigShape is a value of the type protocol_config is read into, for the app
+// domain to learn its keys from.
+func ConfigShape() any { return oidcProtocolConfig{} }
+
 // Service fans out signed logout_tokens to every OIDC RP participating in a
 // user's protocol SSO session(s). Engine independent: it depends only on
 // session.Manager, the participation Index, resolver.AppResolver, and a

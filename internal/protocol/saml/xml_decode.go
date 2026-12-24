@@ -69,10 +69,16 @@ func decodeSAMLRequest(encoded string) ([]byte, error) {
 }
 
 // samlRequestHead is what MXID reads from an AuthnRequest or LogoutRequest.
-// Either field is empty when the message lacks it.
+// Each field is empty when the message lacks it. The last three are read from a
+// LogoutRequest only (see checkCurrent), and unparsed: a malformed time is no
+// reason to refuse the message.
 type samlRequestHead struct {
 	ID     string `xml:"ID,attr"`
 	Issuer string `xml:"Issuer"`
+
+	IssueInstant string `xml:"IssueInstant,attr"`
+	NotOnOrAfter string `xml:"NotOnOrAfter,attr"`
+	Destination  string `xml:"Destination,attr"`
 }
 
 func parseSAMLRequestHead(xmlBytes []byte) (samlRequestHead, error) {

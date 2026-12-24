@@ -164,6 +164,7 @@ func TestVerifyRedirectSignatureAcceptsAGenuineRequest(t *testing.T) {
 		if withRelay {
 			want.relayState = "https://sp/after"
 		}
+		want.query = q
 		if got != want {
 			t.Fatalf("withRelay=%v: returned %+v, want the decoded values that were signed", withRelay, got)
 		}

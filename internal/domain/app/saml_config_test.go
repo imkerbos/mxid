@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -240,6 +242,8 @@ func TestValidateSAMLConfig_EncryptNeedsCert(t *testing.T) {
 		{"encryption on, no cert", map[string]any{"encrypt_assertion": true}, ErrSAMLEncryptNeedsCert},
 		{"encryption on, blank cert", map[string]any{"encrypt_assertion": true, "sp_cert": "  \n"}, ErrSAMLEncryptNeedsCert},
 		{"encryption on, cert removed", map[string]any{"encrypt_assertion": true, "sp_cert": nil}, ErrSAMLEncryptNeedsCert},
+		{"encryption on, key cannot encrypt", map[string]any{"encrypt_assertion": true, "sp_cert": ed25519CertPEM(t)}, ErrSAMLEncryptNeedsRSA},
+		{"encryption off, key cannot encrypt", map[string]any{"encrypt_assertion": false, "sp_cert": ed25519CertPEM(t)}, nil},
 	}
 	for _, tc := range cases {
 		if err := validateSAMLConfig(ProtocolSAML, tc.cfg); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
@@ -279,16 +283,30 @@ func TestSAMLEncryptNeedsCert_CheckedAgainstStoredConfig(t *testing.T) {
 	}
 }
 
-// spCertPEM returns a throwaway self-signed certificate.
+// spCertPEM returns a throwaway self-signed certificate with an RSA key.
 func spCertPEM(t *testing.T) string {
 	t.Helper()
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return selfSignedPEM(t, key)
+}
+
+func ed25519CertPEM(t *testing.T) string {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return selfSignedPEM(t, key)
+}
+
+func selfSignedPEM(t *testing.T, key crypto.Signer) string {
+	t.Helper()
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "sp"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,5 +371,25 @@ func TestSAMLSPCert_RefusedOnEveryWritePath(t *testing.T) {
 	}
 	if repo.writes != 0 {
 		t.Fatalf("a refused config reached storage (%d writes)", repo.writes)
+	}
+}
+
+func TestValidateSAMLConfig_EncryptAssertionIsABoolean(t *testing.T) {
+	cert := spCertPEM(t)
+	for _, v := range []any{"true", "false", "", 1.0, 0.0, []any{true}, map[string]any{}} {
+		cfg := map[string]any{"encrypt_assertion": v, "sp_cert": cert}
+		if err := validateSAMLConfig(ProtocolSAML, cfg); !errors.Is(err, ErrBadSAMLEncryptAssertion) {
+			t.Errorf("%#v: err = %v, want ErrBadSAMLEncryptAssertion", v, err)
+		}
+	}
+	for _, v := range []any{true, false, nil} {
+		if err := validateSAMLConfig(ProtocolSAML, map[string]any{"encrypt_assertion": v, "sp_cert": cert}); err != nil {
+			t.Errorf("%#v refused: %v", v, err)
+		}
+	}
+	for _, err := range []error{ErrBadSAMLEncryptAssertion, ErrSAMLEncryptNeedsRSA} {
+		if c, ok := errcode.Lookup(err); !ok || c.HTTP != 400 || c.Num != errcode.NumInvalidInput {
+			t.Errorf("%v: code = %+v ok=%v", err, c, ok)
+		}
 	}
 }

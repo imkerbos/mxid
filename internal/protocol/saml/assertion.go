@@ -48,3 +48,10 @@ func ValidateSPCert(certPEM string) error {
 	_, err = x509.ParseCertificate(der)
 	return err
 }
+
+// ValidateEncryptionCert is ValidateSPCert for an app that encrypts assertions,
+// which takes an RSA key.
+func ValidateEncryptionCert(certPEM string) error {
+	_, err := rsaPublicKeyFromCertPEM(certPEM)
+	return err
+}

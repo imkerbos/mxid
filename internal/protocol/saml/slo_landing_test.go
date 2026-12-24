@@ -92,8 +92,8 @@ func newSLOEnv(t *testing.T, issuer, portal, spCert string) *sloEnv {
 	return &sloEnv{engine: engine, rdb: rdb, h: module.Handler, sid: sess.ID}
 }
 
-// slo is a sign-out the user started, unless mutate says otherwise: with
-// Sec-Fetch-Site: none it needs no confirmation (see slo_confirm_test.go).
+// slo is a sign-out the user started, unless mutate says otherwise: an address
+// they opened themselves needs no confirmation (see slo_confirm_test.go).
 func (e *sloEnv) slo(method, rawParams string, mutate func(*http.Request)) *httptest.ResponseRecorder {
 	const path = "/protocol/saml/aws/slo"
 	req := httptest.NewRequest(http.MethodGet, path+"?"+rawParams, nil)
@@ -102,7 +102,7 @@ func (e *sloEnv) slo(method, rawParams string, mutate func(*http.Request)) *http
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	req.AddCookie(&http.Cookie{Name: "mxid_proto_sid", Value: e.sid})
-	req.Header.Set("Sec-Fetch-Site", "none")
+	fetchedBy("none", "navigate", "document", "")(req)
 	if mutate != nil {
 		mutate(req)
 	}

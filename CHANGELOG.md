@@ -32,23 +32,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ID on file is exactly the one the SP sends. For every app, with or without a
   certificate, a message that is not a SAML sign-out request, or that cannot be
   read, is refused and changes nothing.
-- Opening a CAS or SAML sign-out address no longer signs anyone out by itself.
-  It still does when the request comes from MXID or a site under the same
-  parent domain, when it is typed or bookmarked, when the link was followed from
-  the app being signed out of, and when it is a signed SAML sign-out request.
-  Anything else shows a page asking the user to confirm. **Upgrade note:** users
-  will now see that page when the app hides where the link came from (for
-  example with `Referrer-Policy: no-referrer`), when the sign-out link is on a
-  site that is not registered for the app, and always when MXID is served over
-  plain HTTP, because browsers then do not say where a request comes from. For
-  SAML, registering the SP's certificate and signing sign-out requests avoids
-  it.
+- Opening a CAS or SAML sign-out address now asks the user to confirm unless
+  MXID can tell that the user, one of its own sites or the app asked for it. The
+  user is signed out at once in these cases:
+  - the browser reports a visible page load, not an image, a frame or a
+    background request, that was typed, bookmarked or opened from outside the
+    browser, or that comes from MXID or a site under the same parent domain;
+  - the same kind of page load by a link on one of the app's registered
+    addresses, while the app is enabled;
+  - a SAML sign-out request with a valid signature that was issued within the
+    last five minutes, carries a `NotOnOrAfter` that has not passed and, if it
+    names a `Destination`, names this app's sign-out address under the configured
+    issuer URL. Clocks may differ by up to two minutes.
+
+  Otherwise a signed-in user sees a page with a button that signs them out;
+  without a session there is nothing to confirm and the browser goes on as
+  before. A page the browser only loads ahead of time (prefetch or prerender)
+  signs nobody out. **Upgrade note:** users will now see the page when the app
+  hides where the link came from (for example with
+  `Referrer-Policy: no-referrer`), when the sign-out link is on a site that is
+  not registered for the app, and always when MXID is served over plain HTTP or
+  the browser is too old to say where a request comes from. Signing out through a
+  hidden image, frame or script request no longer works, not even from MXID's own
+  site; link to the address instead. For SAML, registering the SP's certificate
+  and signing sign-out requests avoids the page, but only for requests that meet
+  the conditions above: an SP that sends no `NotOnOrAfter`, whose clock is off by
+  more than about two minutes, or which has an old sign-out address on file gets the
+  page when its request does not come from one of the app's registered addresses.
+  The server log then gives the reason.
+- A return address (`service`, `RelayState`) longer than 4096 bytes is now
+  ignored on CAS and SAML sign-out, as if none had been sent.
 - SAML sign-in to an app with assertion encryption on is now refused when the
-  app has no SP certificate that can encrypt; in some cases the assertion used
-  to be sent unencrypted. **Upgrade note:** such an app stops signing users in
-  until its certificate is corrected or encryption is turned off. Check every
-  app that encrypts assertions before upgrading: it needs a valid RSA
-  certificate.
+  app has no SP certificate that can encrypt, which takes one with an RSA key, or
+  when the switch (`encrypt_assertion`) is stored as anything but `true` or
+  `false`; in some cases the assertion used to be sent unencrypted. Saving such
+  settings is refused as well. **Upgrade note:** such an app stops signing users
+  in until its settings are corrected. Before upgrading, check that every app that
+  encrypts assertions has a valid RSA certificate, and look for switches of the
+  wrong type: `SELECT a.id, a.code, c.key, c.value FROM mxid_app a CROSS JOIN
+  LATERAL jsonb_each(a.protocol_config) AS c WHERE a.deleted_at IS NULL AND
+  a.protocol = 'saml' AND lower(c.key) = 'encrypt_assertion' AND
+  jsonb_typeof(c.value) NOT IN ('boolean', 'null')`. To correct one, open the app
+  in the console, choose whether to encrypt and save.
+- Saving an app now refuses a protocol setting whose name differs from a known one
+  only in upper or lower case, such as `Encrypt_Assertion`: sign-in would use it,
+  but the checks made on saving did not see it. **Upgrade note:** an app already
+  holding such a setting keeps working as before, but its protocol settings cannot
+  be changed until that one is removed: send it as `null` to
+  `PATCH /apps/:id/config`, with the correctly named setting if it is needed. No
+  known name has an upper-case letter in it.
 - A SAML sign-out request is now refused, and the user stays signed in, when the
   server cannot look up the app or cannot read the app's SAML settings.
   **Upgrade note:** settings holding a value of the wrong type, such as text
@@ -62,11 +94,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are compressed, and a document type declaration is refused wherever it stands.
 - A SAML sign-out return address (`RelayState`) with a user name in front of the
   host is no longer followed; the portal opens instead.
-- In release mode the issuer, portal and console URLs can no longer be localhost
-  or a loopback address: the server refuses to start on such an issuer or
-  `server.portal_url`, and the external URLs setting refuses all three. Each must
-  be an absolute `http(s)` URL. The replacement of a localhost URL's host by the
-  one in the request, meant for development, is now off in release mode.
+- In release mode the usual forms of a localhost or loopback address are now
+  refused as issuer, portal and console URL: the server does not start on such an
+  issuer or `server.portal_url`, and the external URLs setting accepts none of the
+  three. This catches configuration mistakes and does not recognise every way to
+  write such an address. Each must be an absolute `http(s)` URL. The replacement
+  of a localhost URL's host by the one in the request, meant for development, is
+  now off in release mode.
   **Upgrade note:** a release deployment stops starting if its issuer or portal
   URL has no `http://` or `https://` in front, if it sets `MXID_SERVER_PORTAL_URL`
   to localhost, or if it never sets it and runs on the localhost value of
@@ -139,7 +173,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - OIDC apps can register more than one address to return to after signing out:
   `post_logout_redirect_uris` in the app's protocol settings, up to 20 absolute
-  http(s) URLs, matched exactly, in addition to the logout URL. For now it can
+  http(s) URLs, in addition to the logout URL. An address must match exactly,
+  except that a native client may use any localhost or loopback address, on any
+  port, whose path and query are those of a registered one. For now the list can
   be set only through the API (`PATCH /apps/:id/config`).
 
 ### Changed

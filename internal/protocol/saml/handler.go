@@ -223,8 +223,12 @@ func (h *Handler) newIDP(c *gin.Context, appCode string, cfg *SAMLConfig, key *r
 	urls := h.resolveURLs(c.Request.Context(), c.Request.Host)
 	entityID := urls.Issuer
 	ssoURL := fmt.Sprintf("%s/protocol/saml/%s/sso", entityID, appCode)
-	sloURL := fmt.Sprintf("%s/protocol/saml/%s/slo", entityID, appCode)
-	return buildIdentityProvider(cfg, key, cert, entityID, ssoURL, sloURL)
+	return buildIdentityProvider(cfg, key, cert, entityID, ssoURL, sloLocation(entityID, appCode))
+}
+
+// sloLocation is an app's sign-out address, as the metadata publishes it.
+func sloLocation(issuer, appCode string) string {
+	return fmt.Sprintf("%s/protocol/saml/%s/slo", issuer, appCode)
 }
 
 // ssoRedirect handles SSO via HTTP-Redirect binding.
@@ -462,6 +466,12 @@ func buildResponseAttributes(samlCfg *SAMLConfig, attrs map[string]string, roleC
 // element ordering / canonicalisation, and renders the auto-submit POST form.
 // Handles both SP-initiated (requestID set) and IdP-initiated (empty) flows.
 func (h *Handler) emitCrewjamResponse(c *gin.Context, appCode string, appID, userID int64, loginExpiresAt time.Time, samlCfg *SAMLConfig, requestID, relayState, nameIDValue string, attrs map[string]string, roleCodes, groupCodes []string) {
+	if samlCfg.encryptUnreadable {
+		h.logger.Error("saml sso: encrypt_assertion is neither true nor false, sign-in refused",
+			zap.String("app_code", appCode), zap.Int64("app_id", appID))
+		response.InternalError(c, "")
+		return
+	}
 	// Without a key to encrypt to, crewjam sends the assertion in the clear, and
 	// a config stored before saving checked this may still lack one.
 	if samlCfg.EncryptAssertion {
@@ -655,11 +665,12 @@ var (
 func (h *Handler) slo(c *gin.Context) {
 	// A LogoutRequest is authenticated BEFORE the SSO session is torn down or a
 	// signed LogoutResponse is emitted: when the SP has a signing cert on file, a
-	// request that does not verify changes nothing. One that does verify is the
-	// SP's own word and acts at once.
+	// request that does not verify changes nothing. One that does verify, and was
+	// made just now for this endpoint, is the SP's own word and acts at once.
 	//
-	// Everything else, a call without a SAMLRequest or for an SP without a cert,
-	// comes with nothing but the cookie, which any site can make a browser send.
+	// Everything else, a call without a SAMLRequest, for an SP without a cert or
+	// with an old request, comes with nothing but the cookie, which any site can
+	// make a browser send.
 	// It acts at once only when the browser says that the user, this site or a
 	// page of the SP started it; otherwise the user is asked, and until they
 	// confirm neither the session nor the SP hears of it (see logoutconfirm).
@@ -675,10 +686,11 @@ func (h *Handler) slo(c *gin.Context) {
 
 	gate := logoutconfirm.Gate{Sessions: h.sessRes, Tokens: h.logoutTokens, ProductName: h.productName, Logger: h.logger}
 	decision := gate.Check(c, sessionCookie, logoutconfirm.Request{
-		Authenticated: req != nil && req.authenticated,
+		Authenticated: req != nil && h.isCurrentWordOfSP(c.Request.Context(), req),
 		AppURLs:       func() []string { return h.spURLs(c, req) },
 		Home:          home,
 		Fields:        sloFormFields(c, req),
+		Query:         sloFormQuery(req),
 	})
 	if decision == logoutconfirm.Answered {
 		return
@@ -711,13 +723,34 @@ func (h *Handler) slo(c *gin.Context) {
 	response.OK(c, gin.H{"message": "logged out"})
 }
 
-// spURLs returns the SP's registered ACS and SLO URLs. req may be nil.
+// isCurrentWordOfSP reports whether req may sign the user out unasked. A
+// signature proves who wrote the request, not when or for whom, so an old one,
+// or one for another IdP, could otherwise be sent here by anyone who saw it.
+func (h *Handler) isCurrentWordOfSP(ctx context.Context, req *sloRequest) bool {
+	if !req.authenticated {
+		return false
+	}
+	// No request host: the address compared with must not follow a header.
+	issuer := h.resolveURLs(ctx, "").Issuer
+	if err := req.checkCurrent(time.Now(), sloLocation(issuer, req.app.Code)); err != nil {
+		h.logger.Info("saml slo: signed LogoutRequest does not act by itself",
+			zap.String("app_code", req.app.Code), zap.Error(err))
+		return false
+	}
+	return true
+}
+
+// spURLs returns the SP's registered ACS and SLO URLs, none when the app is
+// disabled. req may be nil.
 func (h *Handler) spURLs(c *gin.Context, req *sloRequest) []string {
 	if req != nil {
+		if req.app.Status != 1 {
+			return nil
+		}
 		return []string{req.cfg.ACSURL, req.cfg.SLOURL}
 	}
 	app, err := h.appRes.GetApp(c.Request.Context(), c.Param("app_code"))
-	if err != nil || app == nil {
+	if err != nil || app == nil || app.Status != 1 {
 		return nil
 	}
 	cfg := h.parseSAMLConfig(app.ProtocolConfig)
@@ -725,7 +758,11 @@ func (h *Handler) spURLs(c *gin.Context, req *sloRequest) []string {
 }
 
 // sloFormFields are the call's parameters as the confirmation form repeats them.
+// The message is verified again when it comes back.
 func sloFormFields(c *gin.Context, req *sloRequest) []logoutconfirm.Field {
+	if req != nil && req.signedQuery != "" {
+		return nil // in sloFormQuery, all of them
+	}
 	if req == nil {
 		return []logoutconfirm.Field{{Name: "RelayState", Value: firstRelayState(c)}}
 	}
@@ -733,6 +770,20 @@ func sloFormFields(c *gin.Context, req *sloRequest) []logoutconfirm.Field {
 		{Name: "SAMLRequest", Value: req.encoded},
 		{Name: "RelayState", Value: req.relayState},
 	}
+}
+
+// maxSignedQuery bounds the query the page repeats. It cannot be shortened, as
+// the signature covers it.
+const maxSignedQuery = maxSAMLRequestXML
+
+// sloFormQuery is the query of a signed redirect-binding message. One that is
+// too long to repeat is left out: the user can still sign out, but the SP gets
+// no answer.
+func sloFormQuery(req *sloRequest) string {
+	if req == nil || len(req.signedQuery) > maxSignedQuery {
+		return ""
+	}
+	return req.signedQuery
 }
 
 // refuseSLO answers an SLO call that must not change anything.
@@ -764,8 +815,10 @@ type sloRequest struct {
 	// authenticated: the signature was checked, as opposed to the SP having no
 	// cert to check it with.
 	authenticated bool
-	// encoded is the message as it came; set only when not authenticated.
+	// encoded is the message as it came. Not set when signedQuery is.
 	encoded string
+	// signedQuery is the query of an authenticated redirect-binding message.
+	signedQuery string
 }
 
 // logoutRequest returns the call's LogoutRequest, authenticated when the SP has
@@ -797,11 +850,9 @@ func (h *Handler) logoutRequest(c *gin.Context) (*sloRequest, error) {
 
 	req := &sloRequest{app: app, cfg: cfg}
 	if cfg.SPCert != "" {
-		req.samlRequestHead, req.relayState, err = authenticateLogout(c, query, body, cfg)
-		if err != nil {
+		if err := authenticateLogout(c, query, body, req); err != nil {
 			return nil, err
 		}
-		req.authenticated = true
 		return req, nil
 	}
 
@@ -821,52 +872,56 @@ func (h *Handler) logoutRequest(c *gin.Context) (*sloRequest, error) {
 }
 
 // authenticateLogout verifies a LogoutRequest from an SP with a cert on file and
-// returns what the handler may use of it.
-func authenticateLogout(c *gin.Context, query, body string, cfg *SAMLConfig) (head samlRequestHead, relayState string, err error) {
+// fills req with what the handler may use of it.
+func authenticateLogout(c *gin.Context, query, body string, req *sloRequest) (err error) {
 	rawQuery := c.Request.URL.RawQuery
 	switch {
 	case query != "" && body != "" && query != body:
 		// Which one counts is exactly the ambiguity an attacker would use.
-		return samlRequestHead{}, "", errors.New("different SAMLRequest in query and body")
+		return errors.New("different SAMLRequest in query and body")
 	case query != "":
-		verified, err := verifyRedirectSignature(rawQuery, cfg.SPCert)
+		verified, err := verifyRedirectSignature(rawQuery, req.cfg.SPCert)
 		if err != nil {
-			return samlRequestHead{}, "", err
+			return err
 		}
 		xmlBytes, err := decodeSAMLRequest(verified.samlRequest)
 		if err != nil {
-			return samlRequestHead{}, "", err
+			return err
 		}
-		if head, err = parseLogoutRequestHead(xmlBytes); err != nil {
-			return samlRequestHead{}, "", err
+		if req.samlRequestHead, err = parseLogoutRequestHead(xmlBytes); err != nil {
+			return err
 		}
-		relayState = verified.relayState
+		req.relayState = logoutconfirm.ReturnAddress(verified.relayState)
+		req.signedQuery = verified.query
 	default:
 		// A query with a repeated parameter may be a redirect-binding message
 		// whose SAMLRequest hides behind an empty copy.
 		for _, key := range redirectParams {
 			if _, _, err := parseRawRedirectParam(rawQuery, key); err != nil {
-				return samlRequestHead{}, "", err
+				return err
 			}
 		}
-		if head, err = verifyPostSignature(body, cfg.SPCert); err != nil {
-			return samlRequestHead{}, "", err
+		if req.samlRequestHead, err = verifyPostSignature(body, req.cfg.SPCert); err != nil {
+			return err
 		}
-		relayState = firstRelayState(c)
+		req.relayState = firstRelayState(c)
+		req.encoded = body
 	}
 	// The key alone does not name the sender: one cert may serve several SPs.
-	if head.Issuer == "" || head.Issuer != cfg.SPEntityID {
-		return samlRequestHead{}, "", errors.New("Issuer is not the SP's entity ID")
+	if req.Issuer == "" || req.Issuer != req.cfg.SPEntityID {
+		return errors.New("Issuer is not the SP's entity ID")
 	}
-	return head, relayState, nil
+	req.authenticated = true
+	return nil
 }
 
 // firstRelayState reads a RelayState that no signature covers.
 func firstRelayState(c *gin.Context) string {
-	if rs := c.Query("RelayState"); rs != "" {
-		return rs
+	rs := c.Query("RelayState")
+	if rs == "" {
+		rs = c.PostForm("RelayState")
 	}
-	return c.PostForm("RelayState")
+	return logoutconfirm.ReturnAddress(rs)
 }
 
 // sloResponseRedirect builds the SP SLS redirect URL carrying a signed SAML
@@ -956,11 +1011,27 @@ func decodeSAMLConfig(raw json.RawMessage) (*SAMLConfig, error) {
 	if len(raw) == 0 {
 		return cfg, nil
 	}
+	cfg.encryptUnreadable = !boolOrUnset(raw, "encrypt_assertion")
 	return cfg, json.Unmarshal(raw, cfg)
 }
 
+// boolOrUnset reports whether the object in raw holds nothing but true, false or
+// null under key, in any spelling json.Unmarshal would take for key.
+func boolOrUnset(raw json.RawMessage, key string) bool {
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	for k, v := range doc {
+		if _, isBool := v.(bool); strings.EqualFold(k, key) && v != nil && !isBool {
+			return false
+		}
+	}
+	return true
+}
+
 // parseSAMLConfig is decodeSAMLConfig for sign-in and metadata, which carry on
-// with the keys that could be read.
+// with the keys that could be read. Sign-in checks encryptUnreadable.
 func (h *Handler) parseSAMLConfig(raw json.RawMessage) *SAMLConfig {
 	cfg, _ := decodeSAMLConfig(raw)
 	return cfg

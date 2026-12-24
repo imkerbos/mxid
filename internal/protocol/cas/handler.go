@@ -547,6 +547,7 @@ func (h *Handler) logout(c *gin.Context) {
 	if service == "" {
 		service = c.PostForm("service")
 	}
+	service = logoutconfirm.ReturnAddress(service)
 	home, hasHome := urlswap.PortalHome(c.Request.Context(), h.urlProvider,
 		urlswap.URLs{Issuer: h.issuer, Portal: h.portalURL})
 
@@ -554,7 +555,7 @@ func (h *Handler) logout(c *gin.Context) {
 	decision := gate.Check(c, sessionCookie, logoutconfirm.Request{
 		AppURLs: func() []string {
 			app, err := h.appRes.GetApp(c.Request.Context(), c.Param("app_code"))
-			if err != nil || app == nil {
+			if err != nil || app == nil || app.Status != 1 {
 				return nil
 			}
 			return h.parseCASConfig(app.ProtocolConfig).ServiceURLs

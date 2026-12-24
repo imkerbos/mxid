@@ -63,8 +63,8 @@ func newLogoutEnv(t *testing.T, issuer, portal string, lookupErr error) *logoutE
 	return &logoutEnv{engine: engine, rdb: rdb, module: module, sid: sess.ID}
 }
 
-// logout is a sign-out the user started, unless mutate says otherwise: with
-// Sec-Fetch-Site: none it needs no confirmation (see logout_confirm_test.go).
+// logout is a sign-out the user started, unless mutate says otherwise: an address
+// they opened themselves needs no confirmation (see logout_confirm_test.go).
 func (e *logoutEnv) logout(appCode, service string, mutate func(*http.Request)) *httptest.ResponseRecorder {
 	target := "/protocol/cas/" + appCode + "/logout"
 	if service != "" {
@@ -72,7 +72,7 @@ func (e *logoutEnv) logout(appCode, service string, mutate func(*http.Request)) 
 	}
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	req.AddCookie(&http.Cookie{Name: "mxid_proto_sid", Value: e.sid})
-	req.Header.Set("Sec-Fetch-Site", "none")
+	fetchedBy("none", "navigate", "document", "")(req)
 	if mutate != nil {
 		mutate(req)
 	}

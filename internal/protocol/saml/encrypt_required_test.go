@@ -125,6 +125,35 @@ func TestSSO_EncryptionWithoutAUsableCertificateIsRefused(t *testing.T) {
 	}
 }
 
+// A switch stored as anything but a boolean says that somebody set it, not to
+// what, so the assertion is neither sent in the clear nor guessed about.
+func TestSSO_UnreadableEncryptionSwitchIsRefused(t *testing.T) {
+	good := newTestCert(t).certPEM
+	for name, extra := range map[string]map[string]any{
+		"text":                       {"encrypt_assertion": "true"},
+		"text saying no":             {"encrypt_assertion": "false"},
+		"empty text":                 {"encrypt_assertion": ""},
+		"a number":                   {"encrypt_assertion": 1},
+		"a list":                     {"encrypt_assertion": []bool{true}},
+		"text under a cased key":     {"Encrypt_Assertion": "true"},
+		"beside a cased boolean key": {"encrypt_assertion": "true", "Encrypt_Assertion": false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			extra["sp_cert"] = good
+			w, respXML, logs := ssoResponse(t, spConfig(extra))
+			if respXML != nil || w.Code != http.StatusInternalServerError {
+				t.Fatalf("status=%d, Response issued: %v", w.Code, respXML != nil)
+			}
+			if strings.Contains(w.Body.String(), "encrypt") {
+				t.Errorf("the answer names the cause: %s", w.Body.String())
+			}
+			if logs.FilterMessageSnippet("encrypt_assertion").Len() != 1 {
+				t.Errorf("cause not logged: %v", logs.All())
+			}
+		})
+	}
+}
+
 func TestSSO_EncryptionRuleLeavesOtherConfigsAlone(t *testing.T) {
 	good := newTestCert(t).certPEM
 	for name, tc := range map[string]struct {
@@ -133,6 +162,7 @@ func TestSSO_EncryptionRuleLeavesOtherConfigsAlone(t *testing.T) {
 	}{
 		"encryption with a certificate":           {map[string]any{"encrypt_assertion": true, "sp_cert": good}, true},
 		"no encryption, no certificate":           {nil, false},
+		"encryption null, as if never set":        {map[string]any{"encrypt_assertion": nil}, false},
 		"no encryption, certificate not a string": {map[string]any{"sp_cert": 42}, false},
 		"unrelated key of the wrong type":         {map[string]any{"session_ttl": "3600"}, false},
 		"the same with encryption":                {map[string]any{"session_ttl": "3600", "encrypt_assertion": true, "sp_cert": good}, true},

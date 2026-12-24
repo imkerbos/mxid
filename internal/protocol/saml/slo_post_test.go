@@ -50,7 +50,7 @@ func (e *sloEnv) post(query string, form url.Values) *httptest.ResponseRecorder 
 	req := httptest.NewRequest(http.MethodPost, "/protocol/saml/aws/slo?"+query, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "mxid_proto_sid", Value: e.sid})
-	req.Header.Set("Sec-Fetch-Site", "none") // as in slo()
+	fetchedBy("none", "navigate", "document", "")(req) // as in slo()
 	w := httptest.NewRecorder()
 	e.engine.ServeHTTP(w, req)
 	return w
@@ -86,9 +86,11 @@ func assertSLOAnswered(t *testing.T, e *sloEnv, w *httptest.ResponseRecorder, wa
 	}
 }
 
+// logoutRequestEl is a request made now and still valid.
 func logoutRequestEl(id, issuer string) *etree.Element {
+	expires := time.Now().UTC().Add(time.Minute)
 	return (&crewjam.LogoutRequest{
-		ID: id, Version: "2.0", IssueInstant: time.Now().UTC(),
+		ID: id, Version: "2.0", IssueInstant: time.Now().UTC(), NotOnOrAfter: &expires,
 		Issuer: &crewjam.Issuer{Value: issuer},
 		NameID: &crewjam.NameID{Value: "alice"},
 	}).Element()
@@ -377,8 +379,8 @@ func TestVerifyPostSignatureReturnsTheSignedContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (samlRequestHead{ID: "req-7", Issuer: sloSPEntityID}); got != want {
-		t.Fatalf("got %+v, want %+v", got, want)
+	if got.ID != "req-7" || got.Issuer != sloSPEntityID {
+		t.Fatalf("got %+v", got)
 	}
 }
 

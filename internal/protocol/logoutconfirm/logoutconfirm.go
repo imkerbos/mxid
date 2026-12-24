@@ -26,6 +26,19 @@ import (
 // tokenField is the form field carrying the confirmation token.
 const tokenField = "confirm_token"
 
+// maxReturnAddress bounds a return address (service, RelayState) in bytes. The
+// page repeats it, and real ones are far shorter.
+const maxReturnAddress = 4096
+
+// ReturnAddress is addr, or nothing when it is too long to be one: the sign-out
+// then lands where one without a return address does.
+func ReturnAddress(addr string) string {
+	if len(addr) > maxReturnAddress {
+		return ""
+	}
+	return addr
+}
+
 // Decision is what the endpoint does next.
 type Decision int
 
@@ -53,17 +66,22 @@ type Gate struct {
 
 // Request is one sign-out call.
 type Request struct {
-	// Authenticated: the message itself proved who sent it (a signed SAML
-	// LogoutRequest). It needs neither the browser's word nor the user's.
+	// Authenticated: the message itself proved who sent it, and that it was
+	// sent just now and to us (a signed SAML LogoutRequest). It needs neither
+	// the browser's word nor the user's.
 	Authenticated bool
-	// AppURLs returns the app's registered URLs; a page on one of their origins
-	// may sign the user out. Called only when it matters.
+	// AppURLs returns the app's registered URLs, none for a disabled app; a page
+	// on one of their origins may sign the user out. Called only when it matters.
 	AppURLs func() []string
 	// Home is where Cancel leads; empty leaves the link out.
 	Home string
 	// Fields are the call's own parameters, repeated by the confirmation form.
-	// Empty values are left out.
+	// Empty values are left out. The caller bounds them.
 	Fields []Field
+	// Query is a raw query the confirmation form is submitted with, byte for
+	// byte, for a message whose signature covers its encoding. The caller bounds
+	// it.
+	Query string
 }
 
 // Field is a form field.
@@ -71,6 +89,14 @@ type Field struct{ Name, Value string }
 
 // Check decides on one call. sid is the protocol session cookie's value.
 func (g Gate) Check(c *gin.Context, sid string, req Request) Decision {
+	// The user has not gone anywhere yet, so this must change nothing, whoever
+	// vouches for it. The page is the answer that still works if they do: a
+	// browser may show what it fetched, and confirming without a token goes by
+	// the browser's word like any other request.
+	if isPrefetch(c.Request) {
+		g.render(c, req, "")
+		return Answered
+	}
 	if req.Authenticated {
 		return End
 	}
@@ -137,6 +163,18 @@ func (g Gate) logger() *zap.Logger {
 	return g.Logger
 }
 
+// isPrefetch reports whether the browser is loading the address ahead of time.
+// Purpose and X-Moz are what older browsers send.
+func isPrefetch(r *http.Request) bool {
+	for _, name := range []string{"Sec-Purpose", "Purpose", "X-Moz"} {
+		v := strings.ToLower(strings.Join(r.Header.Values(name), ","))
+		if strings.Contains(v, "prefetch") || strings.Contains(v, "prerender") {
+			return true
+		}
+	}
+	return false
+}
+
 // trustedInitiator reports whether the browser vouches that the user, a page of
 // this site or a page of the app started the request.
 //
@@ -144,16 +182,16 @@ func (g Gate) logger() *zap.Logger {
 // old to send them, or one on a plain-HTTP deployment, costs the user a click,
 // while a non-browser caller has no session here to end.
 func trustedInitiator(r *http.Request, appURLs func() []string) bool {
+	// Only a navigation the user sees, not an image, a frame or a script's
+	// request: a page of this site may show content that others wrote.
+	if r.Header.Get("Sec-Fetch-Mode") != "navigate" || r.Header.Get("Sec-Fetch-Dest") != "document" {
+		return false
+	}
 	switch r.Header.Get("Sec-Fetch-Site") {
 	case "none", "same-origin", "same-site":
 		return true
 	case "cross-site":
 	default:
-		return false
-	}
-	// From another site only a navigation the user sees, not an image, a frame
-	// or a script's request.
-	if r.Header.Get("Sec-Fetch-Mode") != "navigate" || r.Header.Get("Sec-Fetch-Dest") != "document" {
 		return false
 	}
 	from := r.Header.Get("Referer")
