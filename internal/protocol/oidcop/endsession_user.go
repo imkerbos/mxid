@@ -221,8 +221,8 @@ func (s *Storage) holdsLogin(ctx context.Context, userID, clientID string, hint 
 // anything to revoke.
 func (s *Storage) userOfPairwise(ctx context.Context, clientID, sub string) (string, error) {
 	iter := s.rdb.SScan(ctx, kClientUsers(clientID), 0, "", 500).Iterator()
-	for iter.Next(ctx) {
-		id, err := strconv.ParseInt(iter.Val(), 10, 64)
+	for member := range iter.Vals(ctx) {
+		id, err := strconv.ParseInt(member, 10, 64)
 		if err != nil {
 			continue // the client itself (client_credentials)
 		}
@@ -231,7 +231,7 @@ func (s *Storage) userOfPairwise(ctx context.Context, clientID, sub string) (str
 			return "", err
 		}
 		if out.Subject == sub {
-			return iter.Val(), nil
+			return member, nil
 		}
 	}
 	return "", iter.Err()
