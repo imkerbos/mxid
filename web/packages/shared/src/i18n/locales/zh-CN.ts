@@ -358,6 +358,7 @@ export default {
       sms: '短信',
       email: '邮箱',
       webauthn: '安全密钥',
+      passkey: '通行密钥',
     },
     geo: { private: '内网', unknown: '未知' },
     failures: {

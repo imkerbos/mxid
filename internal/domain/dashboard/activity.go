@@ -164,15 +164,16 @@ func (s *Service) fillActiveUsers(ctx context.Context, tenantID int64, w window,
 }
 
 // fillDormant counts enabled accounts and apps with no activity in the last
-// dormantDays days. Numbers only: who they are belongs on pages with their own
-// permission.
+// dormantDays days. One created within that period has not had the time to be
+// dormant and is left out. Numbers only: who they are belongs on pages with their
+// own permission.
 func (s *Service) fillDormant(ctx context.Context, tenantID int64, w window, d *Dormant) error {
 	db := s.db.WithContext(ctx)
 	since := w.lastDays(dormantDays)
 	d.Days = dormantDays
 
 	if err := db.Table("mxid_user AS u").
-		Where("u.tenant_id = ? AND u.status = ? AND u.deleted_at IS NULL", tenantID, statusActive).
+		Where("u.tenant_id = ? AND u.status = ? AND u.deleted_at IS NULL AND u.created_at < ?", tenantID, statusActive, since).
 		Where("NOT EXISTS (SELECT 1 FROM mxid_audit_log WHERE tenant_id = ? AND event_type IN ? AND created_at >= ? AND "+
 			userKeyExpr+" = CAST(u.id AS TEXT))", tenantID, userActivityEvents, since).
 		Count(&d.Users).Error; err != nil {
@@ -188,7 +189,7 @@ func (s *Service) fillDormant(ctx context.Context, tenantID int64, w window, d *
 	}
 	if err := db.Table("mxid_app AS a").
 		Select("COUNT(*) AS total, COUNT(CASE WHEN a.protocol IN ('saml', 'cas') THEN 1 END) AS unobserved").
-		Where("(a.tenant_id = ? OR a.tenant_id IS NULL) AND a.status = ? AND a.deleted_at IS NULL", tenantID, statusActive).
+		Where("(a.tenant_id = ? OR a.tenant_id IS NULL) AND a.status = ? AND a.deleted_at IS NULL AND a.created_at < ?", tenantID, statusActive, since).
 		Where("NOT EXISTS (SELECT 1 FROM mxid_audit_log WHERE tenant_id = ? AND event_type IN ? AND created_at >= ? AND "+
 			appKeyExpr+" = CAST(a.id AS TEXT))", tenantID, appUsageEvents, since).
 		Scan(&apps).Error; err != nil {

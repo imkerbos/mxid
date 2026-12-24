@@ -54,7 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not registered for the app, and always when MXID is served over plain HTTP or
   the browser is too old to say where a request comes from. Signing out through a
   hidden image, frame or script request no longer works, not even from MXID's own
-  site; link to the address instead. For SAML, registering the SP's certificate
+  site, except with a signed SAML sign-out request that meets the conditions
+  above; link to the address instead. For SAML, registering the SP's certificate
   and signing sign-out requests avoids the page, but only for requests that meet
   the conditions above: an SP that sends no `NotOnOrAfter`, whose clock is off by
   more than about two minutes, or which has an old sign-out address on file gets the
@@ -73,7 +74,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   LATERAL jsonb_each(a.protocol_config) AS c WHERE a.deleted_at IS NULL AND
   a.protocol = 'saml' AND lower(c.key) = 'encrypt_assertion' AND
   jsonb_typeof(c.value) NOT IN ('boolean', 'null')`. To correct one, open the app
-  in the console, choose whether to encrypt and save.
+  in the console, choose whether to encrypt and save. The console shows a switch
+  stored as text as off, whatever the text says, so check that the choice is the
+  one you want before saving. If `c.key` is not spelled exactly
+  `encrypt_assertion`, the console cannot save these settings: remove that one as
+  the next entry describes, by sending it as `null` to `PATCH /apps/:id/config`.
 - Saving an app now refuses a protocol setting whose name differs from a known one
   only in upper or lower case, such as `Encrypt_Assertion`: sign-in would use it,
   but the checks made on saving did not see it. **Upgrade note:** an app already
@@ -117,15 +122,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   case keeps the mark. Addresses changed in the console before this release are
   not re-examined.
 - Signing out of an OIDC app now revokes that app's tokens for the user under
-  every subject strategy, and reports an error when it cannot. JWT access tokens
-  already handed to an app stay valid there until they expire. **Upgrade note:**
-  for sign-ins made before the upgrade this can miss tokens when the user's
-  username or email, or the app's subject strategy, has changed since, or when
-  that sign-in has no refresh token left while others of the user's do; the
-  server log then names the app. If two accounts share the email an app
-  identifies users by, signing out with such a sign-in fails until one of them
-  is changed. The app's emergency revoke ends all its tokens at once, and also
-  replaces its client secret.
+  every subject strategy. It reports an error when a lookup or deleting the
+  tokens fails. When it cannot tell which user the `id_token_hint` was issued
+  to, it revokes nothing, the browser goes on as usual, and only the server log
+  says so, naming the app. JWT access tokens already handed to an app stay valid
+  there until they expire. **Upgrade note:** this can happen for sign-ins made
+  before the upgrade. In an app that identifies users by username, with or
+  without the suffix, or by email, nothing is revoked when no refresh token of
+  that sign-in is found, even if the user has none at all for the app; access
+  tokens still out then work until they expire. The same can happen when the
+  user's username or email, or the app's subject strategy, has changed since. If
+  two accounts share the email an app identifies users by, signing out with such
+  a sign-in fails until one of them is changed. The app's emergency revoke ends
+  all its tokens at once, and also replaces its client secret.
 
 ### Fixed
 
@@ -193,7 +202,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and source addresses with the most failed sign-ins appear only for
   administrators who may read the audit log. Dormant apps include SAML and CAS
   apps that people open from the app's side, because such sign-ins are not
-  recorded; the card says how many those are.
+  recorded; the card says how many those are. "Unused for 30 days" means enabled,
+  created before the last 30 calendar days, today included, and without recorded
+  activity in them: for an account a sign-in, an app opened from the portal or an
+  OIDC token issued, for an app the latter two. Newer accounts and apps are not
+  counted.
 - OIDC apps can register more than one address to return to after signing out:
   `post_logout_redirect_uris` in the app's protocol settings, up to 20 absolute
   http(s) URLs, in addition to the logout URL. An address must match exactly,

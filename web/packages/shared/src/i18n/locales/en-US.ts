@@ -358,6 +358,7 @@ export default {
       sms: 'SMS',
       email: 'Email',
       webauthn: 'Security key',
+      passkey: 'Passkey',
     },
     geo: { private: 'Internal network', unknown: 'Unknown' },
     failures: {

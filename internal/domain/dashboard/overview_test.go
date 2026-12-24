@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,7 +35,7 @@ var overviewDDL = []string{
 		event_type TEXT, resource_type TEXT, resource_id BIGINT, detail {json}, ip TEXT, geo_country TEXT, created_at {time})`,
 	`CREATE {temp} TABLE mxid_user (id BIGINT, tenant_id BIGINT, status INTEGER, created_at {time}, deleted_at {time})`,
 	`CREATE {temp} TABLE mxid_user_mfa (user_id BIGINT, type TEXT, verified BOOLEAN)`,
-	`CREATE {temp} TABLE mxid_app (id BIGINT, tenant_id BIGINT, name TEXT, protocol TEXT, status INTEGER, deleted_at {time})`,
+	`CREATE {temp} TABLE mxid_app (id BIGINT, tenant_id BIGINT, name TEXT, protocol TEXT, status INTEGER, created_at {time}, deleted_at {time})`,
 	`CREATE {temp} TABLE mxid_organization (id BIGINT, tenant_id BIGINT, deleted_at {time})`,
 	`CREATE {temp} TABLE mxid_user_group (id BIGINT, tenant_id BIGINT, deleted_at {time})`,
 	`CREATE {temp} TABLE mxid_external_idp (id BIGINT, tenant_id BIGINT, deleted_at {time})`,
@@ -415,12 +416,16 @@ func TestOverview_Dormant(t *testing.T) {
 		gone := mustTime(t, old)
 		mustExec(t, db, `INSERT INTO mxid_user (id, tenant_id, status, created_at, deleted_at) VALUES
 			(1,1,1,?,NULL),(?,1,1,?,NULL),(3,1,1,?,NULL),(4,1,1,?,NULL),
-			(5,1,3,?,NULL),(6,1,1,?,?),(7,2,1,?,NULL)`,
-			gone, bigUser, gone, gone, gone, gone, gone, gone, gone)
-		mustExec(t, db, `INSERT INTO mxid_app (id, tenant_id, name, protocol, status, deleted_at) VALUES
-			(10,1,'launched','oidc',1,NULL),(?,1,'legacy token','oidc',1,NULL),
-			(12,1,'idle','oidc',1,NULL),(13,NULL,'idle shared','cas',1,NULL),(14,1,'idle','saml',1,NULL),
-			(15,1,'disabled','oidc',2,NULL),(16,1,'deleted','oidc',1,?),(17,2,'foreign','oidc',1,NULL)`, bigApp, gone)
+			(5,1,3,?,NULL),(6,1,1,?,?),(7,2,1,?,NULL),
+			(8,1,1,?,NULL),(9,1,1,?,NULL)`, // never used, but no older than the period
+			gone, bigUser, gone, gone, gone, gone, gone, gone, gone, mustTime(t, recent), mustTime(t, testNow))
+		mustExec(t, db, `INSERT INTO mxid_app (id, tenant_id, name, protocol, status, created_at, deleted_at) VALUES
+			(10,1,'launched','oidc',1,?,NULL),(?,1,'legacy token','oidc',1,?,NULL),
+			(12,1,'idle','oidc',1,?,NULL),(13,NULL,'idle shared','cas',1,?,NULL),(14,1,'idle','saml',1,?,NULL),
+			(15,1,'disabled','oidc',2,?,NULL),(16,1,'deleted','oidc',1,?,?),(17,2,'foreign','oidc',1,?,NULL),
+			(18,1,'new','oidc',1,?,NULL),(19,1,'new','saml',1,?,NULL),(20,NULL,'new shared','cas',1,?,NULL)`,
+			gone, bigApp, gone, gone, gone, gone, gone, gone, gone, gone,
+			mustTime(t, recent), mustTime(t, recent), mustTime(t, testNow))
 		addAudit(t, db,
 			auditRow{event: event.LoginSuccess, actor: 1, at: recent},
 			auditRow{event: event.OIDCTokenIssued, detail: `{"user_id":"360787997051850752","app_id":"360787997051850999"}`, at: recent},
@@ -563,4 +568,67 @@ func TestHandlerOverview_Parameters(t *testing.T) {
 			}
 		}
 	})
+}
+
+// bindingsByTenant holds the permissions a caller has in each tenant.
+type bindingsByTenant struct {
+	perms map[int64]string
+	err   error
+}
+
+func (b bindingsByTenant) EffectiveBindingsForUser(_ context.Context, tenantID, _ int64) ([]authz.EffectiveBinding, error) {
+	perm := map[string]struct{}{b.perms[tenantID]: {}}
+	return []authz.EffectiveBinding{{Permissions: perm, ScopeType: authz.ScopeGlobal}}, b.err
+}
+
+// Who may see failed-login details is decided in the tenant the session belongs
+// to, not in the one being looked at, and an unanswered check means no.
+func TestHandlerOverview_FailureDetailsPermission(t *testing.T) {
+	const session, override, fallback = tenantB, tenantA, int64(99)
+	for name, tc := range map[string]struct {
+		bindings bindingsByTenant
+		query    string
+		noTenant bool
+		want     bool
+	}{
+		"held in the session tenant":            {bindingsByTenant{perms: map[int64]string{session: "audit.read"}}, "", false, true},
+		"held in the override tenant only":      {bindingsByTenant{perms: map[int64]string{override: "audit.read"}}, "", false, false},
+		"held in the default tenant only":       {bindingsByTenant{perms: map[int64]string{fallback: "audit.read"}}, "", false, false},
+		"drilldown by super_admin":              {bindingsByTenant{perms: map[int64]string{session: "*"}}, "?tenant_id=77", false, true},
+		"no session tenant, held in the tenant": {bindingsByTenant{perms: map[int64]string{override: "audit.read"}}, "", true, true},
+		"check fails":                           {bindingsByTenant{perms: map[int64]string{session: "audit.read"}, err: errors.New("db down")}, "", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onEachDB(t, func(t *testing.T, db *gorm.DB) {
+				at := time.Now().UTC().Format(time.RFC3339)
+				addAudit(t, db,
+					auditRow{tenant: override, event: event.LoginFailed, name: "alice", ip: "192.0.2.1", at: at},
+					auditRow{tenant: 77, event: event.LoginFailed, name: "alice", ip: "192.0.2.1", at: at})
+				gin.SetMode(gin.TestMode)
+				r := gin.New()
+				// Mounted without the route's own check, which would answer first.
+				r.GET("/overview", func(c *gin.Context) {
+					c.Set("user_id", int64(42))
+					c.Set("tenant_id", override)
+					if !tc.noTenant {
+						c.Set("session_tenant_id", session)
+					}
+					c.Set(authz.CtxAuthzKey, authz.NewService(tc.bindings, stubOrgTree{}))
+				}, NewHandler(NewService(db), fallback).Overview)
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/overview"+tc.query, nil))
+				var body struct {
+					Data Overview `json:"data"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK {
+					t.Fatalf("status %d, decode: %v", w.Code, err)
+				}
+				f := body.Data.LoginFailures
+				eq(t, "details_visible", f.DetailsVisible, tc.want)
+				eq(t, "accounts shown", len(f.Accounts) != 0, tc.want)
+				eq(t, "addresses shown", len(f.IPs) != 0, tc.want)
+				eq(t, "reasons", len(f.Reasons), 1)
+			})
+		})
+	}
 }

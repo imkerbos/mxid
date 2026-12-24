@@ -93,7 +93,8 @@ type LoginFailures struct {
 	DetailsVisible bool        `json:"details_visible"`
 }
 
-// Dormant counts enabled accounts and apps without activity for Days days.
+// Dormant counts enabled accounts and apps created more than Days days ago and
+// without activity in that period.
 type Dormant struct {
 	Days  int   `json:"days"`
 	Users int64 `json:"users"`

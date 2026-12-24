@@ -332,6 +332,68 @@ func TestHintUserKey(t *testing.T) {
 	}
 }
 
+// An id_token whose user was not recorded could not be signed out later, so none
+// is issued.
+func TestIDToken_NotIssuedWithoutHintRecord(t *testing.T) {
+	env := newRevokeEnv(t, resolver.StrategyUsername)
+	refresh := env.signIn(rsLegacy, rsUserID, "sid-a").refresh
+	code := env.loginAs(rsLegacy, rsUserID, "sid-b", nil)
+	attempts := 0
+	env.storage.rdb.AddHook(failRedis(func(cmd redis.Cmder) bool {
+		hit := cmd.Name() == "set" && strings.HasPrefix(fmt.Sprint(cmd.Args()[1]), "oidc:hintuser:")
+		if hit {
+			attempts++
+		}
+		return hit
+	}))
+	for name, issue := range map[string]func() (int, map[string]any){
+		"code":    func() (int, map[string]any) { return env.exchange(rsLegacy, code, nil) },
+		"refresh": func() (int, map[string]any) { return env.refresh(rsLegacy, refresh, nil) },
+	} {
+		attempts = 0
+		status, body := issue()
+		if attempts == 0 {
+			t.Errorf("%s: no record was attempted", name)
+		}
+		if status == http.StatusOK || body["id_token"] != nil || body["access_token"] != nil {
+			t.Errorf("%s: tokens were issued without a record of the user: %d", name, status)
+		}
+	}
+}
+
+// A hint can come back as long as the login can be refreshed.
+func TestHintUserRecord_LivesAsLongAsTheRefreshToken(t *testing.T) {
+	env := newRevokeEnv(t, resolver.StrategyUsername)
+	const lifetime = 49 * time.Hour // no default
+	env.storage.cfg.RefreshTokenLifetime = lifetime
+	env.signIn(rsLegacy, rsUserID, "sid-a")
+	ctx := context.Background()
+	keys, err := env.storage.rdb.Keys(ctx, "oidc:hintuser:*").Result()
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("records = %v, %v; want one", keys, err)
+	}
+	if ttl, err := env.storage.rdb.TTL(ctx, keys[0]).Result(); err != nil || ttl != lifetime {
+		t.Errorf("record expires in %v (%v), want %v", ttl, err, lifetime)
+	}
+}
+
+// Two users answer to the name and both hold a login the hint fits, so neither
+// can be picked.
+func TestEndSession_AmbiguousLoginRevokesNobody(t *testing.T) {
+	env, _ := newPreUpgradeEnv(t, resolver.StrategyUsername)
+	env.identity.users[euOther].Username = "ALICE"
+	env.authAt = time.Now()
+	alice := env.signIn(rsLegacy, rsUserID, "")
+	other := env.signIn(rsLegacy, euOther, "")
+	env.forgetHints()
+	env.logout(alice.id)
+	for name, tok := range map[string]euTokens{"the user": alice, "the namesake": other} {
+		if !env.accessWorks(tok.access) || !env.refreshWorks(rsLegacy, tok.refresh) {
+			t.Errorf("%s: tokens were revoked", name)
+		}
+	}
+}
+
 func TestEndSession_PairwisePicksItsHolder(t *testing.T) {
 	for _, userID := range []int64{rsUserID, euOther} {
 		env, _ := newPreUpgradeEnv(t, resolver.StrategyPairwise)
