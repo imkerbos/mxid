@@ -9,6 +9,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Adding someone to a user group or an organization that carries an
+  administrator role now requires you to hold that role's permissions yourself,
+  as assigning the role directly does. Before, being allowed to manage members
+  was enough. This applies to adding members one by one or in bulk, to starting
+  a sync of a dynamic group, and to moving an organization under one that
+  carries a role; roles on the organizations above count too. Groups and
+  organizations without a role are not affected. **Upgrade note:** an
+  administrator who does this without holding the role's permissions is now
+  refused; let a more privileged administrator do it.
+- An administrator role can no longer be assigned to a dynamic group, whose
+  members are set by a rule, and a group that carries a role can no longer be
+  given a rule, whoever asks. Groups that already have both keep them; to change
+  the rule of such a group, remove the role from it first. **Upgrade note:**
+  look for such groups before upgrading: under Permissions in the console, open
+  each role and look in its member list for groups, then check under Groups
+  whether any of them is marked Dynamic. For each one found:
+  1. Check its current members and decide who should have the role.
+  2. Assign the role to those people directly, or to a static group you create
+     for them.
+  3. Remove the role from the dynamic group, in the role's member list. Members
+     who were not covered in step 2 lose the role.
+  4. If the group is still needed for other purposes, review its rule; it can be
+     changed again now. The role cannot be put back on it.
+- Restoring a deleted user, unbinding or restoring a user's external sign-in and
+  editing a user's profile details are now refused when that user holds more
+  permissions than you do, as resetting their password already was. This
+  includes restoring a deleted super administrator, which only a super
+  administrator can do. **Upgrade note:** this affects custom roles with
+  `user.restore`, `user.identity.manage` or `user.update`, and the built-in user
+  administrators.
+- Taking a role away from someone now requires you to hold that role's
+  permissions yourself, and only a super administrator can revoke super
+  administrator. Before, being allowed to assign roles was enough to revoke any
+  of them. A role member is now also only removed through the role it belongs to.
 - CAS sign-in now enforces app access policies, as OIDC and SAML do, and so does
   issuing CAS proxy tickets. **Upgrade note:** a CAS app with no access policy
   is now denied to everyone — add a policy before upgrading.

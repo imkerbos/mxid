@@ -89,6 +89,8 @@ func newPermSvc(t *testing.T, db *gorm.DB) *Service {
 			User:  tenantScopedValidator(map[int64]int64{500: 100, 999: 200}),
 			Group: tenantScopedValidator(map[int64]int64{600: 100, 888: 200}),
 			Org:   tenantScopedValidator(map[int64]int64{700: 100, 777: 200}),
+
+			GroupIsDynamic: func(_ context.Context, id int64) (bool, error) { return id == dynamicGroupID, nil },
 		},
 	}
 }
@@ -181,5 +183,33 @@ func TestService_AddMember_SameTenantAllowed(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("same-tenant binding not written (count=%d)", count)
+	}
+}
+
+// dynamicGroupID is the group newPermSvc reports as rule-driven.
+const dynamicGroupID int64 = 601
+
+// A role must not be bound to a group whose members come from a rule: rules can
+// match on attributes users edit themselves.
+func TestService_AddMember_DynamicGroupRejected(t *testing.T) {
+	db := newPermissionReferentDB(t)
+	seedRole(t, db)
+	svc := newPermSvc(t, db)
+	svc.validators.Group = tenantScopedValidator(map[int64]int64{600: 100, dynamicGroupID: 100})
+	ctx := tenantscope.WithTenant(context.Background(), 100)
+	bind := func(id int64) error {
+		_, err := svc.AddMember(ctx, 0, 1, &AddMemberRequest{SubjectType: SubjectTypeGroup, SubjectID: id})
+		return err
+	}
+
+	if err := bind(dynamicGroupID); !errors.Is(err, ErrDynamicGroupSubject) {
+		t.Fatalf("bind to dynamic group: got %v want ErrDynamicGroupSubject", err)
+	}
+	if err := bind(600); err != nil {
+		t.Fatalf("bind to static group: %v", err)
+	}
+	svc.validators.GroupIsDynamic = nil
+	if err := bind(600); err == nil {
+		t.Fatal("bind with no dynamic check wired must be refused")
 	}
 }

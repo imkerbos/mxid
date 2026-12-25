@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/gin-gonic/gin"
+	"github.com/imkerbos/mxid/pkg/authz"
 	"github.com/imkerbos/mxid/pkg/errcode"
 	"github.com/imkerbos/mxid/pkg/ginutil"
 	"github.com/imkerbos/mxid/pkg/idstr"
@@ -17,6 +18,7 @@ import (
 type Handler struct {
 	service  *Service
 	tenantID int64
+	carried  authz.CarriedGrants
 }
 
 // NewHandler creates a new user group handler.
@@ -25,6 +27,15 @@ func NewHandler(service *Service, tenantID int64) *Handler {
 		service:  service,
 		tenantID: tenantID,
 	}
+}
+
+// SetCarriedGrants injects the lookup of the roles bound to a group. Until it is
+// set, adding members and setting rules are refused.
+func (h *Handler) SetCarriedGrants(f authz.CarriedGrants) { h.carried = f }
+
+// mayJoin reports whether the caller may put users into the group.
+func (h *Handler) mayJoin(c *gin.Context, groupID int64) bool {
+	return authz.MayJoin(c, h.carried, tenantctx.FromContext(c, h.tenantID), "group", groupID)
 }
 
 // List returns paginated user groups.
@@ -168,6 +179,9 @@ func (h *Handler) AddMember(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !h.mayJoin(c, id) {
+		return
+	}
 
 	var req AddMemberRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -188,6 +202,9 @@ func (h *Handler) AddMember(c *gin.Context) {
 func (h *Handler) BatchAddMembers(c *gin.Context) {
 	id, ok := ginutil.ParseInt64Param(c, "id")
 	if !ok {
+		return
+	}
+	if !h.mayJoin(c, id) {
 		return
 	}
 
@@ -292,6 +309,9 @@ func (h *Handler) UpsertRule(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !authz.MayTakeRule(c, h.carried, tenantctx.FromContext(c, h.tenantID), id) {
+		return
+	}
 	var body json.RawMessage
 	if err := c.ShouldBindJSON(&body); err != nil {
 		response.BadRequest(c, errcode.NumBadRequest, "invalid request body")
@@ -337,6 +357,9 @@ func (h *Handler) DeleteRule(c *gin.Context) {
 func (h *Handler) SyncRule(c *gin.Context) {
 	id, ok := ginutil.ParseInt64Param(c, "id")
 	if !ok {
+		return
+	}
+	if !h.mayJoin(c, id) {
 		return
 	}
 	report, err := h.service.SyncRule(c.Request.Context(), id)

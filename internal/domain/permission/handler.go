@@ -59,27 +59,12 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 //
 // Returns nil if assignment is allowed.
 func (h *Handler) checkAssignAllowed(c *gin.Context, roleID int64, req *AddMemberRequest) error {
-	svc := authz.FromContext(c)
-	if svc == nil {
-		// Engine not installed (e.g. tests). Fail open here would defeat
-		// the point of the guard — fail closed.
-		return errAssignBlocked("authz engine unavailable")
-	}
-	tid, _ := c.Get("tenant_id")
-	tenantID, _ := tid.(int64)
-	uid, _ := c.Get("user_id")
-	callerID, _ := uid.(int64)
-	if callerID == 0 {
-		return errAssignBlocked("caller not authenticated")
-	}
-
-	// 1. Compute caller's full permission set.
-	callerPerms, err := svc.PermissionsForUser(c.Request.Context(), tenantID, callerID)
-	if err != nil {
-		return errAssignBlocked("caller permission lookup failed")
+	caller, reason := authz.CallerFrom(c)
+	if reason != "" {
+		return errAssignBlocked(reason)
 	}
 	// Wildcard caller (super_admin) can assign anything.
-	if _, ok := callerPerms["*"]; ok {
+	if caller.IsSuperAdmin() {
 		return nil
 	}
 
@@ -91,49 +76,29 @@ func (h *Handler) checkAssignAllowed(c *gin.Context, roleID int64, req *AddMembe
 		return errAssignBlocked("only a super admin can grant super_admin")
 	}
 
-	// 2. Resolve the role's permission codes.
 	rolePerms, err := h.svc.GetRolePermissions(c.Request.Context(), roleID)
 	if err != nil {
 		return errAssignBlocked("role permission lookup failed")
 	}
 
-	// 3. Subset check: every permission the role grants must already be
-	// held by the caller.
-	for _, p := range rolePerms {
-		if _, ok := callerPerms[p.Code]; !ok {
-			return errAssignBlocked("cannot grant permission you do not hold: " + p.Code)
-		}
-	}
-
-	// 4. Verify the caller's OWN authority covers the requested scope, via the
-	// same engine path as a runtime check, once per granted permission.
-	//
-	// SCOPED grants (target != nil) are genuinely constrained here: the caller
-	// must hold the permission within an org that is ancestor-or-self of the
-	// target org, or within exactly the target group.
-	//
-	// UNSCOPED grants (target == nil) are NOT. Service.scopeCovers in
-	// pkg/authz returns true for a nil target by design ("caller does its own
-	// filtering"), so a scope-limited admin still passes this step and can
-	// hand out a GLOBAL binding of a permission they only hold within one
-	// org — the escalation this step was meant to close. Step 3's subset check
-	// is what still stands in the way; it only checks WHICH permissions, not
-	// at what scope.
-	//
-	// Fixing it means inverting that nil-target default in pkg/authz, which
-	// changes every runtime call site at once. Out of scope here; do not read
-	// this step as a scope limit on unscoped grants.
-	var target *authz.ScopeTarget
+	// The rule itself, including its known limit on unscoped grants, lives in
+	// Caller.GrantGap: joining a group or org that carries a role uses it too.
+	grant := authz.Grant{Permissions: permissionCodes(rolePerms)}
 	if req.ScopeType != nil && req.ScopeID != nil {
-		target = scopeToTarget(*req.ScopeType, *req.ScopeID)
+		grant.Scope = scopeToTarget(*req.ScopeType, *req.ScopeID)
 	}
-	for _, p := range rolePerms {
-		ok, err := svc.Check(c.Request.Context(), tenantID, callerID, p.Code, target)
-		if err != nil || !ok {
-			return errAssignBlocked("scope of grant exceeds your own: " + p.Code)
-		}
+	if gap := caller.GrantGap(c.Request.Context(), grant); gap != nil {
+		return errAssignBlocked(gap.Reason + ": " + gap.Permission)
 	}
 	return nil
+}
+
+func permissionCodes(perms []*Permission) []string {
+	codes := make([]string, len(perms))
+	for i, p := range perms {
+		codes[i] = p.Code
+	}
+	return codes
 }
 
 // scopeToTarget maps a binding scope (org / group) into an authz target so
@@ -147,6 +112,14 @@ func scopeToTarget(scopeType string, scopeID int64) *authz.ScopeTarget {
 		return authz.TargetGroup(scopeID)
 	}
 	return nil
+}
+
+// scopeTarget is where the binding applies; nil for a global one.
+func (b *RoleBinding) scopeTarget() *authz.ScopeTarget {
+	if b.ScopeType == nil || b.ScopeID == nil {
+		return nil
+	}
+	return scopeToTarget(*b.ScopeType, *b.ScopeID)
 }
 
 // errAssignBlocked is a small wrapper so call sites can return early with
@@ -421,6 +394,46 @@ func callerID(c *gin.Context) int64 {
 	return id
 }
 
+// checkRevokeAllowed applies the role-grant rule to taking a role away: a role
+// broader than your own is not yours to revoke, and only a super admin may
+// revoke super_admin. Reports false once it has responded.
+func (h *Handler) checkRevokeAllowed(c *gin.Context, roleID, memberID int64) bool {
+	refuse := func(reason string) bool {
+		response.Forbidden(c, errcode.NumForbiddenScope, reason)
+		return false
+	}
+	caller, reason := authz.CallerFrom(c)
+	if reason != "" {
+		return refuse(reason)
+	}
+	if caller.IsSuperAdmin() {
+		return true
+	}
+	ctx := c.Request.Context()
+	role, err := h.svc.GetRole(ctx, roleID)
+	if err != nil {
+		h.handleServiceError(c, err)
+		return false
+	}
+	if role.Code == SuperAdminRoleCode {
+		return refuse("only a super admin can revoke super_admin")
+	}
+	binding, err := h.svc.GetMember(ctx, roleID, memberID)
+	if err != nil {
+		h.handleServiceError(c, err)
+		return false
+	}
+	perms, err := h.svc.GetRolePermissions(ctx, roleID)
+	if err != nil {
+		return refuse("role permission lookup failed")
+	}
+	grant := authz.Grant{Permissions: permissionCodes(perms), Scope: binding.scopeTarget()}
+	if caller.GrantGap(ctx, grant) != nil {
+		return refuse("this role holds privileges beyond your own")
+	}
+	return true
+}
+
 // RemoveMember handles DELETE /roles/:id/members/:mid.
 func (h *Handler) RemoveMember(c *gin.Context) {
 	id, ok := ginutil.ParseInt64Param(c, "id")
@@ -430,6 +443,10 @@ func (h *Handler) RemoveMember(c *gin.Context) {
 
 	mid, ok := ginutil.ParseInt64Param(c, "mid")
 	if !ok {
+		return
+	}
+
+	if !h.checkRevokeAllowed(c, id, mid) {
 		return
 	}
 

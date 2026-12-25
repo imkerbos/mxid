@@ -577,6 +577,19 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 	return nil
 }
 
+// wasSuperAdmin reads the super-admin flag of an account even when it is
+// deleted. An unknown id is nobody's; RestoreUser answers that with a 404.
+func (s *Service) wasSuperAdmin(ctx context.Context, id int64) (bool, error) {
+	u, err := s.repo.GetAnyByID(ctx, id)
+	if err != nil {
+		if dberr.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get user: %w", err)
+	}
+	return u.IsSuperAdmin, nil
+}
+
 // RestoreUser undoes a soft delete. Identity bindings are NOT restored — that
 // is a separate, separately-audited decision made per binding on the user
 // detail page (see RestoreIdentity).

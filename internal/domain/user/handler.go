@@ -250,6 +250,10 @@ func (h *Handler) RestoreUser(c *gin.Context) {
 	if !ok {
 		return
 	}
+	isSuper := func() (bool, error) { return h.svc.wasSuperAdmin(c.Request.Context(), id) }
+	if !authz.MayRestoreTarget(c, id, isSuper) {
+		return
+	}
 	if err := h.svc.RestoreUser(c.Request.Context(), id); err != nil {
 		h.handleServiceError(c, err)
 		return
@@ -534,6 +538,9 @@ func (h *Handler) UnbindIdentity(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !h.mayAdministerTarget(c, id) {
+		return
+	}
 	iidStr := c.Param("iid")
 	iid, err := strconv.ParseInt(iidStr, 10, 64)
 	if err != nil {
@@ -571,6 +578,9 @@ func (h *Handler) ListDeletedIdentities(c *gin.Context) {
 func (h *Handler) RestoreIdentity(c *gin.Context) {
 	id, ok := ginutil.ParseInt64Param(c, "id")
 	if !ok {
+		return
+	}
+	if !h.mayAdministerTarget(c, id) {
 		return
 	}
 	iid, err := strconv.ParseInt(c.Param("iid"), 10, 64)
@@ -618,6 +628,9 @@ func (h *Handler) GetDetail(c *gin.Context) {
 func (h *Handler) UpdateDetail(c *gin.Context) {
 	id, ok := ginutil.ParseInt64Param(c, "id")
 	if !ok {
+		return
+	}
+	if !h.mayAdministerTarget(c, id) {
 		return
 	}
 	var req UpdateDetailRequest

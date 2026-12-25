@@ -54,6 +54,17 @@ func validateGroupInTenant(m *group.Module) func(ctx context.Context, id int64) 
 	return existsInTenant(m.Repo.GetByID)
 }
 
+// groupIsDynamic reports whether a group's members are set by a rule.
+func groupIsDynamic(m *group.Module) func(ctx context.Context, id int64) (bool, error) {
+	return func(ctx context.Context, id int64) (bool, error) {
+		g, err := m.Repo.GetByID(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		return g.Type == group.TypeDynamic, nil
+	}
+}
+
 // validateOrgInTenant returns a tenant-scoped organization existence predicate.
 func validateOrgInTenant(m *org.Module) func(ctx context.Context, id int64) (bool, error) {
 	return existsInTenant(m.Repo.GetByID)

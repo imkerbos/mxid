@@ -19,6 +19,7 @@ var (
 	codeScopeIncomplete    = errcode.Code{HTTP: 400, Num: 40006}
 	codeSystemRoleDelete   = errcode.Code{HTTP: 403, Num: 40301}
 	codeSuperAdminUserOnly = errcode.Code{HTTP: 400, Num: 40005}
+	codeDynamicGroup       = errcode.Code{HTTP: 400, Num: errcode.NumInvalidInput}
 	codeRoleCodeExists     = errcode.Code{HTTP: 409, Num: 40901}
 )
 
@@ -31,5 +32,6 @@ func init() {
 	errcode.Bind(ErrScopeIncomplete, codeScopeIncomplete)
 	errcode.Bind(ErrSystemRoleDelete, codeSystemRoleDelete)
 	errcode.Bind(ErrSuperAdminUserOnly, codeSuperAdminUserOnly)
+	errcode.Bind(ErrDynamicGroupSubject, codeDynamicGroup)
 	errcode.Bind(ErrRoleCodeExists, codeRoleCodeExists)
 }

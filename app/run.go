@@ -1431,7 +1431,13 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		User:  userValidator,
 		Group: groupValidator,
 		Org:   orgValidator,
+
+		GroupIsDynamic: groupIsDynamic(groupModule),
 	})
+	// Members inherit the roles bound to their groups and orgs, so putting
+	// someone into one is checked like granting those roles.
+	groupModule.Handler.SetCarriedGrants(permissionModule.Service.CarriedGrants(permission.SubjectTypeGroup))
+	orgModule.Handler.SetCarriedGrants(permissionModule.Service.CarriedGrants(permission.SubjectTypeOrg))
 	// Enrich the role member list with subject display names (user/group/org)
 	// so the console shows "who" instead of a raw snowflake id.
 	permissionModule.Service.SetSubjectResolvers(subjectNameResolvers(userModule, groupModule, orgModule))

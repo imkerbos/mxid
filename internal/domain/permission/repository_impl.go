@@ -3,6 +3,7 @@ package permission
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -117,9 +118,18 @@ func (r *gormRepository) AddMember(ctx context.Context, binding *RoleBinding) er
 	return nil
 }
 
-// RemoveMember deletes a role binding by ID.
-func (r *gormRepository) RemoveMember(ctx context.Context, id int64) error {
-	result := r.db.WithContext(ctx).Delete(&RoleBinding{}, id)
+// GetMember finds one binding of a role.
+func (r *gormRepository) GetMember(ctx context.Context, roleID, id int64) (*RoleBinding, error) {
+	var binding RoleBinding
+	if err := r.db.WithContext(ctx).Where("id = ? AND role_id = ?", id, roleID).First(&binding).Error; err != nil {
+		return nil, fmt.Errorf("get role member: %w", err)
+	}
+	return &binding, nil
+}
+
+// RemoveMember deletes one binding of a role.
+func (r *gormRepository) RemoveMember(ctx context.Context, roleID, id int64) error {
+	result := r.db.WithContext(ctx).Where("id = ? AND role_id = ?", id, roleID).Delete(&RoleBinding{})
 	if result.Error != nil {
 		return fmt.Errorf("remove role member: %w", result.Error)
 	}
@@ -245,6 +255,26 @@ func (r *gormRepository) GetBySubjects(ctx context.Context, subjectType string, 
 		Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("get bindings by subjects: %w", err)
+	}
+	return rows, nil
+}
+
+// ActiveBySubjects mirrors the filter in the app's EffectiveBindingsForUser: a
+// binding counted there and missed here would let its role be handed out
+// unchecked.
+func (r *gormRepository) ActiveBySubjects(ctx context.Context, tenantID int64, subjectType string, subjectIDs []int64) ([]*RoleBinding, error) {
+	if len(subjectIDs) == 0 {
+		return []*RoleBinding{}, nil
+	}
+	liveRoles := r.db.WithContext(ctx).Model(&Role{}).Select("id").Where("tenant_id = ?", tenantID)
+	var rows []*RoleBinding
+	err := r.db.WithContext(ctx).
+		Where("subject_type = ? AND subject_id IN ?", subjectType, subjectIDs).
+		Where("status = 1 AND (expires_at IS NULL OR expires_at > ?)", time.Now()).
+		Where("role_id IN (?)", liveRoles).
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("get active bindings by subjects: %w", err)
 	}
 	return rows, nil
 }

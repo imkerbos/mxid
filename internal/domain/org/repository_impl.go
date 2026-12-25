@@ -230,6 +230,23 @@ WHERE uo.user_id = ?
 	return ids, nil
 }
 
+// AncestorIDs climbs the same way as AncestorIDsForUser, from one org.
+func (r *repository) AncestorIDs(ctx context.Context, tenantID, orgID int64) ([]int64, error) {
+	ids := make([]int64, 0)
+	err := r.db.WithContext(ctx).
+		Raw(`
+SELECT o2.id
+FROM mxid_organization o1
+JOIN mxid_organization o2 ON o1.path <@ o2.path AND o2.deleted_at IS NULL AND o2.tenant_id = ?
+WHERE o1.id = ? AND o1.deleted_at IS NULL AND o1.tenant_id = ?
+`, tenantID, orgID, tenantID).
+		Scan(&ids).Error
+	if err != nil {
+		return nil, fmt.Errorf("org ancestor ids: %w", err)
+	}
+	return ids, nil
+}
+
 // IsAncestorOrSelf reports whether `ancestor` is on the path of `descendant`,
 // inclusive. Implemented via ltree's `<@` (is-descendant-of) operator on the
 // path column — uses the GIST index created in migration 000003.

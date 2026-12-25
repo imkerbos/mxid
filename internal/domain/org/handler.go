@@ -2,6 +2,7 @@ package org
 
 import (
 	"github.com/gin-gonic/gin"
+	"github.com/imkerbos/mxid/pkg/authz"
 	"github.com/imkerbos/mxid/pkg/errcode"
 	"github.com/imkerbos/mxid/pkg/ginutil"
 	"github.com/imkerbos/mxid/pkg/pagination"
@@ -13,6 +14,7 @@ import (
 type Handler struct {
 	service  *Service
 	tenantID int64
+	carried  authz.CarriedGrants
 }
 
 // NewHandler creates a new organization handler.
@@ -21,6 +23,22 @@ func NewHandler(service *Service, tenantID int64) *Handler {
 		service:  service,
 		tenantID: tenantID,
 	}
+}
+
+// SetCarriedGrants injects the lookup of the roles bound to orgs. Until it is
+// set, adding members and moving orgs are refused.
+func (h *Handler) SetCarriedGrants(f authz.CarriedGrants) { h.carried = f }
+
+// mayJoin reports whether the caller may put users under the org. Members
+// inherit from every org above theirs, so the whole path counts.
+func (h *Handler) mayJoin(c *gin.Context, orgID int64) bool {
+	tenantID := tenantctx.FromContext(c, h.tenantID)
+	ids, err := h.service.AncestorIDs(c.Request.Context(), tenantID, orgID)
+	if err != nil {
+		response.Forbidden(c, errcode.NumForbiddenScope, "organization path lookup failed")
+		return false
+	}
+	return authz.MayJoin(c, h.carried, tenantID, "organization", ids...)
 }
 
 // GetTree returns the full organization tree.
@@ -116,6 +134,12 @@ func (h *Handler) Move(c *gin.Context) {
 		return
 	}
 
+	// The moved org's members start inheriting from the new parent. At the top
+	// level there is nothing to inherit.
+	if req.ParentID != nil && !h.mayJoin(c, *req.ParentID) {
+		return
+	}
+
 	if err := h.service.Move(c.Request.Context(), id, &req); err != nil {
 		response.MapError(c, err)
 		return
@@ -145,6 +169,9 @@ func (h *Handler) GetMembers(c *gin.Context) {
 func (h *Handler) AddMember(c *gin.Context) {
 	id, ok := ginutil.ParseInt64Param(c, "id")
 	if !ok {
+		return
+	}
+	if !h.mayJoin(c, id) {
 		return
 	}
 

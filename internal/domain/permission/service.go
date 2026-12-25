@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/imkerbos/mxid/pkg/authz"
 	"github.com/imkerbos/mxid/pkg/dberr"
 	"github.com/imkerbos/mxid/pkg/event"
 	"github.com/imkerbos/mxid/pkg/snowflake"
@@ -35,6 +36,10 @@ var (
 	// built-in super_admin role. Super-admin is a per-user capability (the
 	// mxid_user.is_super_admin flag), so only user subjects are meaningful.
 	ErrSuperAdminUserOnly = errors.New("super_admin can only be granted to a user")
+	// ErrDynamicGroupSubject is returned when a role is bound to a group whose
+	// members come from a rule. Rules match on attributes users can edit
+	// themselves, so such a binding could hand the role to anyone.
+	ErrDynamicGroupSubject = errors.New("cannot bind a role to a group whose members are set by a rule")
 	// ErrSuperAdminUnavailable is returned when the super_admin role is operated
 	// on but the flag manager was not wired (misconfiguration / tests).
 	ErrSuperAdminUnavailable = errors.New("super-admin manager not configured")
@@ -78,6 +83,8 @@ type RefValidators struct {
 	User  EntityValidator
 	Group EntityValidator
 	Org   EntityValidator
+	// GroupIsDynamic reports whether a group's members are set by a rule.
+	GroupIsDynamic EntityValidator
 }
 
 // SubjectInfo is the human-readable identity of a role-binding subject,
@@ -165,6 +172,46 @@ func (s *Service) validateRef(ctx context.Context, refType string, id int64, not
 		return notFoundErr
 	}
 	return nil
+}
+
+// requireStaticGroup refuses a rule-driven group as a binding subject. Fails
+// closed when the check was not wired.
+func (s *Service) requireStaticGroup(ctx context.Context, groupID int64) error {
+	if s.validators.GroupIsDynamic == nil {
+		return errors.New("permission: dynamic group check not configured")
+	}
+	dynamic, err := s.validators.GroupIsDynamic(ctx, groupID)
+	if err != nil {
+		return fmt.Errorf("check dynamic group: %w", err)
+	}
+	if dynamic {
+		return ErrDynamicGroupSubject
+	}
+	return nil
+}
+
+// CarriedGrants returns the authz.CarriedGrants lookup for one subject type:
+// what the active role bindings on those groups or orgs hand to their members.
+func (s *Service) CarriedGrants(subjectType string) authz.CarriedGrants {
+	return func(ctx context.Context, tenantID int64, ids ...int64) ([]authz.Grant, error) {
+		bindings, err := s.repo.ActiveBySubjects(ctx, tenantID, subjectType, ids)
+		if err != nil || len(bindings) == 0 {
+			return nil, err
+		}
+		roleIDs := make([]int64, len(bindings))
+		for i, b := range bindings {
+			roleIDs[i] = b.RoleID
+		}
+		codes, err := s.repo.PermissionCodesByRoleIDs(ctx, roleIDs)
+		if err != nil {
+			return nil, err
+		}
+		grants := make([]authz.Grant, len(bindings))
+		for i, b := range bindings {
+			grants[i] = authz.Grant{Permissions: codes[b.RoleID], Scope: b.scopeTarget()}
+		}
+		return grants, nil
+	}
 }
 
 // NewService creates a new permission service.
@@ -417,6 +464,11 @@ func (s *Service) AddMember(ctx context.Context, actorID, roleID int64, req *Add
 	if err := s.validateRef(ctx, req.SubjectType, req.SubjectID, ErrSubjectNotInTenant); err != nil {
 		return nil, err
 	}
+	if req.SubjectType == SubjectTypeGroup {
+		if err := s.requireStaticGroup(ctx, req.SubjectID); err != nil {
+			return nil, err
+		}
+	}
 	if req.ScopeType != nil {
 		if err := s.validateRef(ctx, *req.ScopeType, *req.ScopeID, ErrScopeNotInTenant); err != nil {
 			return nil, err
@@ -492,6 +544,18 @@ func (s *Service) grantSuperAdmin(ctx context.Context, actorID, tenantID, roleID
 	}, nil
 }
 
+// GetMember returns one binding of a role.
+func (s *Service) GetMember(ctx context.Context, roleID, memberID int64) (*RoleBinding, error) {
+	b, err := s.repo.GetMember(ctx, roleID, memberID)
+	if err != nil {
+		if dberr.IsNotFound(err) {
+			return nil, ErrMemberNotFound
+		}
+		return nil, err
+	}
+	return b, nil
+}
+
 // RemoveMember removes a member binding from a role. actorID is the caller,
 // recorded on the super_admin revoke audit event. For the super_admin role,
 // memberID is the target user id and removal revokes their is_super_admin flag.
@@ -513,7 +577,7 @@ func (s *Service) RemoveMember(ctx context.Context, actorID, roleID int64, membe
 		return s.superAdmin.SetSuperAdmin(ctx, actorID, role.TenantID, memberID, false)
 	}
 
-	if err := s.repo.RemoveMember(ctx, memberID); err != nil {
+	if err := s.repo.RemoveMember(ctx, roleID, memberID); err != nil {
 		if dberr.IsNotFound(err) {
 			return ErrMemberNotFound
 		}

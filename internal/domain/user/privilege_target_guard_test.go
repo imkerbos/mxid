@@ -97,6 +97,10 @@ func guardRouter(t *testing.T, h *Handler, callerID int64, binds *targetBindings
 	r.PUT("/users/:id", h.Update)
 	r.PUT("/users/:id/status", h.UpdateStatus)
 	r.POST("/users/:id/mfa/lockout/clear", h.ClearMFALockout)
+	r.POST("/users/:id/restore", h.RestoreUser)
+	r.PUT("/users/:id/detail", h.UpdateDetail)
+	r.DELETE("/users/:id/identities/:iid", h.UnbindIdentity)
+	r.POST("/users/:id/identities/:iid/restore", h.RestoreIdentity)
 	return r
 }
 
@@ -156,6 +160,24 @@ func disableAccount(t *testing.T, r *gin.Engine, target int64) (*httptest.Respon
 
 func clearLockout(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRecorder, bool) {
 	return do(t, r, http.MethodPost, "/users/"+itoa(target)+"/mfa/lockout/clear", "")
+}
+
+func restoreUser(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRecorder, bool) {
+	return do(t, r, http.MethodPost, "/users/"+itoa(target)+"/restore", "")
+}
+
+func updateDetail(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRecorder, bool) {
+	return do(t, r, http.MethodPut, "/users/"+itoa(target)+"/detail", `{"job_title":"x"}`)
+}
+
+func unbindIdentity(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRecorder, bool) {
+	return do(t, r, http.MethodDelete, "/users/"+itoa(target)+"/identities/7", "")
+}
+
+// restoreIdentity hands an external sign-in back to the account: on a super
+// admin it is another way in.
+func restoreIdentity(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRecorder, bool) {
+	return do(t, r, http.MethodPost, "/users/"+itoa(target)+"/identities/7/restore", "")
 }
 
 func itoa(v int64) string {
@@ -276,6 +298,10 @@ func TestUserManager_StillAdministersOrdinaryUsers(t *testing.T) {
 		{"change email", changeEmail},
 		{"disable", disableAccount},
 		{"clear lockout", clearLockout},
+		{"restore user", restoreUser},
+		{"update detail", updateDetail},
+		{"unbind identity", unbindIdentity},
+		{"restore identity", restoreIdentity},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -298,6 +324,11 @@ func TestSuperAdmin_StillAdministersAnyone(t *testing.T) {
 		"change email":   changeEmail,
 		"disable":        disableAccount,
 		"clear lockout":  clearLockout,
+
+		"restore user":     restoreUser,
+		"update detail":    updateDetail,
+		"unbind identity":  unbindIdentity,
+		"restore identity": restoreIdentity,
 	}
 	targets := map[string]int64{"another super admin": targetSuperAdmin, "an ordinary user": targetPlainUser}
 	for opName, op := range ops {

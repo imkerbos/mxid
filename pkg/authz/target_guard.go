@@ -76,3 +76,29 @@ func MayAdministerTarget(c *gin.Context, targetID int64) bool {
 	}
 	return true
 }
+
+// MayRestoreTarget is MayAdministerTarget for bringing back a deleted user. The
+// engine does not see the super-admin flag of a deleted account, so to
+// MayAdministerTarget a deleted super admin looks like an ordinary user;
+// isSuperAdmin reads the flag regardless of deletion.
+func MayRestoreTarget(c *gin.Context, targetID int64, isSuperAdmin func() (bool, error)) bool {
+	if !MayAdministerTarget(c, targetID) {
+		return false
+	}
+	caller, reason := CallerFrom(c)
+	if reason == "" && caller.IsSuperAdmin() {
+		return true
+	}
+	if reason == "" {
+		if super, err := isSuperAdmin(); err != nil {
+			reason = "target permission lookup failed"
+		} else if super {
+			reason = "only a super admin can administer a super admin"
+		}
+	}
+	if reason != "" {
+		response.Forbidden(c, errcode.NumForbiddenScope, reason)
+		return false
+	}
+	return true
+}

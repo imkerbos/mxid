@@ -26,6 +26,9 @@ type Repository interface {
 	// along the ltree path so each membership pulls in its ancestors. Used by
 	// the permission resolver to climb org-inherited role bindings.
 	AncestorIDsForUser(ctx context.Context, tenantID, userID int64) ([]int64, error)
+	// AncestorIDs returns the org itself and every org above it.
+	AncestorIDs(ctx context.Context, tenantID, orgID int64) ([]int64, error)
+
 	// IsAncestorOrSelf reports whether `ancestor` is on the path of `descendant`
 	// (inclusive). Used by authz scope checks: a binding scoped to org A
 	// covers any operation on org B iff A is an ancestor or equals B.

@@ -33,6 +33,7 @@ func TestHandler_AddMember_MissingGroupReturns404(t *testing.T) {
 	db := newGroupHandlerDB(t)
 	svc := &Service{repo: NewRepository(db)}
 	h := &Handler{service: svc}
+	h.SetCarriedGrants(roleOnGroup2)
 
 	r := gin.New()
 	r.Use(withTenantScope(100))
@@ -75,6 +76,7 @@ func TestHandler_UpsertRule_MissingGroupReturns404(t *testing.T) {
 	db := newGroupHandlerDB(t)
 	svc := &Service{repo: NewRepository(db)}
 	h := &Handler{service: svc}
+	h.SetCarriedGrants(roleOnGroup2)
 
 	r := gin.New()
 	r.Use(withTenantScope(100))

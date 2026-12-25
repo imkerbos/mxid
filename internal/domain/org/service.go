@@ -391,6 +391,11 @@ func (s *Service) AncestorIDsForUser(ctx context.Context, tenantID, userID int64
 	return ids, nil
 }
 
+// AncestorIDs returns the org itself and every org above it.
+func (s *Service) AncestorIDs(ctx context.Context, tenantID, orgID int64) ([]int64, error) {
+	return s.repo.AncestorIDs(ctx, tenantID, orgID)
+}
+
 // GetMembers returns paginated user IDs for an organization.
 //
 // Empty result returns an empty (non-nil) slice so JSON encoders emit `[]`,
