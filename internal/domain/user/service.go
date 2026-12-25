@@ -516,10 +516,11 @@ func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *Upd
 		}
 		user.Avatar = req.Avatar
 	}
-	if req.Status != nil {
-		if user.Status != *req.Status {
-			columns["status"] = *req.Status
-		}
+	// The console forms send the status back on every save, so only a different
+	// one counts as a change of status.
+	statusChanged := req.Status != nil && user.Status != *req.Status
+	if statusChanged {
+		columns["status"] = *req.Status
 		user.Status = *req.Status
 	}
 
@@ -543,6 +544,9 @@ func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *Upd
 		Type:    event.UserUpdated,
 		Payload: payload,
 	})
+	if statusChanged {
+		s.publishStatusChange(ctx, user.ID, user.TenantID, user.Status)
+	}
 
 	return user, nil
 }
@@ -665,6 +669,22 @@ func (s *Service) UpdateStatus(ctx context.Context, id int64, status int) error 
 		return fmt.Errorf("update status: %w", err)
 	}
 
+	// Carry tenant_id so a status-keyed dynamic group can resync. Best-effort:
+	// a lookup miss just omits it (the resync handler no-ops on tenant 0).
+	var tenantID int64
+	if u, err := s.repo.GetByID(ctx, id); err == nil {
+		tenantID = u.TenantID
+	}
+	s.publishStatusChange(ctx, id, tenantID, status)
+
+	return nil
+}
+
+// publishStatusChange reports the status an administrator gave an account.
+// Ending the account's sessions, the audit trail and the lockout count all hang
+// on this event, so every update that writes the column must publish it. status
+// stays an int: the session subscriber ignores any other type.
+func (s *Service) publishStatusChange(ctx context.Context, id, tenantID int64, status int) {
 	eventType := event.UserUpdated
 	if status == StatusLocked {
 		eventType = event.UserLocked
@@ -672,19 +692,10 @@ func (s *Service) UpdateStatus(ctx context.Context, id int64, status int) error 
 		// Could be an unlock if the previous status was Locked
 		eventType = event.UserUnlocked
 	}
-
-	// Carry tenant_id so a status-keyed dynamic group can resync. Best-effort:
-	// a lookup miss just omits it (the resync handler no-ops on tenant 0).
-	var tenantID int64
-	if u, err := s.repo.GetByID(ctx, id); err == nil {
-		tenantID = u.TenantID
-	}
 	s.eventBus.Publish(ctx, event.Event{
 		Type:    eventType,
 		Payload: map[string]any{"user_id": id, "status": status, "tenant_id": tenantID},
 	})
-
-	return nil
 }
 
 // ChangePassword verifies the old password, checks history, and sets a new password.

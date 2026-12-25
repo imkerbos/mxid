@@ -864,6 +864,8 @@ so they are asserted by tests rather than documented and hoped for:
 | Package `app`'s exhaustruct list has no stale entries | `app/wiring_test.go` |
 | Session revocation covers every namespace and survives a cancelled publisher context | `app/session_revocation_test.go` |
 | A brute-force lockout does NOT revoke sessions (revoking would be a denial of service) | `app/session_revocation_test.go` |
+| Locking or disabling an account ends its sessions and is audited, whichever console route does it | `app/user_status_revocation_test.go` |
+| An account's status is written only in listed places, each of which reports the change or needs not to | `internal/domain/user/status_writers_guard_test.go` |
 | Audit retention cannot be shortened past the deployment's floor | `internal/domain/setting/audit_retention_floor_test.go` |
 | Audit forwarding never blocks the audit write | `pkg/auditsink/sink_test.go` |
 | An alert storm is collapsed rather than delivered once per event | `internal/domain/auditalert/dispatcher_test.go` |

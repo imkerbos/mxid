@@ -427,31 +427,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		revokeSessions(ctx, uid, "password_reset")
 	})
 
-	// SECURITY: an administrator locking or disabling an account must cut the
-	// sessions it already holds. AuthMiddleware resolves a session without ever
-	// re-reading the user's status, so without this the account keeps working
-	// until it idles out — "disable this leaver now" would not actually stop
-	// them.
-	//
-	// Only ADMINISTRATIVE state changes qualify. The brute-force limiter
-	// publishes UserLocked as well, and revoking on that would hand an attacker
-	// a denial of service: fail a few logins against someone's username and they
-	// are thrown out of the session they are actively using. The two are
-	// distinguishable because only the administrative paths report the account's
-	// new `status`; the limiter reports a `reason` and leaves the column alone.
-	//
-	// Subscribed on both event types because the status write fans out that way:
-	// UpdateStatus (and BatchAction through it) emits UserLocked or UserUpdated
-	// depending on the target status, and LockUser emits UserLocked directly.
-	revokeOnAdminStatusChange := func(ctx context.Context, ev event.Event) {
-		uid, status, ok := adminStatusRevocation(ev.Payload)
-		if !ok {
-			return
-		}
-		revokeSessions(ctx, uid, fmt.Sprintf("status_%d", status))
-	}
-	a.EventBus.Subscribe(event.UserLocked, revokeOnAdminStatusChange)
-	a.EventBus.Subscribe(event.UserUpdated, revokeOnAdminStatusChange)
+	subscribeStatusRevocation(a.EventBus, revokeSessions)
 
 	// A deleted user is soft-deleted, so a fresh login is blocked by GORM's
 	// soft-delete scope on GetByUsername — but any session they already hold
@@ -2320,12 +2296,40 @@ func newAuditSink(a *bootstrap.App) (*auditsink.Sink, error) {
 	return sink, nil
 }
 
+// subscribeStatusRevocation ends an account's sessions when an administrator
+// locks or disables it. AuthMiddleware resolves a session without ever
+// re-reading the user's status, so without this the account keeps working until
+// it idles out — "disable this leaver now" would not actually stop them.
+//
+// Only ADMINISTRATIVE state changes qualify. The brute-force limiter publishes
+// UserLocked as well, and revoking on that would hand an attacker a denial of
+// service: fail a few logins against someone's username and they are thrown out
+// of the session they are actively using. The two are distinguishable because
+// only the administrative paths report the account's new `status`; the limiter
+// reports a `reason` and leaves the column alone.
+//
+// Subscribed on both event types because the status write fans out that way:
+// Update and UpdateStatus (and BatchAction through it) emit UserLocked or
+// UserUpdated depending on the target status, and LockUser emits UserLocked
+// directly.
+func subscribeStatusRevocation(bus *event.Bus, revoke func(ctx context.Context, userID int64, why string)) {
+	revokeOnAdminStatusChange := func(ctx context.Context, ev event.Event) {
+		uid, status, ok := adminStatusRevocation(ev.Payload)
+		if !ok {
+			return
+		}
+		revoke(ctx, uid, fmt.Sprintf("status_%d", status))
+	}
+	bus.Subscribe(event.UserLocked, revokeOnAdminStatusChange)
+	bus.Subscribe(event.UserUpdated, revokeOnAdminStatusChange)
+}
+
 // adminStatusRevocation decides whether a user event describes an administrator
 // putting an account into a state where it must stop working, and for whom.
 //
 // The discriminator is the presence of `status`. Both administrative paths
-// report the account's new status — UpdateStatus because that is what it wrote,
-// LockUser because it says so explicitly — while the brute-force limiter
+// report the account's new status — Update and UpdateStatus because that is what
+// they wrote, LockUser because it says so explicitly — while the brute-force limiter
 // publishes UserLocked without ever touching the column. That asymmetry is
 // load-bearing: revoking on a policy lockout would let an attacker throw a user
 // out of a session they are actively using, just by failing logins against

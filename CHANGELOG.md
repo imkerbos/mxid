@@ -153,6 +153,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   true only for an address its holder confirmed. Changing only upper or lower
   case keeps the mark. Addresses changed in the console before this release are
   not re-examined.
+- Disabling or locking an account by editing the user, in the console or through
+  `PUT /users/:id`, now ends the account's sessions at once and records the new
+  status in the audit log, as the enable/disable and lock actions do. A lock made
+  this way also counts among the locked users on the dashboard.
 - Signing out of an OIDC app now revokes that app's tokens for the user under
   every subject strategy. It reports an error when a lookup or deleting the
   tokens fails. When it cannot tell which user the `id_token_hint` was issued
