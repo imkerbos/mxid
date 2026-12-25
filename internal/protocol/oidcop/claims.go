@@ -290,14 +290,13 @@ func (s *Storage) SetUserinfoFromRequest(ctx context.Context, userinfo *oidc.Use
 			return err
 		}
 	}
-	sc, ok := request.(sessionCarrier)
-	if !ok {
-		return nil
+	if sc, ok := request.(sessionCarrier); ok {
+		if sid := sc.GetSessionID(); sid != "" {
+			userinfo.AppendClaims("sid", sid)
+		}
 	}
-	if sid := sc.GetSessionID(); sid != "" {
-		userinfo.AppendClaims("sid", sid)
-	}
-	return nil
+	// Last: the record is keyed by the claims the id_token ends up with.
+	return s.recordHintUser(ctx, userinfo, request)
 }
 
 // identityAppAndMappers loads the user identity, the app config, and the

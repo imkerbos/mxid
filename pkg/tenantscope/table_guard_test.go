@@ -65,6 +65,9 @@ var allowedTableCalls = map[string]string{
 	"app/adapters_portal.go:mxid_app_group_rel":                 "junction, no tenant_id; keyed by group_id",
 	"app/run.go:mxid_user_detail":                               "child table, no tenant_id; keyed by the session's own user_id",
 
+	// The issuer-wide OIDC keyset has no tenant column; only its expiry is read.
+	"internal/domain/dashboard/health.go:mxid_oidc_keyset": "no tenant_id column; one keyset for the whole issuer",
+
 	// Has a tenant_id, but is reached only by the authenticated user's own id,
 	// which the request cannot choose.
 	"app/adapters_conditionalaccess.go:mxid_login_record": "scoped by the session's own user_id",

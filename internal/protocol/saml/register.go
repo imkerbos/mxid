@@ -30,6 +30,7 @@ func Register(
 ) *Module {
 	handler := NewHandler(issuer, portalURL, appRes, idRes, sessRes, tenantRes, sessionIdx, logger)
 	handler.confirm = ssoflow.NewConfirmStore(rdb)
+	handler.logoutTokens = ssoflow.NewLogoutConfirmStore(rdb)
 	handler.appRoles = appRoles
 	handler.access = access
 	handler.RegisterRoutes(rg)

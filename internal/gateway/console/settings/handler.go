@@ -26,6 +26,7 @@ import (
 	"github.com/imkerbos/mxid/pkg/mailer"
 	"github.com/imkerbos/mxid/pkg/response"
 	"github.com/imkerbos/mxid/pkg/tenantctx"
+	"github.com/imkerbos/mxid/pkg/urlswap"
 )
 
 // licenseReloadChannel mirrors app.licenseReloadChannel ("license:reload").
@@ -40,6 +41,8 @@ type Handler struct {
 	mailer     *mailer.Mailer
 	defaultTID int64
 	rdb        *redis.Client
+	// releaseMode refuses settings that are only safe in development.
+	releaseMode bool
 	// passkeyRPID validates MFAPolicy.PasskeyRPID against the effective portal
 	// host. nil rejects any non-empty value (fail closed).
 	passkeyRPID func(ctx context.Context, rpID string) error
@@ -61,6 +64,9 @@ func (h *Handler) SetPasskeyPortalValidator(f func(ctx context.Context, portalUR
 func (h *Handler) SetPasskeyRPIDValidator(f func(ctx context.Context, rpID string) error) {
 	h.passkeyRPID = f
 }
+
+// SetReleaseMode tells the handler it runs in a production deployment.
+func (h *Handler) SetReleaseMode(release bool) { h.releaseMode = release }
 
 func NewHandler(svc *setting.Service, platform *platformconfig.Service, mailer *mailer.Mailer, defaultTID int64, rdb *redis.Client) *Handler {
 	return &Handler{service: svc, platform: platform, mailer: mailer, defaultTID: defaultTID, rdb: rdb}
@@ -657,6 +663,18 @@ func (h *Handler) putExternalURLs(c *gin.Context) {
 	if err := c.ShouldBindJSON(&v); err != nil {
 		response.BadRequest(c, errcode.NumBadRequest, "invalid request body")
 		return
+	}
+	// Same rule as the boot checks. Empty clears the override.
+	if h.releaseMode {
+		for _, u := range []struct{ field, value string }{
+			{"issuer_url", v.IssuerURL}, {"portal_url", v.PortalURL}, {"console_url", v.ConsoleURL},
+		} {
+			if u.value != "" && !urlswap.AllowedInRelease(u.value) {
+				response.BadRequest(c, errcode.NumInvalidInput,
+					u.field+" must be an absolute http(s) URL and not localhost in release mode")
+				return
+			}
+		}
 	}
 	if h.passkeyPortal != nil {
 		if err := h.passkeyPortal(c.Request.Context(), v.PortalURL); err != nil {

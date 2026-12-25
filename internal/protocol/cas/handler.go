@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/imkerbos/mxid/internal/protocol/logoutconfirm"
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
 	"github.com/imkerbos/mxid/pkg/errcode"
 	"github.com/imkerbos/mxid/pkg/response"
@@ -33,6 +34,13 @@ type AppRoleResolver interface {
 	ResolveAppRoles(ctx context.Context, userID, appID, tenantID int64) ([]string, error)
 }
 
+// AccessChecker reports whether a user may access an app under its access
+// policy (public/user/group/org/role allow+deny rules). Same contract as the
+// OIDC and SAML checkers, so one adapter serves all three.
+type AccessChecker interface {
+	CheckAppAccess(ctx context.Context, userID, appID, tenantID int64) (allowed bool, reason string, err error)
+}
+
 // Handler serves CAS protocol endpoints.
 type Handler struct {
 	issuer          string
@@ -45,9 +53,17 @@ type Handler struct {
 	store           *TicketStore
 	serviceRegistry *ServiceRegistry
 	logger          *zap.Logger
+	// access enforces the app-access policy before any ticket is minted. Set by
+	// Register. nil = every request is denied: a missing decision is not an allow.
+	access AccessChecker
 	// confirm mints/consumes the one-time SSO login-confirmation token. Set by
 	// Register. nil = confirmation feature off (every login is seamless).
 	confirm *ssoflow.ConfirmStore
+	// logoutTokens backs the sign-out confirmation page. Set by Register. nil =
+	// a sign-out that needs confirming is refused.
+	logoutTokens *ssoflow.LogoutConfirmStore
+	// productName names the product on that page.
+	productName func(context.Context) string
 	// appRoles resolves the user's effective app roles (JIT elevations first) to
 	// emit as a multi-value CAS attribute. nil = no role attribute.
 	appRoles AppRoleResolver
@@ -60,6 +76,10 @@ type Handler struct {
 // SetURLProvider installs the runtime URL lookup. nil = stick with
 // config defaults (legacy behaviour).
 func (h *Handler) SetURLProvider(p urlswap.Provider) { h.urlProvider = p }
+
+// SetProductName installs the product name lookup for the sign-out
+// confirmation page. nil = the built-in name.
+func (h *Handler) SetProductName(f func(context.Context) string) { h.productName = f }
 
 func (h *Handler) resolveURLs(c *gin.Context) urlswap.URLs {
 	return urlswap.Resolve(c.Request.Context(), h.urlProvider, urlswap.URLs{
@@ -110,7 +130,31 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 		cas.GET("/proxyValidate", h.proxyValidate)
 		cas.GET("/p3/proxyValidate", h.p3ProxyValidate)
 		cas.GET("/logout", h.logout)
+		cas.POST("/logout", h.logout) // the confirmation page's form
 	}
+}
+
+// appAccessAllowed reports whether the app-access policy lets the user into the
+// app. It fails closed: only an explicit allow is an allow, so a missing checker
+// or a failed lookup denies. The reason goes to the log and never to the
+// response, because it can name an internal policy subject.
+func (h *Handler) appAccessAllowed(ctx context.Context, app *resolver.AppConfig, userID, tenantID int64) bool {
+	if h.access == nil {
+		h.logger.Error("cas: app-access checker not wired, denying",
+			zap.String("app_code", app.Code), zap.Int64("user_id", userID))
+		return false
+	}
+	allowed, reason, err := h.access.CheckAppAccess(ctx, userID, app.ID, tenantID)
+	if err != nil {
+		h.logger.Error("cas: app-access check failed",
+			zap.String("app_code", app.Code), zap.Int64("user_id", userID), zap.Error(err))
+		return false
+	}
+	if !allowed {
+		h.logger.Warn("cas: access denied by policy",
+			zap.String("app_code", app.Code), zap.Int64("user_id", userID), zap.String("reason", reason))
+	}
+	return allowed
 }
 
 // login handles the CAS login endpoint.
@@ -174,6 +218,16 @@ func (h *Handler) login(c *gin.Context) {
 		c.Redirect(http.StatusFound, service)
 		return
 	}
+
+	// Enforce the app-access policy for every login, portal-launched or not.
+	// Before the confirmation, so a denied user is neither asked to confirm nor
+	// has the one-time token spent; the answer stays on this origin rather than
+	// going back to the service.
+	if !h.appAccessAllowed(c.Request.Context(), app, ssoSess.UserID, ssoSess.TenantID) {
+		response.Error(c, http.StatusForbidden, errcode.NumAccessDenied, "access denied", "")
+		return
+	}
+
 	if c.Query("idp_initiated") != "1" && h.confirm != nil {
 		if !h.confirm.Consume(c.Request.Context(), c.Query("sso_confirm"), ssoSess.UserID, app.ID) {
 			h.redirectToConsent(c, app.ID, appCode, service)
@@ -484,23 +538,46 @@ func (h *Handler) doValidate(c *gin.Context, includeAttributes, allowProxy bool)
 	c.Data(http.StatusOK, "application/xml; charset=utf-8", append([]byte(xml.Header), xmlBytes...))
 }
 
-// logout handles CAS logout.
+// logout handles CAS logout. CAS signs nothing, so the session ends at once only
+// when the browser vouches for who asked (see logoutconfirm); otherwise the user
+// is asked first.
 func (h *Handler) logout(c *gin.Context) {
 	sessionCookie, _ := c.Cookie("mxid_proto_sid")
-	if sessionCookie != "" {
+	service := c.Query("service")
+	if service == "" {
+		service = c.PostForm("service")
+	}
+	service = logoutconfirm.ReturnAddress(service)
+	home, hasHome := urlswap.PortalHome(c.Request.Context(), h.urlProvider,
+		urlswap.URLs{Issuer: h.issuer, Portal: h.portalURL})
+
+	gate := logoutconfirm.Gate{Sessions: h.sessRes, Tokens: h.logoutTokens, ProductName: h.productName, Logger: h.logger}
+	decision := gate.Check(c, sessionCookie, logoutconfirm.Request{
+		AppURLs: func() []string {
+			app, err := h.appRes.GetApp(c.Request.Context(), c.Param("app_code"))
+			if err != nil || app == nil || app.Status != 1 {
+				return nil
+			}
+			return h.parseCASConfig(app.ProtocolConfig).ServiceURLs
+		},
+		Home:   home,
+		Fields: []logoutconfirm.Field{{Name: "service", Value: service}},
+	})
+	if decision == logoutconfirm.Answered {
+		return
+	}
+	if decision == logoutconfirm.End && sessionCookie != "" {
 		_ = h.sessRes.DeleteSSOSession(c.Request.Context(), sessionCookie)
 		c.SetSameSite(http.SameSiteLaxMode)
 		c.SetCookie("mxid_proto_sid", "", -1, "/", "", false, true)
 	}
 
-	service := c.Query("service")
 	// FAIL-CLOSED: only follow ?service= on logout when it matches the
 	// calling SP's registered ServiceURLs. The route carries :app_code, so
 	// unlike the old comment claimed we DO have an app context here — resolve
 	// it and bind the service to that app's allow-list. Without this guard
 	// /cas/:app_code/logout?service=https://evil is an open redirect on the
-	// IdP origin. Empty allow-list => no match => render the local logged-out
-	// page instead of redirecting.
+	// IdP origin. Empty allow-list => no match => land on the portal instead.
 	if service != "" {
 		appCode := c.Param("app_code")
 		if app, err := h.appRes.GetApp(c.Request.Context(), appCode); err == nil && app != nil {
@@ -512,6 +589,10 @@ func (h *Handler) logout(c *gin.Context) {
 		}
 	}
 
+	if hasHome {
+		c.Redirect(http.StatusFound, home)
+		return
+	}
 	response.OK(c, gin.H{"message": "logged out"})
 }
 
@@ -596,7 +677,7 @@ func (h *Handler) redirectToLogin(c *gin.Context, appCode, service string) {
 		base = urls.Issuer
 	}
 	loginURL := fmt.Sprintf("%s/login?protocol=cas&app_code=%s&service=%s",
-		base, appCode, service)
+		base, url.QueryEscape(appCode), url.QueryEscape(service))
 	c.Redirect(http.StatusFound, loginURL)
 }
 

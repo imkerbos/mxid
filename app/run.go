@@ -308,6 +308,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// unauthenticated. The service above is constructed early because other
 	// modules read config defaults from it during bootstrap.
 	settingsHandler := settings.NewHandler(settingService, platformConfigService, mailerSvc, a.Config.Tenant.DefaultID, a.Redis)
+	settingsHandler.SetReleaseMode(a.Config.Server.IsRelease())
 
 	// 1. Session manager
 	sessionMgr := session.NewManager(
@@ -356,7 +357,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 			return toUserAuth(u), nil
 		},
 		func(ctx context.Context, tenantID int64, email string) (*authn.UserAuth, error) {
-			u, err := userModule.Repo.GetByEmail(ctx, tenantID, email)
+			u, err := accountByEmail(ctx, userModule.Repo, a.Logger, tenantID, email)
 			if err != nil {
 				return nil, err
 			}
@@ -1029,6 +1030,10 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		}
 		return total
 	})
+	dashboardModule.Service.SetMailEnabledCheck(func(ctx context.Context, tenantID int64) (bool, error) {
+		cfg, err := settingService.MailSMTP(ctx, tenantID)
+		return cfg.Enabled, err
+	})
 
 	consentModule := consent.Register(a)
 
@@ -1153,10 +1158,11 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// declared here so the CanLaunchApp seam closure can capture it — the closure
 	// only runs at request time, long after assignment.
 	var accessSvc *appaccess.Service
+	externalGate := externalLoginGate{engine: authnModule.Engine, logger: a.Logger}
 	if err := registry.RunInit(&registry.InitContext{
 		App:           a,
 		SessionMgr:    sessionMgr,
-		ExternalLogin: newUserExternalResolver(userModule).Resolve,
+		ExternalLogin: newUserExternalResolver(userModule, externalGate).Resolve,
 		BindIdentity:  bindIdentityAdapter(userModule.Service),
 		RecordLogin:   recordLoginAdapter(loginRecorder),
 		UpdateLastLogin: func(ctx context.Context, userID int64, ip string) error {
@@ -1245,7 +1251,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		// factor. No-factor users are caught by the enroll gate at Create instead.
 		MFAChallengeRequired: federatedMFARequired(mfaPolicyRequires, authnModule.Engine.HasMFA),
 		// Shared TOTP verifier + rate limiter for the external-IdP MFA challenge.
-		VerifyStepUpTOTP: authnModule.Engine.VerifyStepUp,
+		VerifyStepUpTOTP: externalGate.verifyTOTP,
 		// Passkey answer to the same federated MFA / identity-link steps: same
 		// limiter, ceremonies of their own kind. The passkey domain is set on
 		// the engine later (wirePasskeys); these methods read it per request,
@@ -1255,7 +1261,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 			MFAMethods:  authnModule.Engine.FederatedMFAMethods,
 			LinkOffered: authnModule.Engine.FederatedLinkPasskeyOffered,
 			Begin:       authnModule.Engine.BeginPasskeyFederated,
-			Finish:      authnModule.Engine.VerifyPasskeyFederated,
+			Finish:      externalGate.verifyPasskey,
 		},
 		// Conditional access over federated logins: feeds the device history and
 		// records a risky sign-in. Same service instance the local path uses.
@@ -1481,7 +1487,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// the engine reads documents through it, and the console verifies a URL
 	// with it before an app is registered under it.
 	clientMetadata := oidcop.NewClientMetadataResolver(a.Redis, a.Logger)
-	oidcLogoutSvc, oidcTokenRevoker, err := wireOIDCOP(workerCtx, a, issuer, appResolver, idResolver, sessResolver, sessionMgr, accessAdapter, tenantResolver, appRolesAdapter, oidcIssuerResolver, resourceserver.ProtocolResolver{Repo: resourceServerModule.Repo}, clientMetadata)
+	oidcLogoutSvc, oidcTokenRevoker, err := wireOIDCOP(workerCtx, a, issuer, appResolver, idResolver, sessResolver, sessionMgr, accessAdapter, tenantResolver, appRolesAdapter, oidcIssuerResolver, urlProvider, resourceserver.ProtocolResolver{Repo: resourceServerModule.Repo}, clientMetadata)
 	if err != nil {
 		a.Logger.Fatal("wire zitadel OIDC engine: " + err.Error())
 	}
@@ -1515,7 +1521,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	appModule.Service.SetTokenRevoker(oidcTokenRevoker)
 	samlSessionIdx := saml.NewSessionIndexStore(a.Redis)
 	samlModule := saml.Register(a.ProtocolGroup, issuer, a.Config.Server.PortalURL, appResolver, idResolver, sessResolver, tenantResolver, samlSessionIdx, appRolesAdapter, accessAdapter, a.Redis, a.Logger)
-	casModule := cas.Register(a.ProtocolGroup, issuer, a.Config.Server.PortalURL, a.Redis, appResolver, idResolver, sessResolver, tenantResolver, appRolesAdapter, a.Logger)
+	casModule := cas.Register(a.ProtocolGroup, issuer, a.Config.Server.PortalURL, a.Redis, appResolver, idResolver, sessResolver, tenantResolver, appRolesAdapter, accessAdapter, a.Logger)
 
 	// Global Single-Logout: when a user logs out of the portal/console, fan SLO
 	// out to every downstream SP they're signed into so no SP session survives
@@ -1557,6 +1563,13 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// urlProvider (defined above, before wireOIDCOP) also drives SAML/CAS.
 	samlModule.Handler.SetURLProvider(urlProvider)
 	casModule.Handler.SetURLProvider(urlProvider)
+	// The name on their sign-out confirmation page.
+	productName := func(ctx context.Context) string {
+		branding, _ := settingService.Branding(ctx, a.Config.Tenant.DefaultID)
+		return branding.ProductName
+	}
+	samlModule.Handler.SetProductName(productName)
+	casModule.Handler.SetProductName(productName)
 
 	// JIT access service (deferred from §6.8 until the protocol handlers exist).
 	//
@@ -1634,7 +1647,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	}
 
 	// 8. Register portal gateway (user-facing API)
-	portalUserQ := buildPortalUserQuerier(userModule)
+	portalUserQ := buildPortalUserQuerier(userModule, a.Logger)
 	portalAppQ := buildPortalAppQuerier(a, appModule, issuer, accessSvc)
 	portalSessQ := buildPortalSessionQuerier(sessionMgr, a.Logger)
 	portalMFAQ := buildPortalMFAQuerier(userModule)

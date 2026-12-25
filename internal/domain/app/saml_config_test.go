@@ -2,8 +2,19 @@ package app
 
 import (
 	"context"
+	"crypto"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -227,10 +238,12 @@ func TestValidateSAMLConfig_EncryptNeedsCert(t *testing.T) {
 		want error
 	}{
 		{"encryption off, no cert", map[string]any{"encrypt_assertion": false}, nil},
-		{"encryption on with a cert", map[string]any{"encrypt_assertion": true, "sp_cert": "-----BEGIN CERTIFICATE-----"}, nil},
+		{"encryption on with a cert", map[string]any{"encrypt_assertion": true, "sp_cert": spCertPEM(t)}, nil},
 		{"encryption on, no cert", map[string]any{"encrypt_assertion": true}, ErrSAMLEncryptNeedsCert},
 		{"encryption on, blank cert", map[string]any{"encrypt_assertion": true, "sp_cert": "  \n"}, ErrSAMLEncryptNeedsCert},
 		{"encryption on, cert removed", map[string]any{"encrypt_assertion": true, "sp_cert": nil}, ErrSAMLEncryptNeedsCert},
+		{"encryption on, key cannot encrypt", map[string]any{"encrypt_assertion": true, "sp_cert": ed25519CertPEM(t)}, ErrSAMLEncryptNeedsRSA},
+		{"encryption off, key cannot encrypt", map[string]any{"encrypt_assertion": false, "sp_cert": ed25519CertPEM(t)}, nil},
 	}
 	for _, tc := range cases {
 		if err := validateSAMLConfig(ProtocolSAML, tc.cfg); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
@@ -250,7 +263,11 @@ func TestValidateSAMLConfig_EncryptNeedsCert(t *testing.T) {
 // while encryption is on is refused, as is turning encryption on without one.
 func TestSAMLEncryptNeedsCert_CheckedAgainstStoredConfig(t *testing.T) {
 	ctx := context.Background()
-	repo := &samlConfigRepo{stored: []byte(`{"acs_url":"https://sp.example/acs","encrypt_assertion":true,"sp_cert":"-----BEGIN CERTIFICATE-----"}`)}
+	stored, err := json.Marshal(map[string]any{"acs_url": "https://sp.example/acs", "encrypt_assertion": true, "sp_cert": spCertPEM(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &samlConfigRepo{stored: stored}
 	svc := NewService(repo, nil, event.NewBus(zap.NewNop()))
 	if err := svc.PatchProtocolConfig(ctx, 1, map[string]any{"sp_cert": nil}); !errors.Is(err, ErrSAMLEncryptNeedsCert) {
 		t.Fatalf("clearing sp_cert: err = %v, want ErrSAMLEncryptNeedsCert", err)
@@ -263,5 +280,116 @@ func TestSAMLEncryptNeedsCert_CheckedAgainstStoredConfig(t *testing.T) {
 	}
 	if err := svc.PatchProtocolConfig(ctx, 1, map[string]any{"encrypt_assertion": true}); !errors.Is(err, ErrSAMLEncryptNeedsCert) {
 		t.Fatalf("enabling without a cert: err = %v, want ErrSAMLEncryptNeedsCert", err)
+	}
+}
+
+// spCertPEM returns a throwaway self-signed certificate with an RSA key.
+func spCertPEM(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return selfSignedPEM(t, key)
+}
+
+func ed25519CertPEM(t *testing.T) string {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return selfSignedPEM(t, key)
+}
+
+func selfSignedPEM(t *testing.T, key crypto.Signer) string {
+	t.Helper()
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "sp"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func TestValidateSAMLConfig_SPCert(t *testing.T) {
+	good := spCertPEM(t)
+	block, _ := pem.Decode([]byte(good))
+	for _, tc := range []struct {
+		name string
+		cert any
+		want error
+	}{
+		{"certificate", good, nil},
+		// The handlers read this form too, so a saved one has to stay editable.
+		{"certificate body without PEM armor", base64.StdEncoding.EncodeToString(block.Bytes), nil},
+		{"empty", "", nil},
+		{"null", nil, nil},
+		{"array", []any{good}, ErrBadSAMLSPCert},
+		{"object", map[string]any{"pem": good}, ErrBadSAMLSPCert},
+		{"number", 7.0, ErrBadSAMLSPCert},
+		{"bool", false, ErrBadSAMLSPCert},
+		{"blank", " \n", ErrBadSAMLSPCert},
+		{"text", "not a certificate", ErrBadSAMLSPCert},
+		{"base64 of something else", "bm90IGEgY2VydA==", ErrBadSAMLSPCert},
+		{"PEM of something else", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("x")})), ErrBadSAMLSPCert},
+		{"truncated PEM", good[:len(good)/2], ErrBadSAMLSPCert},
+	} {
+		if err := validateSAMLConfig(ProtocolSAML, map[string]any{"sp_cert": tc.cert}); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	// The same with encryption on, where a non-string used to read as "none".
+	if err := validateSAMLConfig(ProtocolSAML, map[string]any{"encrypt_assertion": true, "sp_cert": []any{good}}); !errors.Is(err, ErrBadSAMLSPCert) {
+		t.Errorf("encryption on, array: err = %v", err)
+	}
+	if err := validateSAMLConfig(ProtocolSAML, map[string]any{}); err != nil {
+		t.Errorf("absent: %v", err)
+	}
+	if err := validateSAMLConfig(ProtocolOIDC, map[string]any{"sp_cert": 7.0}); err != nil {
+		t.Errorf("non-SAML config checked: %v", err)
+	}
+	if c, ok := errcode.Lookup(ErrBadSAMLSPCert); !ok || c.HTTP != 400 || c.Num != errcode.NumInvalidInput {
+		t.Errorf("code = %+v ok=%v", c, ok)
+	}
+}
+
+func TestSAMLSPCert_RefusedOnEveryWritePath(t *testing.T) {
+	bad := map[string]any{"sp_cert": []any{"x"}}
+	ctx := context.Background()
+	repo := &samlConfigRepo{stored: []byte(`{"acs_url":"https://sp.example/acs"}`)}
+	svc := NewService(repo, nil, event.NewBus(zap.NewNop()))
+	if _, err := svc.Update(ctx, 1, &UpdateAppRequest{ProtocolConfig: bad}); !errors.Is(err, ErrBadSAMLSPCert) {
+		t.Errorf("Update: %v", err)
+	}
+	if err := svc.UpdateProtocolConfig(ctx, 1, bad); !errors.Is(err, ErrBadSAMLSPCert) {
+		t.Errorf("UpdateProtocolConfig: %v", err)
+	}
+	if err := svc.PatchProtocolConfig(ctx, 1, bad); !errors.Is(err, ErrBadSAMLSPCert) {
+		t.Errorf("PatchProtocolConfig: %v", err)
+	}
+	if repo.writes != 0 {
+		t.Fatalf("a refused config reached storage (%d writes)", repo.writes)
+	}
+}
+
+func TestValidateSAMLConfig_EncryptAssertionIsABoolean(t *testing.T) {
+	cert := spCertPEM(t)
+	for _, v := range []any{"true", "false", "", 1.0, 0.0, []any{true}, map[string]any{}} {
+		cfg := map[string]any{"encrypt_assertion": v, "sp_cert": cert}
+		if err := validateSAMLConfig(ProtocolSAML, cfg); !errors.Is(err, ErrBadSAMLEncryptAssertion) {
+			t.Errorf("%#v: err = %v, want ErrBadSAMLEncryptAssertion", v, err)
+		}
+	}
+	for _, v := range []any{true, false, nil} {
+		if err := validateSAMLConfig(ProtocolSAML, map[string]any{"encrypt_assertion": v, "sp_cert": cert}); err != nil {
+			t.Errorf("%#v refused: %v", v, err)
+		}
+	}
+	for _, err := range []error{ErrBadSAMLEncryptAssertion, ErrSAMLEncryptNeedsRSA} {
+		if c, ok := errcode.Lookup(err); !ok || c.HTTP != 400 || c.Num != errcode.NumInvalidInput {
+			t.Errorf("%v: code = %+v ok=%v", err, c, ok)
+		}
 	}
 }

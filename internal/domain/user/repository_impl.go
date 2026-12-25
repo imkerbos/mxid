@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/imkerbos/mxid/pkg/dberr"
@@ -240,24 +241,38 @@ func (r *gormRepository) GetByUsername(ctx context.Context, tenantID int64, user
 	return &user, nil
 }
 
-// GetByEmail finds a user by tenant and email.
+// ambiguousEmailCap bounds how many colliding users one lookup loads.
+const ambiguousEmailCap = 10
+
+// GetByEmail finds a user by tenant and email, WITHOUT regard to case.
+//
+// Several matches are refused rather than resolved to the first row: callers
+// sign in or mail a credential to whoever this returns.
+//
+// Migration 000076 makes such rows impossible; refusing them here does not
+// depend on the index being there.
 func (r *gormRepository) GetByEmail(ctx context.Context, tenantID int64, email string) (*User, error) {
-	var user User
-	err := r.db.WithContext(ctx).
-		Where("tenant_id = ? AND email = ?", tenantID, email).
-		First(&user).Error
+	users, err := r.FindByEmailFold(ctx, tenantID, email, ambiguousEmailCap)
 	if err != nil {
 		return nil, fmt.Errorf("get user by email: %w", err)
 	}
-	return &user, nil
+	switch len(users) {
+	case 0:
+		return nil, fmt.Errorf("get user by email: %w", gorm.ErrRecordNotFound)
+	case 1:
+		return users[0], nil
+	}
+	ids := make([]int64, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	return nil, fmt.Errorf("get user by email: %w", &AmbiguousEmailError{UserIDs: ids})
 }
 
 // FindByEmailFold finds live users by case-insensitive email, capped at limit.
 //
-// lower(email) cannot use the plain index on email, which is fine at this
-// scale and deliberate: the alternative is an expression index that every
-// other email lookup would have to agree to use. The cap exists so the caller
-// pays for at most "is it ambiguous?" rather than for every duplicate.
+// The cap exists so the caller pays for at most "is it ambiguous?" rather than
+// for every duplicate.
 func (r *gormRepository) FindByEmailFold(ctx context.Context, tenantID int64, email string, limit int) ([]*User, error) {
 	var users []*User
 	err := r.db.WithContext(ctx).
@@ -302,10 +317,22 @@ func (r *gormRepository) GetByPhone(ctx context.Context, tenantID int64, phone s
 	return &user, nil
 }
 
-// Update saves changes to an existing user.
-func (r *gormRepository) Update(ctx context.Context, user *User) error {
-	if err := r.db.WithContext(ctx).Save(user).Error; err != nil {
-		return fmt.Errorf("update user: %w", err)
+// UpdateFields writes only the columns it is given, for the reason
+// MarkEmailVerified gives. Saving the row would also insert it again when it is
+// gone, which brings a deleted account back.
+func (r *gormRepository) UpdateFields(ctx context.Context, id int64, columns map[string]any) error {
+	set := make(map[string]any, len(columns)+1)
+	maps.Copy(set, columns)
+	set["updated_at"] = time.Now()
+	result := r.db.WithContext(ctx).
+		Model(&User{}).
+		Where("id = ?", id).
+		Updates(set)
+	if result.Error != nil {
+		return fmt.Errorf("update user: %w", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
 	}
 	return nil
 }
@@ -471,6 +498,43 @@ func (r *gormRepository) UpdateLastLogin(ctx context.Context, id int64, ip strin
 		})
 	if result.Error != nil {
 		return fmt.Errorf("update last login: %w", result.Error)
+	}
+	return nil
+}
+
+// MarkEmailVerified writes only its own columns: saving the whole row would
+// undo any change committed since it was read. The address is part of the
+// condition so that a new one is not vouched for by a link to the old one.
+func (r *gormRepository) MarkEmailVerified(ctx context.Context, id int64, email string) error {
+	now := time.Now()
+	result := r.db.WithContext(ctx).
+		Model(&User{}).
+		Where("id = ? AND email = ?", id, email).
+		Updates(map[string]any{
+			"email_verified":    true,
+			"email_verified_at": now,
+			"updated_at":        now,
+		})
+	if result.Error != nil {
+		return fmt.Errorf("mark email verified: %w", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+// UpdateAvatar writes only the avatar, for the reason MarkEmailVerified gives.
+func (r *gormRepository) UpdateAvatar(ctx context.Context, id int64, avatar string) error {
+	result := r.db.WithContext(ctx).
+		Model(&User{}).
+		Where("id = ?", id).
+		Updates(map[string]any{"avatar": avatar, "updated_at": time.Now()})
+	if result.Error != nil {
+		return fmt.Errorf("update avatar: %w", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
 	}
 	return nil
 }

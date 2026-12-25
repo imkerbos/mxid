@@ -7,8 +7,176 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- CAS sign-in now enforces app access policies, as OIDC and SAML do, and so does
+  issuing CAS proxy tickets. **Upgrade note:** a CAS app with no access policy
+  is now denied to everyone — add a policy before upgrading.
+- Signing in through an external identity provider now refuses disabled and
+  locked accounts, as password sign-in does.
+- Automatic account creation on external sign-in is now refused when the email
+  or phone the identity provider reports already belongs to a disabled or locked
+  account.
+- SAML sign-out requests sent by POST are now verified like those sent by
+  redirect, when the app has a signing certificate. On both, the request must
+  also name the app's own entity ID as its issuer, a redirect may carry each
+  SAML parameter only once, and the server acts only on the values it verified.
+  A request that fails is refused and changes nothing. **Upgrade note:** an SP
+  whose app has a certificate on file and which sends sign-out requests by POST
+  must sign them: an XML signature by that certificate, which must not have
+  expired, with RSA-SHA256, a SHA-256 digest and exclusive canonicalization. If
+  such an SP cannot sign, remove its certificate from the app — unless the app
+  encrypts assertions, which needs it. For either method, check that the entity
+  ID on file is exactly the one the SP sends. For every app, with or without a
+  certificate, a message that is not a SAML sign-out request, or that cannot be
+  read, is refused and changes nothing.
+- Opening a CAS or SAML sign-out address now asks the user to confirm unless
+  MXID can tell that the user, one of its own sites or the app asked for it. The
+  user is signed out at once in these cases:
+  - the browser reports a visible page load, not an image, a frame or a
+    background request, that was typed, bookmarked or opened from outside the
+    browser, or that comes from MXID or a site under the same parent domain;
+  - the same kind of page load by a link on one of the app's registered
+    addresses, while the app is enabled;
+  - a SAML sign-out request with a valid signature that was issued within the
+    last five minutes, carries a `NotOnOrAfter` that has not passed and, if it
+    names a `Destination`, names this app's sign-out address under the configured
+    issuer URL. Clocks may differ by up to two minutes.
+
+  Otherwise a signed-in user sees a page with a button that signs them out;
+  without a session there is nothing to confirm and the browser goes on as
+  before. A page the browser only loads ahead of time (prefetch or prerender)
+  signs nobody out. **Upgrade note:** users will now see the page when the app
+  hides where the link came from (for example with
+  `Referrer-Policy: no-referrer`), when the sign-out link is on a site that is
+  not registered for the app, and always when MXID is served over plain HTTP or
+  the browser is too old to say where a request comes from. Signing out through a
+  hidden image, frame or script request no longer works, not even from MXID's own
+  site, except with a signed SAML sign-out request that meets the conditions
+  above; link to the address instead. For SAML, registering the SP's certificate
+  and signing sign-out requests avoids the page, but only for requests that meet
+  the conditions above: an SP that sends no `NotOnOrAfter`, whose clock is off by
+  more than about two minutes, or which has an old sign-out address on file gets the
+  page when its request does not come from one of the app's registered addresses.
+  The server log then gives the reason.
+- A return address (`service`, `RelayState`) longer than 4096 bytes is now
+  ignored on CAS and SAML sign-out, as if none had been sent.
+- SAML sign-in to an app with assertion encryption on is now refused when the
+  app has no SP certificate that can encrypt, which takes one with an RSA key, or
+  when the switch (`encrypt_assertion`) is stored as anything but `true` or
+  `false`; in some cases the assertion used to be sent unencrypted. Saving such
+  settings is refused as well. **Upgrade note:** such an app stops signing users
+  in until its settings are corrected. Before upgrading, check that every app that
+  encrypts assertions has a valid RSA certificate, and look for switches of the
+  wrong type: `SELECT a.id, a.code, c.key, c.value FROM mxid_app a CROSS JOIN
+  LATERAL jsonb_each(a.protocol_config) AS c WHERE a.deleted_at IS NULL AND
+  a.protocol = 'saml' AND lower(c.key) = 'encrypt_assertion' AND
+  jsonb_typeof(c.value) NOT IN ('boolean', 'null')`. To correct one, open the app
+  in the console, choose whether to encrypt and save. The console shows a switch
+  stored as text as off, whatever the text says, so check that the choice is the
+  one you want before saving. If `c.key` is not spelled exactly
+  `encrypt_assertion`, the console cannot save these settings: remove that one as
+  the next entry describes, by sending it as `null` to `PATCH /apps/:id/config`.
+- Saving an app now refuses a protocol setting whose name differs from a known one
+  only in upper or lower case, such as `Encrypt_Assertion`: sign-in would use it,
+  but the checks made on saving did not see it. **Upgrade note:** an app already
+  holding such a setting keeps working as before, but its protocol settings cannot
+  be changed until that one is removed: send it as `null` to
+  `PATCH /apps/:id/config`, with the correctly named setting if it is needed. No
+  known name has an upper-case letter in it.
+- A SAML sign-out request is now refused, and the user stays signed in, when the
+  server cannot look up the app or cannot read the app's SAML settings.
+  **Upgrade note:** settings holding a value of the wrong type, such as text
+  where a number belongs, are unreadable in this sense; saving the app with the
+  value corrected fixes it.
+- Saving a SAML app now refuses an SP certificate (`sp_cert`) that is not a valid
+  certificate, whether or not assertions are encrypted. **Upgrade note:** an app
+  already holding such a value must have it corrected or removed before its other
+  SAML settings can be changed.
+- SAML sign-in and sign-out requests are limited to 64 KB of XML, however they
+  are compressed, and a document type declaration is refused wherever it stands.
+- A SAML sign-out return address (`RelayState`) with a user name in front of the
+  host is no longer followed; the portal opens instead.
+- In release mode the usual forms of a localhost or loopback address are now
+  refused as issuer, portal and console URL: the server does not start on such an
+  issuer or `server.portal_url`, and the external URLs setting accepts none of the
+  three. This catches configuration mistakes and does not recognise every way to
+  write such an address. Each must be an absolute `http(s)` URL. The replacement
+  of a localhost URL's host by the one in the request, meant for development, is
+  now off in release mode.
+  **Upgrade note:** a release deployment stops starting if its issuer or portal
+  URL has no `http://` or `https://` in front, if it sets `MXID_SERVER_PORTAL_URL`
+  to localhost, or if it never sets it and runs on the localhost value of
+  `configs/config.yaml` (the production config is not loaded). Set the variable to
+  the portal's public URL; the shipped Compose file and Helm chart already do. A
+  localhost URL already saved in the console's external URLs setting does not stop
+  the server, but is now used as it is: sign-in redirects lead to that localhost
+  address, which browsers elsewhere cannot open, and SAML and CAS publish it as
+  their address. Before upgrading, open the setting and enter the public URLs, or
+  clear them to use the server configuration.
+- Changing a user's e-mail address in the console now clears its verified mark,
+  as changing one's own address in the portal does, so OIDC `email_verified` is
+  true only for an address its holder confirmed. Changing only upper or lower
+  case keeps the mark. Addresses changed in the console before this release are
+  not re-examined.
+- Signing out of an OIDC app now revokes that app's tokens for the user under
+  every subject strategy. It reports an error when a lookup or deleting the
+  tokens fails. When it cannot tell which user the `id_token_hint` was issued
+  to, it revokes nothing, the browser goes on as usual, and only the server log
+  says so, naming the app. JWT access tokens already handed to an app stay valid
+  there until they expire. **Upgrade note:** this can happen for sign-ins made
+  before the upgrade. In an app that identifies users by username, with or
+  without the suffix, or by email, nothing is revoked when no refresh token of
+  that sign-in is found, even if the user has none at all for the app; access
+  tokens still out then work until they expire. The same can happen when the
+  user's username or email, or the app's subject strategy, has changed since. If
+  two accounts share the email an app identifies users by, signing out with such
+  a sign-in fails until one of them is changed. The app's emergency revoke ends
+  all its tokens at once, and also replaces its client secret.
+
 ### Fixed
 
+- "Logins today" on the dashboard could disagree with the last day of the login
+  trend when the server and the database ran in different time zones. Both now
+  follow the time zone of the administrator's browser.
+- Audit entries for issued OIDC tokens now carry the user as actor and the app as
+  resource; both columns used to be empty. Tokens issued to an app on its own
+  behalf still have no actor. Existing entries are unchanged. These entries hold
+  no user name, so the audit page and the dashboard show the user ID, as they now
+  do for any entry with an actor but no name.
+- The dashboard's recent audit list no longer fills up with generic API entries,
+  which the audit page already hides by default.
+- The portal app list left apps out when the catalogue held more than 100, and
+  its sidebar counts could disagree with it. Both now come from the same set:
+  every enabled app the user may open, up to the 1,000 newest.
+- Signing out through CAS or SAML left the browser on a page of raw JSON when
+  the sign-out link carried no return address (`service` or `RelayState`), or
+  one the app does not have registered. It now opens the portal instead.
+  Registered return addresses are still followed as before.
+- Signing in to a CAS app whose service address has a query of its own
+  (`?a=1&b=2`) lost everything after the first `&` on the way through the login
+  page, so the sign-in failed or returned to the wrong address. The address now
+  arrives intact.
+- SAML sign-out ignored the SP's return address (`RelayState`) and opened the
+  portal whenever the SP's entity ID differed from the app code, which is nearly
+  always. It is now followed when the request names the app's own entity ID and
+  the address is on the host of its registered sign-out or ACS URL.
+- E-mail addresses no longer depend on upper or lower case. An account stored
+  as `Alice@Example.com` never received a magic link or password-reset mail and
+  could not sign in as `alice@example.com`, while a second account could take the
+  same address in another case. Sign-in and mailed links now find the account in
+  any case and write to the address on file. Creating, editing or restoring a
+  user, changing one's own address and automatic account creation all treat a
+  case variant as taken. An address that several existing accounts share in
+  different cases now signs in to none of them and receives no links until only
+  one keeps it; signing in by username still works.
+  **Upgrade note:** the database now enforces this too, and the migration stops
+  if such duplicates exist, so the server does not start. Look for them before
+  upgrading: `SELECT tenant_id, array_agg(id) FROM mxid_user WHERE email IS NOT
+  NULL AND deleted_at IS NULL GROUP BY tenant_id, lower(email) HAVING count(*) > 1`.
+  If the migration has already stopped, no user data was changed and its error
+  lists the user ids: leave each address on one user, run `UPDATE
+  schema_migrations SET version = 75, dirty = false`, and start again.
 - The Identity Providers form showed callback URLs built from the address the
   console was opened on, and the in-app guides built them from the boot-time
   issuer, while sign-in sends the externally configured URL. When these
@@ -102,9 +270,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removing a second factor that does not exist, from the user administration
   page's API or one's own security page, answered `500`. It now answers `404`
   / `40401`, after the permission and re-authentication checks.
+- Restoring a deleted user whose username or phone number now belongs to another
+  user answered `500`. It now says which one is taken (`409`), as for the e-mail
+  address.
+- Confirming an e-mail address or changing an avatar could undo a change made to
+  the same account at the same moment, such as a new e-mail address or password.
+  Both now write only their own fields.
+- Editing a user in the console, or one's own profile in the portal, could undo
+  a change made to the same user at the same moment, such as a new password or a
+  disabled account, and could bring back an account that had just been deleted.
+  Only the fields that were changed are written now.
+- Signing out through OIDC without a return address opened the root of the
+  server's own address; it now opens the configured portal. A
+  `post_logout_redirect_uri` that is not registered for the client left the
+  browser on a page of raw JSON; it now opens the portal, the user stays signed
+  in, and the unregistered address is still never followed.
+- The server log no longer contains full e-mail addresses when a magic link or
+  password-reset mail cannot be sent. It names the user id, or a masked address
+  when no account was resolved.
 
 ### Added
 
+- The console dashboard now also shows live sessions, organizations, groups and
+  identity sources; enabled accounts and apps unused for 30 days; access requests
+  and offboardings waiting for an administrator; sign-ins by hour of day; sign-in
+  failures by reason; second factors in use; change against the previous period;
+  and a health panel with the license state, the next expiry of the OIDC signing
+  key and SAML signing certificates, and whether outgoing mail is on. The accounts
+  and source addresses with the most failed sign-ins appear only for
+  administrators who may read the audit log. Dormant apps include SAML and CAS
+  apps that people open from the app's side, because such sign-ins are not
+  recorded; the card says how many those are. "Unused for 30 days" means enabled,
+  created before the last 30 calendar days, today included, and without recorded
+  activity in them: for an account a sign-in, an app opened from the portal or an
+  OIDC token issued, for an app the latter two. Newer accounts and apps are not
+  counted.
+- OIDC apps can register more than one address to return to after signing out:
+  `post_logout_redirect_uris` in the app's protocol settings, up to 20 absolute
+  http(s) URLs, in addition to the logout URL. An address must match exactly,
+  except that a native client may use any localhost or loopback address, on any
+  port, whose path and query are those of a registered one. For now the list can
+  be set only through the API (`PATCH /apps/:id/config`).
 - Passkeys (WebAuthn) as a second factor, in Community Edition and ungated.
   Users add, rename and delete passkeys on the portal security page and the
   console account page (up to ten each; a synced passkey is marked as such),
@@ -209,6 +415,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has no connector for, such as Lark rows left by an Enterprise install when
   Community Edition is running; they would only fail. The admin list still
   shows them.
+- Dashboard figures will differ after the upgrade. Active users now include
+  people who opened an app or were issued an OIDC token, not only those who
+  signed in, and the week and month count whole days including today. "Last 7
+  days" and "last 30 days" mean that many calendar days, today included, in every
+  card and chart. "Top apps" adds OIDC tokens issued to portal launches and shows
+  the two apart.
+- `GET /api/v1/console/dashboard/overview` accepts `tz`, an IANA time zone in
+  which days are counted (UTC when missing or unknown). `range` accepts 7 and 30;
+  any other value now means 7.
+- Sign-ins from private, loopback, link-local and carrier-grade NAT addresses are
+  shown as "Internal network" in the dashboard's country chart instead of
+  "unknown".
+- The dashboard's "Export CSV" button is now called "Export audit log", which is
+  what it has always exported.
+- Dynamic group rules on `username` and `email` now ignore upper and lower case
+  for "equals" and "not equals", as the other operators on these fields, sign-in
+  and uniqueness already did. Rules on other fields are unchanged.
+  **Upgrade note:** group membership, and any access that depends on it, can
+  change without further action, within about 30 minutes of the upgrade. A group
+  with an "equals" condition can gain a user whose username or e-mail differed
+  from the value only in case; one with a "not equals" condition can lose such a
+  user. List the rules to review before upgrading: `SELECT g.tenant_id, g.id,
+  g.name, r.status, c->>'field' AS field, c->>'cmp' AS cmp, c->>'value' AS value
+  FROM mxid_user_group_rule r JOIN mxid_user_group g ON g.id = r.group_id CROSS
+  JOIN LATERAL jsonb_array_elements(r.expr->'conditions') AS c WHERE g.deleted_at
+  IS NULL AND c->>'field' IN ('username', 'email')`; `eq` and `ne` are the ones
+  affected.
 
 ## [1.18.2] — 2026-12-18
 

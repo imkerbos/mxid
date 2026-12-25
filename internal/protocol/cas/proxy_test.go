@@ -80,6 +80,7 @@ func newProxyHandler(t *testing.T, app *resolver.AppConfig, doer httpDoer) *Hand
 	return &Handler{
 		appRes:            stubAppResolver{app: app},
 		store:             NewTicketStore(miniredisClient(t)),
+		access:            &stubAccess{allowed: true},
 		logger:            zap.NewNop(),
 		backchannelClient: doer,
 	}

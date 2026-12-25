@@ -29,7 +29,23 @@ var ErrBadSAMLStaticAttributes = saml.ErrBadStaticAttributes
 // no key to encrypt to, and the assertion would silently go out in the clear.
 var ErrSAMLEncryptNeedsCert = errors.New("encrypt_assertion needs sp_cert")
 
+// ErrBadSAMLSPCert rejects an sp_cert that is not a string holding an X.509
+// certificate. The SSO and logout handlers could not use it.
+var ErrBadSAMLSPCert = errors.New("sp_cert is not a certificate")
+
+// ErrBadSAMLEncryptAssertion rejects an encrypt_assertion that is not a boolean.
+// Sign-in refuses such a value.
+var ErrBadSAMLEncryptAssertion = errors.New("encrypt_assertion must be true or false")
+
+// ErrSAMLEncryptNeedsRSA rejects encrypt_assertion with an sp_cert that cannot
+// encrypt: only RSA keys can. Sign-in would refuse it.
+var ErrSAMLEncryptNeedsRSA = errors.New("encrypt_assertion needs an sp_cert with an RSA key")
+
 func init() {
+	// The generic code: there is no localized one for these.
+	for _, err := range []error{ErrBadSAMLSPCert, ErrBadSAMLEncryptAssertion, ErrSAMLEncryptNeedsRSA} {
+		errcode.Bind(err, errcode.Code{HTTP: 400, Num: errcode.NumInvalidInput})
+	}
 	errcode.Bind(ErrSAMLEncryptNeedsCert, errcode.Code{HTTP: 400, Num: errcode.NumSAMLEncryptNeedsCert})
 	errcode.Bind(ErrBadSAMLRelayState, errcode.Code{HTTP: 400, Num: errcode.NumSAMLRelayStateInvalid})
 	errcode.Bind(ErrBadSAMLSessionTTL, errcode.Code{HTTP: 400, Num: errcode.NumSAMLSessionTTLInvalid})
@@ -67,12 +83,24 @@ func validateSAMLConfig(protocol string, cfg map[string]any) error {
 			return err
 		}
 	}
+	cert, isString := cfg["sp_cert"].(string)
+	if cfg["sp_cert"] != nil && !isString {
+		return ErrBadSAMLSPCert
+	}
+	encrypt, isBool := cfg["encrypt_assertion"].(bool)
+	if cfg["encrypt_assertion"] != nil && !isBool {
+		return ErrBadSAMLEncryptAssertion
+	}
 	// Checked on the whole document: every caller passes the config as it will
 	// be stored, so clearing sp_cert while encryption is on is caught too.
-	if encrypt, _ := cfg["encrypt_assertion"].(bool); encrypt {
-		if cert, _ := cfg["sp_cert"].(string); strings.TrimSpace(cert) == "" {
-			return ErrSAMLEncryptNeedsCert
-		}
+	if encrypt && strings.TrimSpace(cert) == "" {
+		return ErrSAMLEncryptNeedsCert
+	}
+	if cert != "" && saml.ValidateSPCert(cert) != nil {
+		return ErrBadSAMLSPCert
+	}
+	if encrypt && saml.ValidateEncryptionCert(cert) != nil {
+		return ErrSAMLEncryptNeedsRSA
 	}
 	return nil
 }

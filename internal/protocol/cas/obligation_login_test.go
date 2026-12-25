@@ -71,6 +71,7 @@ func TestCASLogin_ObligationPendingSession_IssuesNoTicket(t *testing.T) {
 				}},
 				sessRes: resolver.NewSessionResolver(rdb),
 				store:   NewTicketStore(rdb),
+				access:  &stubAccess{allowed: true},
 				logger:  zap.NewNop(),
 			}
 

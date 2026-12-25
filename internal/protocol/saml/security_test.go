@@ -27,6 +27,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
+	"go.uber.org/zap"
 )
 
 /* ───────────────────────── test certificate ──────────────────────────── */
@@ -96,6 +97,10 @@ func TestIsSafeSLORedirect(t *testing.T) {
 		// host check has already passed.
 		"https://sp.example.com/#@evil.com",
 		"https://sp.example.com/path#frag",
+		// Userinfo: reads as one host, goes to another.
+		"https://evil.example@sp.example.com/",
+		"https://evil.example:x@sp.example.com/",
+		"https://@sp.example.com/",
 	}
 	for _, raw := range refused {
 		if isSafeSLORedirect(raw) {
@@ -151,8 +156,17 @@ func TestVerifyRedirectSignatureAcceptsAGenuineRequest(t *testing.T) {
 	// signed octet string, so each has to be verified on its own terms.
 	for _, withRelay := range []bool{true, false} {
 		q := signedRedirectQuery(t, c.key, "PHNhbWxwOkxvZ291dFJlcXVlc3QvPg==", "https://sp/after", withRelay)
-		if err := verifyRedirectSignature(q, c.certPEM); err != nil {
+		got, err := verifyRedirectSignature(q, c.certPEM)
+		if err != nil {
 			t.Fatalf("withRelay=%v: %v", withRelay, err)
+		}
+		want := verifiedRedirect{samlRequest: "PHNhbWxwOkxvZ291dFJlcXVlc3QvPg=="}
+		if withRelay {
+			want.relayState = "https://sp/after"
+		}
+		want.query = q
+		if got != want {
+			t.Fatalf("withRelay=%v: returned %+v, want the decoded values that were signed", withRelay, got)
 		}
 	}
 }
@@ -163,7 +177,7 @@ func TestVerifyRedirectSignatureRejects(t *testing.T) {
 	good := signedRedirectQuery(t, c.key, "PHNhbWxwOkxvZ291dFJlcXVlc3QvPg==", "https://sp/after", true)
 
 	t.Run("a signature from another key", func(t *testing.T) {
-		if err := verifyRedirectSignature(good, other.certPEM); err == nil {
+		if _, err := verifyRedirectSignature(good, other.certPEM); err == nil {
 			t.Fatal("a LogoutRequest signed by a different SP verified")
 		}
 	})
@@ -177,7 +191,7 @@ func TestVerifyRedirectSignatureRejects(t *testing.T) {
 		if tampered == good {
 			t.Fatal("test did not actually modify the query")
 		}
-		if err := verifyRedirectSignature(tampered, c.certPEM); err == nil {
+		if _, err := verifyRedirectSignature(tampered, c.certPEM); err == nil {
 			t.Fatal("a swapped RelayState still verified")
 		}
 	})
@@ -185,7 +199,7 @@ func TestVerifyRedirectSignatureRejects(t *testing.T) {
 	t.Run("SAMLRequest swapped after signing", func(t *testing.T) {
 		tampered := strings.Replace(good, "SAMLRequest=PHNhbWxwOkxvZ291dFJlcXVlc3QvPg%3D%3D",
 			"SAMLRequest=b3RoZXI%3D", 1)
-		if err := verifyRedirectSignature(tampered, c.certPEM); err == nil {
+		if _, err := verifyRedirectSignature(tampered, c.certPEM); err == nil {
 			t.Fatal("a swapped SAMLRequest still verified")
 		}
 	})
@@ -200,7 +214,7 @@ func TestVerifyRedirectSignatureRejects(t *testing.T) {
 		} {
 			q := strings.Replace(good, "SigAlg="+url.QueryEscape(rsaSHA256SigAlg),
 				"SigAlg="+url.QueryEscape(alg), 1)
-			if err := verifyRedirectSignature(q, c.certPEM); err == nil {
+			if _, err := verifyRedirectSignature(q, c.certPEM); err == nil {
 				t.Errorf("SigAlg %q was accepted", alg)
 			}
 		}
@@ -214,7 +228,7 @@ func TestVerifyRedirectSignatureRejects(t *testing.T) {
 			"empty query":    "",
 		}
 		for name, q := range cases {
-			if err := verifyRedirectSignature(q, c.certPEM); err == nil {
+			if _, err := verifyRedirectSignature(q, c.certPEM); err == nil {
 				t.Errorf("%s: verified with a missing parameter", name)
 			}
 		}
@@ -222,14 +236,14 @@ func TestVerifyRedirectSignatureRejects(t *testing.T) {
 
 	t.Run("a signature that is not base64", func(t *testing.T) {
 		q := strings.Replace(good, "Signature=", "Signature=!!!not-base64!!!&X=", 1)
-		if err := verifyRedirectSignature(q, c.certPEM); err == nil {
+		if _, err := verifyRedirectSignature(q, c.certPEM); err == nil {
 			t.Fatal("a non-base64 signature verified")
 		}
 	})
 
 	t.Run("an unusable certificate", func(t *testing.T) {
 		for _, certPEM := range []string{"", "not a certificate", "-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----\n"} {
-			if err := verifyRedirectSignature(good, certPEM); err == nil {
+			if _, err := verifyRedirectSignature(good, certPEM); err == nil {
 				t.Errorf("verified against an unusable certificate %q", certPEM)
 			}
 		}
@@ -241,23 +255,23 @@ func TestVerifyRedirectSignatureRejects(t *testing.T) {
 func TestParseRawRedirectParamPreservesEncoding(t *testing.T) {
 	const q = "SAMLRequest=fVLL%2FjA&RelayState=https%3A%2F%2Fsp%2Fx&SigAlg=alg&Signature=c2ln"
 
-	got, ok := parseRawRedirectParam(q, "RelayState")
-	if !ok {
+	got, ok, err := parseRawRedirectParam(q, "RelayState")
+	if !ok || err != nil {
 		t.Fatal("RelayState not found")
 	}
 	if got != "https%3A%2F%2Fsp%2Fx" {
 		t.Fatalf("got %q — the value was decoded, which breaks signature recomputation", got)
 	}
-	if _, ok := parseRawRedirectParam(q, "Missing"); ok {
+	if _, ok, _ := parseRawRedirectParam(q, "Missing"); ok {
 		t.Error("an absent key was reported present")
 	}
 	// A key must match in full: a prefix match would let "SAMLRequestX" satisfy
 	// a lookup for "SAMLRequest".
-	if _, ok := parseRawRedirectParam("SAMLRequestExtra=v", "SAMLRequest"); ok {
+	if _, ok, _ := parseRawRedirectParam("SAMLRequestExtra=v", "SAMLRequest"); ok {
 		t.Error("a longer key matched a shorter lookup")
 	}
 	// A bare flag with no '=' must not be mistaken for a value.
-	if _, ok := parseRawRedirectParam("SAMLRequest", "SAMLRequest"); ok {
+	if _, ok, _ := parseRawRedirectParam("SAMLRequest", "SAMLRequest"); ok {
 		t.Error("a valueless parameter was reported present")
 	}
 }
@@ -510,11 +524,15 @@ func TestExtractRequestIssuerAndID(t *testing.T) {
 	}
 	for name, encoded := range encodings {
 		t.Run(name, func(t *testing.T) {
-			issuer, err := extractRequestIssuer(encoded)
+			xmlBytes, err := decodeSAMLRequest(encoded)
 			if err != nil {
-				t.Fatalf("extractRequestIssuer: %v", err)
+				t.Fatalf("decodeSAMLRequest: %v", err)
 			}
-			if issuer != "https://sp.example.com/saml" {
+			head, err := parseSAMLRequestHead(xmlBytes)
+			if err != nil {
+				t.Fatalf("parseSAMLRequestHead: %v", err)
+			}
+			if issuer := head.Issuer; issuer != "https://sp.example.com/saml" {
 				t.Fatalf("issuer = %q — surrounding whitespace must be trimmed", issuer)
 			}
 			id, err := extractRequestID(encoded)
@@ -529,9 +547,6 @@ func TestExtractRequestIssuerAndID(t *testing.T) {
 
 	t.Run("rejects garbage", func(t *testing.T) {
 		for _, bad := range []string{"", "!!!not base64!!!", base64.StdEncoding.EncodeToString([]byte("<not-saml"))} {
-			if _, err := extractRequestIssuer(bad); err == nil {
-				t.Errorf("extractRequestIssuer(%q) succeeded", bad)
-			}
 			if _, err := extractRequestID(bad); err == nil {
 				t.Errorf("extractRequestID(%q) succeeded", bad)
 			}
@@ -544,8 +559,8 @@ func TestExtractRequestIssuerAndID(t *testing.T) {
 		doc := `<?xml version="1.0"?><!DOCTYPE r [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>` +
 			`<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="&xxe;"><Issuer>&xxe;</Issuer></samlp:LogoutRequest>`
 		enc := base64.StdEncoding.EncodeToString([]byte(doc))
-		if _, err := extractRequestIssuer(enc); err == nil {
-			t.Error("a DOCTYPE was accepted by extractRequestIssuer")
+		if _, err := parseSAMLRequestHead([]byte(doc)); err == nil {
+			t.Error("a DOCTYPE was accepted by parseSAMLRequestHead")
 		}
 		if _, err := extractRequestID(enc); err == nil {
 			t.Error("a DOCTYPE was accepted by extractRequestID")
@@ -582,22 +597,30 @@ func TestPemCertBytes(t *testing.T) {
 // a SAMLRequest an attacker reaches the "SP unknown" case with any RelayState
 // they like, so it has to refuse rather than fall back to the shape check.
 func TestIsAllowedSLORedirectFailsClosedWithoutAnSP(t *testing.T) {
-	h := &Handler{}
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodGet, "/slo?RelayState=https%3A%2F%2Fevil.example.com", nil)
+	h := &Handler{logger: zap.NewNop()}
+	requestFor := func(target string) (*sloRequest, error) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+		h.appRes = codeOnlyApps(t, map[string]map[string]any{"": {"acs_url": "https://evil.example.com/acs"}})
+		return h.logoutRequest(c)
+	}
 
-	if h.isAllowedSLORedirect(c, "https://evil.example.com") {
+	plain, err := requestFor("/slo?RelayState=https%3A%2F%2Fevil.example.com")
+	if err != nil {
+		t.Fatalf("logoutRequest: %v", err)
+	}
+	if h.isAllowedSLORedirect(plain) {
 		t.Fatal("a plain GET with no SAMLRequest was allowed to pick the landing URL")
 	}
 	// Same conclusion by a different route: a SAMLRequest that does not decode
-	// leaves the SP unidentified.
-	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c2.Request = httptest.NewRequest(http.MethodGet, "/slo?SAMLRequest=%21%21%21", nil)
-	if h.isAllowedSLORedirect(c2, "https://evil.example.com") {
+	// is refused outright.
+	if _, err := requestFor("/slo?SAMLRequest=%21%21%21&RelayState=https%3A%2F%2Fevil.example.com"); err == nil {
 		t.Fatal("an undecodable SAMLRequest was treated as a known SP")
 	}
-	// A target the shape check rejects must not reach the SP lookup at all.
-	if h.isAllowedSLORedirect(c, "javascript:alert(1)") {
+	// Even an identified SP does not get a target the shape check rejects.
+	known := &sloRequest{cfg: &SAMLConfig{SPEntityID: "sp", ACSURL: "javascript://sp/x"},
+		samlRequestHead: samlRequestHead{Issuer: "sp"}, relayState: "javascript://sp/%0aalert(1)"}
+	if h.isAllowedSLORedirect(known) {
 		t.Fatal("a javascript: target was allowed")
 	}
 }

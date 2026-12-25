@@ -147,7 +147,7 @@ func newSelfEnv(t *testing.T) *selfEnv {
 
 	sessQ := buildPortalSessionQuerier(e.mgr, a.Logger)
 	gates := mountSelfSecurity(a, selfSecurityDeps{
-		User: buildPortalUserQuerier(e.users), Session: sessQ, MFA: buildPortalMFAQuerier(e.users),
+		User: buildPortalUserQuerier(e.users, e.a.Logger), Session: sessQ, MFA: buildPortalMFAQuerier(e.users),
 		Identity: buildPortalIdentityQuerier(e.users), History: nil, APITokens: nil,
 		TenantID: selfTenant, Limiter: authn.NewMFARateLimiter(rdb),
 		StepUpWindow: func() time.Duration { return 10 * time.Minute }, Engine: e.engine,
@@ -920,7 +920,7 @@ func (e *selfEnv) mountPasswordless() {
 		e.t.Fatal(err)
 	}
 	g := e.r.Group("/api/v1/portal-public")
-	users := buildPortalUserQuerier(e.users)
+	users := buildPortalUserQuerier(e.users, e.a.Logger)
 	portal.RegisterMagicLinkRoutes(g, portal.NewMagicLinkHandler(portal.MagicLinkHandlerOpts{
 		Redis: e.a.Redis, Users: users, Logger: e.a.Logger, PortalURL: "https://id.example.com",
 		SessionMgr: e.mgr, DefaultTID: selfTenant, DevFallback: true,

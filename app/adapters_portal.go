@@ -32,10 +32,25 @@ import (
 
 type portalUserQuerierAdapter struct {
 	userModule *user.Module
+	logger     *zap.Logger
 }
 
-func buildPortalUserQuerier(m *user.Module) portal.UserQuerier {
-	return &portalUserQuerierAdapter{userModule: m}
+func buildPortalUserQuerier(m *user.Module, logger *zap.Logger) portal.UserQuerier {
+	return &portalUserQuerierAdapter{userModule: m, logger: logger}
+}
+
+// accountByEmail finds the account an address signs in to or receives a
+// credential for. An address several accounts hold identifies none of them: the
+// caller sees "no such account" and the log names the accounts, by id only.
+func accountByEmail(ctx context.Context, repo user.Repository, logger *zap.Logger, tenantID int64, email string) (*user.User, error) {
+	u, err := repo.GetByEmail(ctx, tenantID, email)
+	var ambiguous *user.AmbiguousEmailError
+	if errors.As(err, &ambiguous) {
+		logger.Warn("email lookup refused: several accounts hold the address",
+			zap.Int64s("user_ids", ambiguous.UserIDs))
+		return nil, gorm.ErrRecordNotFound
+	}
+	return u, err
 }
 
 func (a *portalUserQuerierAdapter) GetByID(ctx context.Context, userID int64) (*portal.UserInfo, error) {
@@ -86,22 +101,27 @@ func (a *portalUserQuerierAdapter) UpdateProfile(ctx context.Context, userID int
 	if err != nil {
 		return err
 	}
-	if displayName != "" {
-		u.DisplayName = &displayName
+	// Only what changed is written, as in user.Service.Update.
+	columns := map[string]any{}
+	if displayName != "" && !equalStringPtr(u.DisplayName, &displayName) {
+		columns["display_name"] = displayName
 	}
 	pCopy := phone
 	newPhone := &pCopy
 	if phone == "" {
 		newPhone = nil
 	}
-	if !equalStringPtr(u.Phone, newPhone) && newPhone != nil {
+	phoneChanged := !equalStringPtr(u.Phone, newPhone)
+	if phoneChanged && newPhone != nil {
 		if _, err := a.userModule.Repo.GetByPhone(ctx, u.TenantID, *newPhone); err == nil {
 			return user.ErrPhoneExists
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("check phone: %w", err)
 		}
 	}
-	u.Phone = newPhone
+	if phoneChanged {
+		columns["phone"] = newPhone
+	}
 
 	eCopy := email
 	newEmail := &eCopy
@@ -110,18 +130,18 @@ func (a *portalUserQuerierAdapter) UpdateProfile(ctx context.Context, userID int
 	}
 	emailChanged := !equalStringPtr(u.Email, newEmail)
 	if emailChanged && newEmail != nil {
-		if _, err := a.userModule.Repo.GetByEmail(ctx, u.TenantID, *newEmail); err == nil {
+		if taken, err := user.EmailTaken(ctx, a.userModule.Repo, u.TenantID, *newEmail, userID); err != nil {
+			return err
+		} else if taken {
 			return user.ErrEmailExists
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return fmt.Errorf("check email: %w", err)
 		}
 	}
-	u.Email = newEmail
 	if emailChanged {
-		u.EmailVerified = false
-		u.EmailVerifiedAt = nil
+		columns["email"] = newEmail
+		columns["email_verified"] = false
+		columns["email_verified_at"] = nil
 	}
-	return a.userModule.Repo.Update(ctx, u)
+	return a.userModule.Repo.UpdateFields(ctx, userID, columns)
 }
 
 func equalStringPtr(a, b *string) bool {
@@ -142,10 +162,10 @@ func (a *portalUserQuerierAdapter) MarkEmailVerified(ctx context.Context, userID
 	if u.EmailVerified {
 		return nil
 	}
-	now := time.Now()
-	u.EmailVerified = true
-	u.EmailVerifiedAt = &now
-	return a.userModule.Repo.Update(ctx, u)
+	if u.Email == nil {
+		return errors.New("mark email verified: user has no email")
+	}
+	return a.userModule.Repo.MarkEmailVerified(ctx, userID, *u.Email)
 }
 
 func (a *portalUserQuerierAdapter) GetEmail(ctx context.Context, userID int64) (string, error) {
@@ -160,12 +180,7 @@ func (a *portalUserQuerierAdapter) GetEmail(ctx context.Context, userID int64) (
 }
 
 func (a *portalUserQuerierAdapter) UpdateAvatar(ctx context.Context, userID int64, avatar string) error {
-	u, err := a.userModule.Repo.GetByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-	u.Avatar = &avatar
-	return a.userModule.Repo.Update(ctx, u)
+	return a.userModule.Repo.UpdateAvatar(ctx, userID, avatar)
 }
 
 func (a *portalUserQuerierAdapter) ChangePassword(ctx context.Context, userID int64, oldPassword, newPassword string) error {
@@ -185,7 +200,7 @@ func (a *portalUserQuerierAdapter) SetInitialPassword(ctx context.Context, userI
 // other than not-found bubble up; not-found returns (0, nil) so the handler
 // can keep the response timing identical between hit and miss.
 func (a *portalUserQuerierAdapter) LookupByEmail(ctx context.Context, tenantID int64, email string) (int64, error) {
-	u, err := a.userModule.Repo.GetByEmail(ctx, tenantID, email)
+	u, err := accountByEmail(ctx, a.userModule.Repo, a.logger, tenantID, email)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return 0, nil
@@ -248,24 +263,44 @@ func buildPortalAppQuerier(a *bootstrap.App, m *app.Module, issuer string, acces
 	return &portalAppQuerierAdapter{app: a, idGen: a.IDGen, appModule: m, issuer: issuer, accessSvc: accessSvc}
 }
 
-func (a *portalAppQuerierAdapter) ListAuthorizedApps(ctx context.Context, userID, tenantID int64, q string) ([]*portal.AppInfo, error) {
-	q = strings.TrimSpace(q)
-	apps, _, err := a.appModule.Repo.List(ctx, tenantID, app.ListAppParams{Page: 1, PageSize: 100, Search: q})
-	if err != nil {
-		return nil, err
-	}
+// maxPortalApps bounds the apps one portal request loads: twice what the sidebar
+// counts used to load, well above what a person can browse as cards. Past it the
+// newest maxPortalApps are both listed and counted, and the cut is logged. The
+// API's q filters before the bound, so it still reaches the rest; the portal
+// page searches only what it was sent.
+const maxPortalApps = 1000
+
+// authorizedApps is the one set the card list and the sidebar counts are both
+// built from: apps the access policy allows the user, enabled, visible to the
+// tenant, matching q, newest first, at most maxPortalApps. Authorisation is
+// applied before the bound, so apps the user cannot open never use it up.
+func (a *portalAppQuerierAdapter) authorizedApps(ctx context.Context, userID, tenantID int64, q string) ([]*app.App, error) {
 	if a.accessSvc == nil {
 		return nil, errNoAppAccessService
 	}
-	allowed := map[int64]struct{}{}
-	{
-		ids, err := a.accessSvc.AppsForUser(ctx, userID, tenantID)
-		if err != nil {
-			return nil, fmt.Errorf("apps for user: %w", err)
+	ids, err := a.accessSvc.AppsForUser(ctx, userID, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("apps for user: %w", err)
+	}
+	// One row past the bound tells "exactly full" from "cut".
+	apps, err := a.appModule.Repo.ListEnabledByIDs(ctx, tenantID, ids, strings.TrimSpace(q), maxPortalApps+1)
+	if err != nil {
+		return nil, err
+	}
+	if len(apps) > maxPortalApps {
+		apps = apps[:maxPortalApps]
+		if a.app.Logger != nil {
+			a.app.Logger.Warn("portal app list truncated",
+				zap.Int64("user_id", userID), zap.Int64("tenant_id", tenantID), zap.Int("limit", maxPortalApps))
 		}
-		for _, id := range ids {
-			allowed[id] = struct{}{}
-		}
+	}
+	return apps, nil
+}
+
+func (a *portalAppQuerierAdapter) ListAuthorizedApps(ctx context.Context, userID, tenantID int64, q string) ([]*portal.AppInfo, error) {
+	apps, err := a.authorizedApps(ctx, userID, tenantID, q)
+	if err != nil {
+		return nil, err
 	}
 	// Pre-fetch group memberships for the candidate app set so we set
 	// AppInfo.GroupIDs in O(N) without N round-trips.
@@ -293,12 +328,6 @@ func (a *portalAppQuerierAdapter) ListAuthorizedApps(ctx context.Context, userID
 	}
 	result := make([]*portal.AppInfo, 0, len(apps))
 	for _, ap := range apps {
-		if ap.Status != app.StatusEnabled {
-			continue
-		}
-		if _, ok := allowed[ap.ID]; !ok {
-			continue
-		}
 		gids := groupsByApp[ap.ID]
 		gidStrs := make([]string, len(gids))
 		for i, gid := range gids {
@@ -335,39 +364,20 @@ func (a *portalAppQuerierAdapter) ListAuthorizedApps(ctx context.Context, userID
 // returned so the sidebar shape stays stable (frontend hides empty ones
 // if it wants — server stays declarative).
 func (a *portalAppQuerierAdapter) ListAuthorizedAppGroups(ctx context.Context, userID, tenantID int64) ([]*portal.AppGroupInfo, error) {
-	if a.accessSvc == nil {
-		return nil, errNoAppAccessService
+	// Count exactly the apps the card list renders. A rel row may point at a
+	// hard-deleted app (orphan rel whose FK cascade never fired), a disabled one
+	// or one the user cannot open; none of those may inflate the sidebar number.
+	apps, err := a.authorizedApps(ctx, userID, tenantID, "")
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[int64]struct{}, len(apps))
+	for _, ap := range apps {
+		listed[ap.ID] = struct{}{}
 	}
 	groups, err := a.appModule.Repo.ListGroups(ctx, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list groups: %w", err)
-	}
-	allowed := map[int64]struct{}{}
-	{
-		ids, err := a.accessSvc.AppsForUser(ctx, userID, tenantID)
-		if err != nil {
-			return nil, fmt.Errorf("apps for user: %w", err)
-		}
-		for _, id := range ids {
-			allowed[id] = struct{}{}
-		}
-	}
-	// Set of apps that actually surface in the card list: they exist AND are
-	// enabled. The count MUST be gated by this — otherwise a rel row pointing at
-	// a hard-deleted app (orphan rel whose FK cascade never fired) or a disabled
-	// app inflates the sidebar number past what the list renders. Mirrors the
-	// status filter in ListAuthorizedApps (status != StatusEnabled → skip).
-	liveEnabled := map[int64]struct{}{}
-	{
-		apps, _, err := a.appModule.Repo.List(ctx, tenantID, app.ListAppParams{Page: 1, PageSize: 500})
-		if err != nil {
-			return nil, fmt.Errorf("list apps for group count: %w", err)
-		}
-		for _, ap := range apps {
-			if ap.Status == app.StatusEnabled {
-				liveEnabled[ap.ID] = struct{}{}
-			}
-		}
 	}
 	// Pull group → app_ids in one shot.
 	type rel struct {
@@ -390,10 +400,7 @@ func (a *portalAppQuerierAdapter) ListAuthorizedAppGroups(ctx context.Context, u
 	}
 	countByGroup := map[int64]int{}
 	for _, r := range rels {
-		if _, ok := liveEnabled[r.AppID]; !ok {
-			continue // deleted (orphan rel) or disabled app — not shown, not counted
-		}
-		if _, ok := allowed[r.AppID]; !ok {
+		if _, ok := listed[r.AppID]; !ok {
 			continue
 		}
 		countByGroup[r.GroupID]++

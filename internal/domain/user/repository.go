@@ -43,6 +43,9 @@ type Repository interface {
 	// deleted would be false).
 	GetAnyByID(ctx context.Context, id int64) (*User, error)
 	GetByUsername(ctx context.Context, tenantID int64, username string) (*User, error)
+	// GetByEmail ignores case. It returns *AmbiguousEmailError, never a pick,
+	// when several live users hold the address. To ask whether an address is
+	// free, use EmailTaken.
 	GetByEmail(ctx context.Context, tenantID int64, email string) (*User, error)
 	// FindByUsernameFold returns the live users in the tenant whose username
 	// matches case-insensitively, capped at limit. Distinct from
@@ -51,8 +54,13 @@ type Repository interface {
 	// caller deciding whether to offer an account link must be able to SEE
 	// that ambiguity rather than silently act on whichever row sorted first.
 	FindByUsernameFold(ctx context.Context, tenantID int64, username string, limit int) ([]*User, error)
+	// FindByEmailFold returns the live users in the tenant whose email matches
+	// case-insensitively, capped at limit (-1 for all).
+	FindByEmailFold(ctx context.Context, tenantID int64, email string, limit int) ([]*User, error)
 	GetByPhone(ctx context.Context, tenantID int64, phone string) (*User, error)
-	Update(ctx context.Context, user *User) error
+	// UpdateFields writes the named columns, and updated_at, of a live user.
+	// Without such a user it writes nothing and returns gorm.ErrRecordNotFound.
+	UpdateFields(ctx context.Context, id int64, columns map[string]any) error
 	Delete(ctx context.Context, id int64) error
 	// RestoreUser clears deleted_at on a soft-deleted account. Its identity
 	// bindings stay unbound — restoring them is a separate, separately-audited
@@ -62,6 +70,10 @@ type Repository interface {
 	UpdateStatus(ctx context.Context, id int64, status int) error
 	UpdatePassword(ctx context.Context, id int64, hash string) error
 	UpdateLastLogin(ctx context.Context, id int64, ip string) error
+	// MarkEmailVerified marks the user's address verified, if it is still
+	// email; otherwise it writes nothing and returns gorm.ErrRecordNotFound.
+	MarkEmailVerified(ctx context.Context, id int64, email string) error
+	UpdateAvatar(ctx context.Context, id int64, avatar string) error
 	// CountByTenant returns the total number of users in the tenant. Used
 	// by the license-quota pre-flight check on Create.
 	CountByTenant(ctx context.Context, tenantID int64) (int64, error)

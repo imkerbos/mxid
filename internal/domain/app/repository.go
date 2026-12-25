@@ -26,6 +26,10 @@ type Repository interface {
 	Update(ctx context.Context, app *App) error
 	Delete(ctx context.Context, id int64) error
 	List(ctx context.Context, tenantID int64, params ListAppParams) ([]*App, int64, error)
+	// ListEnabledByIDs returns the enabled apps among ids that the tenant can
+	// see (its own plus shared), newest first, at most limit rows. An empty ids
+	// yields nothing, never everything. search matches as in List.
+	ListEnabledByIDs(ctx context.Context, tenantID int64, ids []int64, search string, limit int) ([]*App, error)
 	// ListDistinctEnvs returns the distinct non-empty env labels already in use
 	// by the tenant's apps (plus shared apps), so the console can offer
 	// previously-typed custom envs in the dropdown instead of forcing re-entry.

@@ -22,6 +22,11 @@ type SAMLConfig struct {
 	SessionTTL         int               `json:"session_ttl"`         // seconds, default 28800 (8h)
 	DigestAlgorithm    string            `json:"digest_algorithm"`    // sha256
 	SignatureAlgorithm string            `json:"signature_algorithm"` // RSA-SHA256
+
+	// encryptUnreadable: encrypt_assertion is stored as something other than a
+	// boolean. EncryptAssertion is then false, which must not be taken for the
+	// administrator's choice. Set by decodeSAMLConfig.
+	encryptUnreadable bool
 }
 
 // Defaults returns a SAMLConfig with sane defaults.

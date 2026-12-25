@@ -16,6 +16,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 
 	"github.com/imkerbos/mxid/internal/domain/oidckey"
+	"github.com/imkerbos/mxid/internal/protocol/resolver"
 	"github.com/imkerbos/mxid/pkg/crypto"
 	"github.com/imkerbos/mxid/pkg/event"
 )
@@ -93,6 +94,12 @@ type Storage struct {
 	resources     ResourceServerResolver
 	access        AccessChecker
 	resourceUsers ResourceUserResolver
+
+	// Resolving an id_token_hint to a user (endsession_user.go), wired by
+	// WithSubjectUsers.
+	subjectUsers   SubjectUsers
+	subjectTenants resolver.TenantResolver
+	sharedTenantID int64
 }
 
 // NewStorage wires a Storage.
@@ -402,6 +409,9 @@ func (s *Storage) GetRefreshTokenInfo(ctx context.Context, clientID string, toke
 	return rt.UserID, rt.ID, nil
 }
 
+// TerminateSession revokes every token the client holds for the user. userID is
+// the internal id; an end-session request goes through
+// TerminateSessionFromRequest, which finds it.
 func (s *Storage) TerminateSession(ctx context.Context, userID string, clientID string) error {
 	idx := kUserTok(userID, clientID)
 	members, err := s.rdb.SMembers(ctx, idx).Result()
@@ -409,7 +419,10 @@ func (s *Storage) TerminateSession(ctx context.Context, userID string, clientID 
 		return err
 	}
 	if len(members) > 0 {
-		_ = s.rdb.Del(ctx, members...).Err()
+		// On failure the index stays, so that a retry still finds the tokens.
+		if err := s.rdb.Del(ctx, members...).Err(); err != nil {
+			return err
+		}
 	}
 	return s.rdb.Del(ctx, idx).Err()
 }

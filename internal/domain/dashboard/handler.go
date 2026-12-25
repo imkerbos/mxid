@@ -38,20 +38,16 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	}
 }
 
-// Overview handles GET /dashboard/overview?range=7|30&tenant_id=<id>.
+// Overview handles GET /dashboard/overview?range=7|30&tz=<IANA>&tenant_id=<id>.
 //
-// range selects the metric window in days (default 7, capped at 90). tenant_id
-// is an optional super-admin drilldown override; absent it uses the caller's
-// tenant context.
+// range is the number of civil days covered, today included; anything but 30
+// means 7. tz is the zone those days are counted in (UTC when absent or
+// unknown). tenant_id is an optional super-admin drilldown override; absent it
+// uses the caller's tenant context.
 func (h *Handler) Overview(c *gin.Context) {
 	rangeDays := 7
-	if r := c.Query("range"); r != "" {
-		if n, err := strconv.Atoi(r); err == nil && n > 0 {
-			rangeDays = n
-		}
-	}
-	if rangeDays > 90 {
-		rangeDays = 90
+	if c.Query("range") == "30" {
+		rangeDays = 30
 	}
 
 	tenantID, ok := h.resolveTenant(c)
@@ -59,12 +55,31 @@ func (h *Handler) Overview(c *gin.Context) {
 		return
 	}
 
-	ov, err := h.svc.Overview(c.Request.Context(), tenantID, rangeDays)
+	ov, err := h.svc.Overview(c.Request.Context(), tenantID, Query{
+		RangeDays:      rangeDays,
+		Location:       parseLocation(c.Query("tz")),
+		FailureDetails: h.mayReadAudit(c),
+	})
 	if err != nil {
 		response.InternalError(c, "failed to build dashboard overview", err)
 		return
 	}
 	response.OK(c, ov)
+}
+
+// mayReadAudit reports whether the caller also holds audit.read. The route
+// itself needs only user.read, so audit-log content is added for those who
+// could read it anyway. Fails closed.
+func (h *Handler) mayReadAudit(c *gin.Context) bool {
+	svc := authz.FromContext(c)
+	uid, _ := c.Get("user_id")
+	userID, _ := uid.(int64)
+	if svc == nil || userID == 0 {
+		return false
+	}
+	tenant := sessionTenant(c, tenantctx.FromContext(c, h.tenantID))
+	ok, err := svc.Check(c.Request.Context(), tenant, userID, "audit.read", nil)
+	return err == nil && ok
 }
 
 // Export handles GET /dashboard/export?range=7 — streams the range's audit log

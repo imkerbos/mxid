@@ -14,13 +14,68 @@ import (
 	"github.com/imkerbos/mxid/internal/domain/setting"
 	"github.com/imkerbos/mxid/internal/domain/user"
 	"github.com/imkerbos/mxid/pkg/ee/registry"
+	"github.com/imkerbos/mxid/pkg/tenantscope"
 	"go.uber.org/zap"
 )
 
-type userExternalResolver struct{ userModule *user.Module }
+// errExternalLoginRefused is all an external sign-in learns when the account
+// may not sign in. It must not say what state the account is in; the login
+// record does.
+var errExternalLoginRefused = errors.New("external sign-in refused")
 
-func newUserExternalResolver(userModule *user.Module) *userExternalResolver {
-	return &userExternalResolver{userModule: userModule}
+// externalLoginGate applies password sign-in's account-status rule to external
+// sign-ins.
+type externalLoginGate struct {
+	engine *authn.Engine
+	logger *zap.Logger
+}
+
+// check refuses userID unless the account may sign in. clientIP is empty at the
+// callback, whose seam does not carry it.
+func (g externalLoginGate) check(ctx context.Context, tenantID, userID int64, clientIP, authType, stage string) error {
+	err := g.engine.RequireActiveAccount(ctx, userID, &authn.AuthRequest{
+		TenantID: tenantID, AuthType: authType, Credentials: nil, ClientIP: clientIP, UserAgent: "",
+	}, stage)
+	if err != nil {
+		g.logger.Warn("external sign-in refused", zap.Int64("user_id", userID), zap.Error(err))
+		return errExternalLoginRefused
+	}
+	return nil
+}
+
+// verifyTOTP is the parked step's proof (MFA challenge or identity link)
+// followed by a fresh status check: the account can be disabled while the step
+// waits, and a matched link candidate has not been checked at all before this.
+// The proof comes first, so only the account's holder can reach the refusal.
+func (g externalLoginGate) verifyTOTP(ctx context.Context, userID int64, clientIP, code string) error {
+	if err := g.engine.VerifyStepUp(ctx, userID, clientIP, code); err != nil {
+		return err
+	}
+	return g.checkParked(ctx, userID, clientIP)
+}
+
+// verifyPasskey is verifyTOTP for a passkey answer.
+func (g externalLoginGate) verifyPasskey(ctx context.Context, purpose, pendingToken string, userID int64, clientIP, ceremony string, credential []byte) error {
+	if err := g.engine.VerifyPasskeyFederated(ctx, purpose, pendingToken, userID, clientIP, ceremony, credential); err != nil {
+		return err
+	}
+	return g.checkParked(ctx, userID, clientIP)
+}
+
+// checkParked re-checks the account of a parked step. The step's seam does not
+// name the provider, hence the generic auth type.
+func (g externalLoginGate) checkParked(ctx context.Context, userID int64, clientIP string) error {
+	scope, _ := tenantscope.From(ctx)
+	return g.check(ctx, scope.TenantID, userID, clientIP, "external", "mfa")
+}
+
+type userExternalResolver struct {
+	userModule *user.Module
+	gate       externalLoginGate
+}
+
+func newUserExternalResolver(userModule *user.Module, gate externalLoginGate) *userExternalResolver {
+	return &userExternalResolver{userModule: userModule, gate: gate}
 }
 
 func (a *userExternalResolver) Resolve(ctx context.Context, in *registry.ResolverInput) (int64, string, error) {
@@ -29,9 +84,20 @@ func (a *userExternalResolver) Resolve(ctx context.Context, in *registry.Resolve
 		ExternalID: in.ExternalID, Username: in.Username, DisplayName: in.DisplayName,
 		Email: in.Email, Phone: in.Phone, Avatar: in.Avatar, Raw: in.Raw,
 		AutoCreate: in.AutoCreate, DefaultOrgID: in.DefaultOrgID,
+		MaySignIn: func(ctx context.Context, holderID int64) error {
+			err := a.gate.check(ctx, in.TenantID, holderID, "", in.ProviderType, "login")
+			if err != nil {
+				a.gate.logger.Warn("external sign-in: account not created, the reported email or phone belongs to an account that may not sign in",
+					zap.Int64("holder_user_id", holderID), zap.String("provider", in.ProviderType))
+			}
+			return err
+		},
 	})
 	if err != nil {
 		return 0, "", translateSeamErr(err)
+	}
+	if err := a.gate.check(ctx, in.TenantID, u.ID, "", in.ProviderType, "login"); err != nil {
+		return 0, "", err
 	}
 	return u.ID, u.Username, nil
 }

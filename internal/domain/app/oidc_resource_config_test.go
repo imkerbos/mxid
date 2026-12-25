@@ -19,6 +19,13 @@ func cfgOf(t *testing.T, s string) map[string]any {
 	return m
 }
 
+// logoutURIs is a config with n addresses of the given length.
+func logoutURIs(n, length int) string {
+	uri := "https://app.example.com/"
+	uri += strings.Repeat("a", length-len(uri))
+	return `{"post_logout_redirect_uris":["` + strings.Repeat(uri+`","`, n-1) + uri + `"]}`
+}
+
 func TestValidateOIDCResourceConfig(t *testing.T) {
 	var gotTenant int64
 	var gotIDs []string
@@ -57,6 +64,24 @@ func TestValidateOIDCResourceConfig(t *testing.T) {
 		{"mapper azp", ProtocolOIDC, `{"claim_mappers":[{"claim":"azp","source":"user.username"}]}`, ErrReservedClaimName},
 		{"mapper ordinary", ProtocolOIDC, `{"claim_mappers":[{"claim":"department","source":"user.username"}]}`, nil},
 		{"saml ignored", "saml", `{"resource_server_ids":"junk"}`, nil},
+
+		// Extra logout landing addresses.
+		{"logout uris", ProtocolOIDC, `{"post_logout_redirect_uris":["https://app.example.com/bye?x=1","http://localhost:3000/"]}`, nil},
+		{"logout uris empty", ProtocolOIDC, `{"post_logout_redirect_uris":[]}`, nil},
+		{"logout uris null", ProtocolOIDC, `{"post_logout_redirect_uris":null}`, nil},
+		{"logout uris at the limit", ProtocolOIDC, logoutURIs(20, 512), nil},
+		{"logout uris too many", ProtocolOIDC, logoutURIs(21, 40), ErrBadPostLogoutURIs},
+		{"logout uris too long", ProtocolOIDC, logoutURIs(1, 513), ErrBadPostLogoutURIs},
+		{"logout uris not a list", ProtocolOIDC, `{"post_logout_redirect_uris":"https://app.example.com/"}`, ErrBadPostLogoutURIs},
+		{"logout uris number", ProtocolOIDC, `{"post_logout_redirect_uris":[1]}`, ErrBadPostLogoutURIs},
+		{"logout uris second bad", ProtocolOIDC, `{"post_logout_redirect_uris":["https://app.example.com/","/bye"]}`, ErrBadPostLogoutURIs},
+		{"logout uris empty string", ProtocolOIDC, `{"post_logout_redirect_uris":[""]}`, ErrBadPostLogoutURIs},
+		{"logout uris script", ProtocolOIDC, `{"post_logout_redirect_uris":["javascript:alert(1)"]}`, ErrBadPostLogoutURIs},
+		{"logout uris custom scheme", ProtocolOIDC, `{"post_logout_redirect_uris":["myapp://bye"]}`, ErrBadPostLogoutURIs},
+		{"logout uris no host", ProtocolOIDC, `{"post_logout_redirect_uris":["https:///bye"]}`, ErrBadPostLogoutURIs},
+		{"logout uris scheme-relative", ProtocolOIDC, `{"post_logout_redirect_uris":["//app.example.com/"]}`, ErrBadPostLogoutURIs},
+		{"logout uris userinfo", ProtocolOIDC, `{"post_logout_redirect_uris":["https://app.example.com@example.org/"]}`, ErrBadPostLogoutURIs},
+		{"logout uris fragment", ProtocolOIDC, `{"post_logout_redirect_uris":["https://app.example.com/#x"]}`, ErrBadPostLogoutURIs},
 
 		// Token exchange.
 		{"exchange full", ProtocolOIDC, `{"token_exchange_enabled":true,"token_endpoint_auth_method":"client_secret_basic","resource_server_ids":["1"],"jwt_access_token":true,"exchange_subject_resource_ids":["1"]}`, nil},

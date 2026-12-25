@@ -51,6 +51,7 @@ linters:
         - 'github.com/imkerbos/mxid/app\.offboardWebhookDispatcher$'
         - 'github.com/imkerbos/mxid/app\.oidcAccessAdapter$'
         - 'github.com/imkerbos/mxid/app\.oidcAppRolesAdapter$'
+        - 'github.com/imkerbos/mxid/app\.oidcSubjectUsers$'
         - 'github.com/imkerbos/mxid/app\.permissionGroupLookupAdapter$'
         - 'github.com/imkerbos/mxid/app\.permissionOrgLookupAdapter$'
         - 'github.com/imkerbos/mxid/app\.portalAPITokenAdapter$'
@@ -68,6 +69,7 @@ linters:
         - 'github.com/imkerbos/mxid/app\.userExternalResolver$'
         - 'github.com/imkerbos/mxid/app\.userLoginRecorderAdapter$'
         - 'github.com/imkerbos/mxid/app\.userMFAVerifierAdapter$'
+        - 'github.com/imkerbos/mxid/app\.externalLoginGate$'
         # Not in package app, but the same failure mode and a worse blast radius:
         # InitContext is the CE→EE dependency seam, built from a single composite
         # literal in app/run.go. A field omitted there compiles, and the EE

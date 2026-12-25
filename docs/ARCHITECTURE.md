@@ -212,6 +212,8 @@ templates both target the column) and nothing reads it. The two can disagree, an
 the wrong one yields a confident but wrong answer to "what callbacks does this app accept?"
 — a question asked exactly when it matters most. Pinned by `redirect_source_test.go`.
 
+Where a logout may land is a separate list: the app's `logout_url` plus the optional `post_logout_redirect_uris` array in `protocol_config` (at most 20 absolute http(s) URLs, exact match).
+
 ### CORS on the protocol endpoints
 
 `oidcop.CORS` owns the `/protocol/` subtree; the global middleware

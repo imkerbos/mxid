@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/imkerbos/mxid/internal/domain/user"
 	"github.com/imkerbos/mxid/pkg/errcode"
 	"github.com/imkerbos/mxid/pkg/mailer"
+	"github.com/imkerbos/mxid/pkg/mask"
 	"github.com/imkerbos/mxid/pkg/ratelimit"
 	"github.com/imkerbos/mxid/pkg/response"
 	"github.com/imkerbos/mxid/pkg/tenantscope"
@@ -156,7 +158,7 @@ func (h *PasswordResetHandler) forgot(c *gin.Context) {
 	userID, err := h.users.LookupByEmail(c.Request.Context(), tenantID, email)
 	if err != nil {
 		h.logger.Warn("password forgot: lookup failed",
-			zap.String("email", email),
+			zap.String("email", mask.Email(email)),
 			zap.Error(err))
 		// Still respond as if successful — never confirm or deny the email.
 		response.OK(c, resp)
@@ -184,8 +186,10 @@ func (h *PasswordResetHandler) forgot(c *gin.Context) {
 	link := fmt.Sprintf("%s/password/reset?token=%s", h.publicURL, token)
 	smtpOK := false
 	if h.mailer != nil {
-		var displayName, username string
-		if u, err := h.users.GetByID(c.Request.Context(), userID); err == nil {
+		var to, displayName, username string
+		u, err := h.users.GetByID(c.Request.Context(), userID)
+		if err == nil {
+			to = u.Email
 			displayName = u.DisplayName
 			username = u.Username
 			if displayName == "" {
@@ -196,12 +200,17 @@ func (h *PasswordResetHandler) forgot(c *gin.Context) {
 		// who'd rather hand-type) work; templates pick {{.Link}} or
 		// {{.Code}} as appropriate.
 		code := token[:8]
-		if err := h.mailer.SendPasswordResetEmail(c.Request.Context(), tenantID, email, displayName, username, link, code); err == nil {
+		if err == nil {
+			// The lookup ignores case, so mail the address on file rather than
+			// the one typed into this public form.
+			err = h.mailer.SendPasswordResetEmail(c.Request.Context(), tenantID, to, displayName, username, link, code)
+		}
+		if err == nil {
 			smtpOK = true
 		} else {
 			h.logger.Warn("password reset email send failed, falling back to dev_link",
-				zap.String("email", email),
-				zap.Error(err))
+				zap.Int64("user_id", userID),
+				mailError(err, to))
 		}
 	}
 	if !smtpOK {
@@ -209,7 +218,6 @@ func (h *PasswordResetHandler) forgot(c *gin.Context) {
 			resp.DevLink = link
 			h.logger.Info("password reset link (no SMTP / fallback)",
 				zap.Int64("user_id", userID),
-				zap.String("email", email),
 				zap.String("link", link),
 				zap.Int("ttl_seconds", pwdResetTTL),
 			)
@@ -221,6 +229,20 @@ func (h *PasswordResetHandler) forgot(c *gin.Context) {
 		}
 	}
 	response.OK(c, resp)
+}
+
+// mailError is the "error" log field for a failed send, with the recipient
+// masked: an SMTP refusal names the address, and servers echo it in any case.
+func mailError(err error, to string) zap.Field {
+	msg := err.Error()
+	if to != "" {
+		re, reErr := regexp.Compile("(?i)" + regexp.QuoteMeta(to))
+		if reErr != nil {
+			return zap.String("error", "mail send failed")
+		}
+		msg = re.ReplaceAllLiteralString(msg, mask.Email(to))
+	}
+	return zap.String("error", msg)
 }
 
 type resetRequest struct {

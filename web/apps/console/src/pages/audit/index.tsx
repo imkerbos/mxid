@@ -17,6 +17,7 @@ import {
 import type { Column, DateRange } from '@mxid/shared/ui'
 import type { AuditLog, PaginatedData } from '@mxid/shared'
 import PageHeader from '../../components/layout/PageHeader'
+import ActorLabel from '../../components/ActorLabel'
 
 // Event-type → tint class. Token-based so it reads correctly in light and dark
 // without leaning on the compat shim. Categories exceed the 6 semantic tones,
@@ -113,7 +114,7 @@ function DetailModal({ log, onClose }: { log: AuditLog; onClose: () => void }) {
           <p className="mt-1"><EventPill eventType={log.event_type} label={getEventLabel(log.event_type)} /></p>
         </div>
         <DetailRow label={t('audit.fields.time')}>{formatDate(log.created_at)}</DetailRow>
-        <DetailRow label={t('audit.fields.actor')}>{log.actor_name || '-'}</DetailRow>
+        <DetailRow label={t('audit.fields.actor')}><ActorLabel name={log.actor_name} id={log.actor_id} /></DetailRow>
         <DetailRow label={t('audit.fields.ip')}>{log.ip || '-'}</DetailRow>
         <DetailRow label={t('audit.fields.resourceType')}>{log.resource_type}</DetailRow>
         <div>
@@ -205,7 +206,7 @@ export default function AuditPage() {
       width: '200px',
       render: (l) => <EventPill eventType={l.event_type} label={getEventLabel(l.event_type)} />,
     },
-    { key: 'actor_name', title: t('audit.cols.actor'), width: '140px', render: (l) => <span className="text-muted">{l.actor_name || '-'}</span> },
+    { key: 'actor_name', title: t('audit.cols.actor'), width: '140px', render: (l) => <span className="text-muted"><ActorLabel name={l.actor_name} id={l.actor_id} /></span> },
     { key: 'resource_type', title: t('audit.cols.resourceType'), width: '140px', render: (l) => <span className="text-muted">{l.resource_type}</span> },
     {
       key: 'resource_id',

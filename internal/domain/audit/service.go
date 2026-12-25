@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -204,7 +205,7 @@ func (s *Service) SubscribeEvents() {
 	// OIDC token-lifecycle events. Persisted as generic audit rows so
 	// admins can trace per-RP issuance / refresh / reuse-detection / consent
 	// across the IdP.
-	s.eventBus.Subscribe(event.OIDCTokenIssued, s.handleGenericEvent(event.OIDCTokenIssued))
+	s.eventBus.Subscribe(event.OIDCTokenIssued, s.handleOIDCTokenIssued)
 	s.eventBus.Subscribe(event.OIDCTokenRefreshed, s.handleGenericEvent(event.OIDCTokenRefreshed))
 	s.eventBus.Subscribe(event.OIDCTokenRevoked, s.handleGenericEvent(event.OIDCTokenRevoked))
 	s.eventBus.Subscribe(event.OIDCTokenReuse, s.handleGenericEvent(event.OIDCTokenReuse))
@@ -542,6 +543,32 @@ func (s *Service) handleAppLaunched(ctx context.Context, evt event.Event) {
 	s.createLog(ctx, log)
 }
 
+// handleOIDCTokenIssued records a token issuance with the user as actor and the
+// app as resource. client_credentials has no user: the actor columns stay empty
+// and the row is attributed to the system.
+func (s *Service) handleOIDCTokenIssued(ctx context.Context, evt event.Event) {
+	payload := s.toMap(evt.Payload)
+
+	rt := "app"
+	log := &AuditLog{
+		ID:           s.idGen.Generate(),
+		TenantID:     s.toInt64OrDefault(payload["tenant_id"], s.tenantID),
+		EventType:    event.OIDCTokenIssued,
+		EventStatus:  EventStatusSuccess,
+		ResourceType: &rt,
+		ResourceID:   int64Ptr(s.toInt64(payload["app_id"])),
+		Detail:       s.marshalDetailFor(event.OIDCTokenIssued, payload),
+		CreatedAt:    time.Now(),
+	}
+	// The protocol layer carries the user as an OIDC subject, hence a string.
+	if id, err := strconv.ParseInt(s.toString(payload["user_id"]), 10, 64); err == nil && id > 0 {
+		log.ActorID = &id
+		log.ActorType = ActorUser
+	}
+
+	s.createLog(ctx, log)
+}
+
 // handleGenericEvent returns a handler for events that don't fit the resource pattern.
 func (s *Service) handleGenericEvent(eventType string) event.Handler {
 	return func(ctx context.Context, evt event.Event) {
@@ -610,7 +637,9 @@ func (s *Service) enrich(ctx context.Context, log *AuditLog) {
 	// the bus delivers events asynchronously (see pkg/event/bus.go) so the
 	// originating request context is frequently already canceled by the time
 	// this runs — resolving with the raw ctx silently yielded a blank name.
-	if log.ActorName == nil && log.ActorID != nil && s.nameResolver != nil {
+	// Token issuance is skipped: it is by far the most frequent event, the
+	// publisher has no name to offer, and a user query per token is not worth one.
+	if log.ActorName == nil && log.ActorID != nil && s.nameResolver != nil && log.EventType != event.OIDCTokenIssued {
 		if name := s.nameResolver(context.WithoutCancel(ctx), *log.ActorID); name != "" {
 			log.ActorName = &name
 		}

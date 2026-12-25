@@ -11,6 +11,7 @@ import (
 	"github.com/imkerbos/mxid/internal/protocol/resolver"
 	"github.com/imkerbos/mxid/pkg/crypto"
 	"github.com/imkerbos/mxid/pkg/safehttp"
+	"github.com/imkerbos/mxid/pkg/tenantscope"
 	"go.uber.org/zap"
 )
 
@@ -138,6 +139,14 @@ func (h *Handler) proxy(c *gin.Context) {
 	// cannot mint tickets here.
 	if pgt.AppID != app.ID {
 		h.proxyFailure(c, "BAD_PGT", "proxy-granting ticket does not belong to this service")
+		return
+	}
+
+	// A PGT outlives the login that produced it, so the app-access policy is
+	// decided again for each proxy ticket rather than once per PGT lifetime.
+	ctx := tenantscope.WithTenant(c.Request.Context(), pgt.TenantID)
+	if !h.appAccessAllowed(ctx, app, pgt.UserID, pgt.TenantID) {
+		h.proxyFailure(c, "UNAUTHORIZED_SERVICE", "access denied")
 		return
 	}
 

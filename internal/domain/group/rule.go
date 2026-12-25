@@ -56,18 +56,23 @@ type ruleField struct {
 	ValueKind    string   // "string", "int", "id"
 	NeedsDetail  bool     // true if the column lives in mxid_user_detail
 	NeedsOrgPath bool     // true if cmp uses ltree subtree matching
+	FoldCase     bool     // true if eq / ne ignore case; the ILIKE operators always do
 }
 
+// username and email fold case because sign-in and uniqueness do: a value that
+// names an account there has to name the same account here.
 var ruleFields = map[string]ruleField{
 	"username": {
 		SQL:         "u.username",
 		AllowedCmps: []string{"eq", "ne", "contains", "startswith", "endswith"},
 		ValueKind:   "string",
+		FoldCase:    true,
 	},
 	"email": {
 		SQL:         "u.email",
 		AllowedCmps: []string{"eq", "ne", "contains", "startswith", "endswith"},
 		ValueKind:   "string",
+		FoldCase:    true,
 	},
 	"display_name": {
 		SQL:         "u.display_name",
@@ -261,8 +266,14 @@ func Compile(expr *RuleExpr) (*CompiledRule, error) {
 func compileCondition(def ruleField, c RuleCondition) (string, []any, error) {
 	switch c.Cmp {
 	case "eq":
+		if def.FoldCase {
+			return "lower(" + def.SQL + ") = lower(?)", []any{toScalar(c.Value, def)}, nil
+		}
 		return def.SQL + " = ?", []any{toScalar(c.Value, def)}, nil
 	case "ne":
+		if def.FoldCase {
+			return "lower(" + def.SQL + ") <> lower(?)", []any{toScalar(c.Value, def)}, nil
+		}
 		return def.SQL + " <> ?", []any{toScalar(c.Value, def)}, nil
 	case "in":
 		arr := c.Value.([]any)
