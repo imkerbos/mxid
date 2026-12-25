@@ -7,6 +7,8 @@ package license
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -155,7 +157,7 @@ func TestKeySelection(t *testing.T) {
 	resolve := twoKeys(comPub, triPub)
 	now := time.Unix(1_700_000_000, 0)
 
-	t.Run("a token with no kid verifies against the legacy key", func(t *testing.T) {
+	t.Run("a token with no kid verifies against the default key", func(t *testing.T) {
 		p, err := verifyResolved(resolve, mustSign(t, comPriv, Payload{Customer: "OLD"}), now)
 		if err != nil || p.Customer != "OLD" {
 			t.Fatalf("p=%+v err=%v", p, err)
@@ -181,7 +183,7 @@ func TestKeySelection(t *testing.T) {
 	})
 	// kid only selects a key; it cannot make the wrong key acceptable.
 	t.Run("naming a key you cannot sign for fails the signature", func(t *testing.T) {
-		tok := mustSign(t, triPriv, Payload{Customer: "X"}) // trial key, claims legacy
+		tok := mustSign(t, triPriv, Payload{Customer: "X"}) // trial key, claims the default
 		if _, err := verifyResolved(resolve, tok, now); !errors.Is(err, ErrSignature) {
 			t.Fatalf("err = %v, want ErrSignature", err)
 		}
@@ -205,6 +207,74 @@ func TestKeySelection(t *testing.T) {
 			t.Fatalf("err = %v, want ErrUnknownKey", err)
 		}
 	})
+}
+
+// currentKeyFingerprint is the SHA-256 of the 2026-12 public key. Pinned here so
+// that swapping the embedded constant, or bringing the original key back, fails.
+const currentKeyFingerprint = "ddcc3b6fb21671b085cfb75ab039241d63e50a8403ee521efe56f48cbed23bf6"
+
+// Selection as shipped: the current key for its own kid and for no kid, and
+// nothing at all for any other kid.
+func TestEmbeddedKeySelection(t *testing.T) {
+	for _, kid := range []string{"", "2026-12"} {
+		pub, trialOnly, err := embeddedKey(kid)
+		if err != nil {
+			t.Fatalf("embeddedKey(%q): %v", kid, err)
+		}
+		if sum := sha256.Sum256(pub); hex.EncodeToString(sum[:]) != currentKeyFingerprint {
+			t.Errorf("embeddedKey(%q) is not the 2026-12 key", kid)
+		}
+		if trialOnly {
+			t.Errorf("embeddedKey(%q) must not be trial-only", kid)
+		}
+	}
+	for _, kid := range []string{"2026-11", "2026-12 ", " ", "legacy", "no-such-key"} {
+		if pub, _, err := embeddedKey(kid); !errors.Is(err, ErrUnknownKey) || pub != nil {
+			t.Errorf("embeddedKey(%q): err = %v, key returned = %v; want ErrUnknownKey and no key", kid, err, pub != nil)
+		}
+	}
+}
+
+// Which tokens the shipped selection accepts. The vendor's private keys are not
+// here, so a test key stands in for the current one; which kid reaches it is
+// still decided by embeddedKey.
+func TestOnlyTheCurrentKeyIsAccepted(t *testing.T) {
+	curPub, curPriv := testKeys(t)
+	_, oldPriv := otherKeys(t)
+	resolve := func(kid string) (ed25519.PublicKey, bool, error) {
+		_, trialOnly, err := embeddedKey(kid)
+		if err != nil {
+			return nil, false, err
+		}
+		return curPub, trialOnly, nil
+	}
+	now := time.Unix(1_700_000_000, 0)
+
+	for _, c := range []struct {
+		name string
+		priv ed25519.PrivateKey
+		kid  string
+		want error
+	}{
+		{"current key, its kid", curPriv, "2026-12", nil},
+		{"current key, no kid", curPriv, "", nil},
+		{"current key, another kid", curPriv, "2026-06", ErrUnknownKey},
+		{"old key, no kid", oldPriv, "", ErrSignature},
+		{"old key, claiming the current kid", oldPriv, "2026-12", ErrSignature},
+		{"old key, another kid", oldPriv, "2026-06", ErrUnknownKey},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tok := mustSign(t, c.priv, Payload{Customer: "ACME", KeyID: c.kid})
+			m := loadResolved(resolve, tok, now, func() time.Time { return now })
+			if !errors.Is(m.LoadErr(), c.want) || m.IsEE() != (c.want == nil) {
+				t.Fatalf("LoadErr = %v, IsEE = %v; want %v", m.LoadErr(), m.IsEE(), c.want)
+			}
+			// Through the real entry point no test key is trusted, whatever the kid.
+			if m := Load(tok, now); m.IsEE() || m.LoadErr() == nil {
+				t.Fatalf("Load accepted a token signed by a test key (kid %q)", c.kid)
+			}
+		})
+	}
 }
 
 // The key id is read before the signature is checked, so what gets decoded

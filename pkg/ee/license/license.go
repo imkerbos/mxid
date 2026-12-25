@@ -53,8 +53,7 @@ type Payload struct {
 	// (see Fingerprint). Empty = portable (runs on any install).
 	InstallID string `json:"install_id,omitempty"`
 	// KeyID names the embedded vendor key that signed this token (see
-	// embeddedKey). Empty = the original single key, so every token issued
-	// before key ids existed keeps verifying.
+	// embeddedKey). Empty = the current key.
 	KeyID string `json:"kid,omitempty"`
 	// LicenseID is the issuer's serial for this token. Display and ledger only;
 	// nothing gates on it.

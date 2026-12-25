@@ -432,10 +432,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Community Edition. Before, the only way was to save an invalid token.
 - A license can name which vendor key signed it, so signing keys can be rotated
   without invalidating licenses already issued, and can be marked as a trial.
-  Licenses issued before this keep working unchanged.
 
 ### Changed
 
+- Licenses are verified with the current vendor key (key id `2026-12`) only.
+  **Upgrade note:** licenses signed with the old key are no longer accepted;
+  have them reissued before upgrading.
 - Second factors are harder to change from a session left open or stolen.
   Disabling TOTP asks for re-authentication, as deleting a passkey does.
   Adding a first factor (TOTP or a passkey) asks for the password unless the

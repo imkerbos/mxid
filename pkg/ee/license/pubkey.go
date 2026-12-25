@@ -6,15 +6,14 @@ import (
 	"errors"
 )
 
-// vendorPublicKeyB64 is the embedded Ed25519 public key that verifies license
-// signatures. It is intentionally HARDCODED (not env-configurable): allowing an
-// operator to swap it would let them forge any license. The matching private
-// key is held offline by the vendor (see cmd/license-sign).
+// vendorPublicKey202612B64 is the embedded Ed25519 public key, key id 2026-12,
+// that verifies license signatures. It is intentionally HARDCODED (not
+// env-configurable): allowing an operator to swap it would let them forge any
+// license. The matching private key is held offline by the vendor.
 //
-// DEV KEY — this is a development key pair generated for local testing. Before
-// any real release, generate the production vendor key in the private license
-// repo and replace this constant with its public half.
-const vendorPublicKeyB64 = "kDytldykOxFOttul68P706SGTkiiK23HKrnQ7EITBbo="
+// It is the only key. The original one was dropped, as v1.18.3 did on the
+// release line; adding it back would revive licenses those versions refuse.
+const vendorPublicKey202612B64 = "qHepGKzkHYJJ8qxSigg8xqfpvKsRRlSIVCnUD6kVCO4="
 
 // embeddedKey resolves a token's key id to a key compiled into this binary.
 // It is a switch over constants, not a map, for the same reason the key is not
@@ -27,8 +26,10 @@ const vendorPublicKeyB64 = "kDytldykOxFOttul68P706SGTkiiK23HKrnQ7EITBbo="
 func embeddedKey(kid string) (pub ed25519.PublicKey, trialOnly bool, err error) {
 	var b64 string
 	switch kid {
-	case "": // tokens issued before key ids existed
-		b64 = vendorPublicKeyB64
+	// A token with no kid gets the current key too: v1.18.3 to v1.18.7 embed the
+	// same key and ignore kid, so such tokens work there and must keep working.
+	case "", "2026-12":
+		b64 = vendorPublicKey202612B64
 	default:
 		return nil, false, ErrUnknownKey
 	}

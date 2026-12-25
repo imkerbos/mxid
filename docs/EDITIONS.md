@@ -217,7 +217,7 @@ token being reused across many deployments, issue an **install-bound** license:
 |---------|--------|----------|
 | Feature set | signed `features[]` | route gates + UI + (code-separated) absence from the CE binary |
 | Expiry | signed `exp` + grace (`grace_days`, default 30, at most 90) | checked on every request, so it takes effect without a restart; past expiry and grace → reverts to CE: EE features off, no user cap (see below) |
-| Signing key | signed `kid` | selects one of the vendor keys compiled into the binary; an unknown `kid` is rejected. Absent = the original key |
+| Signing key | signed `kid` | selects one of the vendor keys compiled into the binary; an unknown `kid` is rejected. Absent = the current key |
 | License kind | signed `kind` | `trial` or commercial. Same features; a trial-only signing key cannot issue a commercial license |
 | Product binding | signed `product` | a license for another product is rejected |
 | User cap | signed `max_users`, only while the license is active | create and restore blocked at the cap; existing rows grandfathered. If the user count cannot be read, the operation is refused. CE and a lapsed license have no cap |

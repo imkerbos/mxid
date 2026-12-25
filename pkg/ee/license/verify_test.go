@@ -483,10 +483,10 @@ func TestEmbeddedPublicKeyIsWellFormed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("embedded public key does not load: %v", err)
 	}
-	// The legacy key signed commercial licenses; marking it trial-only would
+	// The vendor key signs commercial licenses; marking it trial-only would
 	// reject every one of them.
 	if trialOnly {
-		t.Fatal("the legacy key must not be trial-only")
+		t.Fatal("the vendor key must not be trial-only")
 	}
 	if len(pub) != ed25519.PublicKeySize {
 		t.Fatalf("embedded key is %d bytes, want %d", len(pub), ed25519.PublicKeySize)
