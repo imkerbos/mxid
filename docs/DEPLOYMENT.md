@@ -103,7 +103,7 @@ prod set:
 | Variable | Required | Default | Purpose |
 |----------|:--:|---------|---------|
 | `COMPOSE_FILE` | ✅ | — | Which compose files to load = deployment mode. See *Production with Docker compose*. |
-| `MXID_TAG` | ✅ | — | Image version to pin (e.g. `v1.18.2`). No `latest`. |
+| `MXID_TAG` | ✅ | — | Image version to pin (e.g. `v1.19.0`). No `latest`. |
 | `MXID_CRYPTO_KEY_ENCRYPTION_KEY` | ✅ | — | Master KEK (`openssl rand -base64 32`). |
 | `MXID_CRYPTO_AUDIT_CHAIN_KEY` | ✅ | — | Audit hash-chain HMAC key (`openssl rand -base64 32`). Generate once, never change. |
 | `MXID_CRYPTO_AUDIT_ANCHOR_KEY` | ✅* | — | Audit anchor Ed25519 seed (`openssl rand -base64 32`). Required in release mode when anchoring is enabled (the default). |
@@ -201,7 +201,7 @@ Edit `.env` — the prod section:
 COMPOSE_FILE=deploy/compose/docker-compose.yml
 # COMPOSE_FILE=deploy/compose/docker-compose.yml:deploy/compose/docker-compose.standalone.yml
 
-MXID_TAG=v1.18.2                                      # required — pin a release
+MXID_TAG=v1.19.0                                      # required — pin a release
 MXID_SERVER_ALLOWED_ORIGINS=https://id.example.com   # CORS/CSRF allow-list (boot-time)
 MXID_SERVER_ISSUER_URL=https://id.example.com        # canonical OIDC issuer / SAML EntityID / CAS root
 MXID_SERVER_PORTAL_URL=https://id.example.com        # canonical portal URL
@@ -424,7 +424,7 @@ with a rolling update:
 ```bash
 helm upgrade mxid ./helm/mxid \
   --set image.repository=ghcr.io/imkerbos/mxid-ee \
-  --set image.tag=v1.18.2
+  --set image.tag=v1.19.0
 ```
 
 Kubernetes performs a rolling update: new EE pods start (registering
@@ -493,7 +493,7 @@ helm install mxid deploy/helm/mxid \
   -n mxid --create-namespace \
   --set edition=ce \
   --set host=id.example.com \
-  --set image.tag=v1.18.2 \
+  --set image.tag=v1.19.0 \
   --set database.host=pg.internal \
   --set redis.host=redis.internal \
   --set secrets.databasePassword=<db-pw> \
@@ -521,7 +521,7 @@ edition: ce               # "ce" (ghcr.io/imkerbos/mxid) or
 host: id.example.com      # public hostname — used in routing rules
 
 image:
-  tag: "v1.18.2"           # pin a release; no "latest"
+  tag: "v1.19.0"           # pin a release; no "latest"
 
 database:
   host: "pg.prod.internal"
@@ -593,7 +593,7 @@ fails-closed at boot if any are missing.
 | `edition` | `ce` | `ce` → backend image `ghcr.io/imkerbos/mxid`; `ee` → `ghcr.io/imkerbos/mxid-ee` |
 | `host` | `id.example.com` | Public hostname used in all routing resources |
 | `image.registry` | `ghcr.io/imkerbos` | Registry + namespace prefix for all images. Override to pull from a private registry / Harbor (air-gapped) — mirror `mxid`/`mxid-ee`/`mxid-web` (and `backend.waitForDeps.image` busybox) under it |
-| `image.tag` | `v1.18.2` | Image tag for both backend and web (pin to a release) |
+| `image.tag` | `v1.19.0` | Image tag for both backend and web (pin to a release) |
 | `image.backendTag` | `""` | Optional override — pin the backend image (CE `mxid` or EE `mxid-ee`, per `edition`) independently of `tag`. Empty = use `tag` |
 | `image.webTag` | `""` | Optional override — pin the web image independently of `tag`. Empty = use `tag` |
 | `image.pullPolicy` | `IfNotPresent` | Image pull policy |
@@ -861,7 +861,7 @@ make migrate-down               # rollback most recent
 make migrate-create NAME=foo    # scaffold a new migration pair
 ```
 
-DB schema is **forward-only in production**. The down migrations exist for local dev / CI cleanliness.
+DB schema is **forward-only in production**. The down migrations exist for local dev / CI cleanliness. The exception is going back to an earlier release as described in the upgrade notes of a specific version.
 
 ## Observability
 
@@ -892,8 +892,8 @@ docker login ghcr.io                     # EE only. The CE image is public and
 
 # step 1 — mirror. Either form; the make target is a two-line wrapper around
 # the script, so use the script directly if the machine has no make/checkout.
-make sync-images TAG=v1.18.2 REGISTRY=harbor.internal/mxid    # add EDITION=ce for CE
-./scripts/sync-images.sh v1.18.2 harbor.internal/mxid         # identical
+make sync-images TAG=v1.19.0 REGISTRY=harbor.internal/mxid    # add EDITION=ce for CE
+./scripts/sync-images.sh v1.19.0 harbor.internal/mxid         # identical
 ```
 
 That pulls the backend, the web image and `busybox` (the chart's `waitForDeps`
@@ -907,7 +907,7 @@ Step 2 — upgrade. The script prints this command with your values filled in:
 ```bash
 helm upgrade --install mxid deploy/helm/mxid -n mxid -f values.yaml \
   --set image.registry=harbor.internal/mxid \
-  --set image.tag=v1.18.2 \
+  --set image.tag=v1.19.0 \
   --set edition=ee \
   --set backend.waitForDeps.image=harbor.internal/mxid/busybox:1.37
 ```
@@ -933,8 +933,8 @@ released images can't be pulled at all, when you carry local patches, or when
 policy requires building from reviewed source.
 
 ```bash
-make build-images TAG=v1.18.2 REGISTRY=harbor.example.com/your-namespace      # EDITION=ce for CE
-./scripts/build-images.sh v1.18.2 harbor.example.com/your-namespace           # identical
+make build-images TAG=v1.19.0 REGISTRY=harbor.example.com/your-namespace      # EDITION=ce for CE
+./scripts/build-images.sh v1.19.0 harbor.example.com/your-namespace           # identical
 ```
 
 It clones what's missing at the requested tag, updates an existing git checkout
@@ -963,8 +963,8 @@ install. This path ships one tarball you carry in by hand.
 **On a machine that can reach ghcr.io** (`docker login ghcr.io` first for EE):
 
 ```bash
-make offline-bundle TAG=v1.18.2             # EE; add EDITION=ce for Community
-# -> mxid-offline-ee-v1.18.2.tar.gz  (~80-200 MB)
+make offline-bundle TAG=v1.19.0             # EE; add EDITION=ce for Community
+# -> mxid-offline-ee-v1.19.0.tar.gz  (~80-200 MB)
 ```
 
 The bundle contains all three images the chart needs, the packaged Helm chart, a
@@ -975,7 +975,7 @@ sits in `Init:ImagePullBackOff`.
 **At the site — first install:**
 
 ```bash
-tar xzf mxid-offline-ee-v1.18.2.tar.gz && cd mxid-offline
+tar xzf mxid-offline-ee-v1.19.0.tar.gz && cd mxid-offline
 mkdir -p /opt/mxid && cp values.example.yaml /opt/mxid/values.yaml
 $EDITOR /opt/mxid/values.yaml          # URLs, datastores, secrets
 ./install.sh --registry harbor.internal/mxid --values /opt/mxid/values.yaml
@@ -1039,6 +1039,27 @@ pin is the version you get.
 2. Back up the database (`pg_dump`).
 3. Pull the new tag, rebuild, restart. Migrations run on startup.
 4. Verify the integration playbooks under console `/docs` still pass for your critical SPs.
+
+> **Upgrading to v1.19.0:** the full list is under *Upgrading* in the 1.19.0
+> section of the changelog. In short:
+> - Back up the database before the upgrade. Going back to an earlier release
+>   needs either that backup or this release's two migrations reverted (down to
+>   version 74); both lose every passkey registered since the upgrade.
+>   To revert them, stop the server and use the `migrate` command of
+>   golang-migrate with PostgreSQL support (this release uses v4.20.1). The
+>   server image does not contain that command, only the migration files, in
+>   `/app/migrations`; they are also in `migrations/` in the source of the
+>   v1.19.0 tag. The second command must print 74 before you start the earlier
+>   release:
+>
+>   ```bash
+>   migrate -path <migrations-dir> -database '<database-url>' goto 74
+>   migrate -path <migrations-dir> -database '<database-url>' version
+>   ```
+>
+> - Enterprise Edition from v1.18.2 or earlier: get a reissued license first,
+>   then upgrade, then activate it. Activating it before the upgrade replaces the
+>   working license with one those versions cannot verify.
 
 > **Upgrading from < v1.7.2:** v1.7.2 fixed SPA cache headers — `index.html` is
 > now served with `Cache-Control: no-cache` (always revalidated) while the

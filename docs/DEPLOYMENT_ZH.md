@@ -98,7 +98,7 @@ nginx pod 持有 SPA 静态(烤进 `mxid-web` 镜像);后端 pod 是无状态 Go
 | 变量 | 必需 | 默认 | 用途 |
 |------|:--:|------|------|
 | `COMPOSE_FILE` | ✅ | — | 加载哪些 compose 文件 = 部署模式。见下文 |
-| `MXID_TAG` | ✅ | — | 钉的镜像版本(如 `v1.18.2`)。无 `latest` |
+| `MXID_TAG` | ✅ | — | 钉的镜像版本(如 `v1.19.0`)。无 `latest` |
 | `MXID_CRYPTO_KEY_ENCRYPTION_KEY` | ✅ | — | 主 KEK(`openssl rand -base64 32`) |
 | `MXID_CRYPTO_AUDIT_CHAIN_KEY` | ✅ | — | 审计哈希链 HMAC 密钥(`openssl rand -base64 32`)。只生成一次、永不更改 |
 | `MXID_CRYPTO_AUDIT_ANCHOR_KEY` | ✅* | — | 审计锚 Ed25519 seed(`openssl rand -base64 32`)。审计锚开启(默认)时 release 模式必填 |
@@ -183,7 +183,7 @@ cp .env.example .env
 COMPOSE_FILE=deploy/compose/docker-compose.yml
 # COMPOSE_FILE=deploy/compose/docker-compose.yml:deploy/compose/docker-compose.standalone.yml
 
-MXID_TAG=v1.18.2                                      # 必需 — 钉一个发布版
+MXID_TAG=v1.19.0                                      # 必需 — 钉一个发布版
 MXID_SERVER_ALLOWED_ORIGINS=https://id.example.com   # CORS/CSRF 白名单(启动时定)
 MXID_SERVER_ISSUER_URL=https://id.example.com        # 规范 OIDC issuer / SAML EntityID / CAS 根
 MXID_SERVER_PORTAL_URL=https://id.example.com        # 规范门户 URL
@@ -346,7 +346,7 @@ readinessProbe:
 ```bash
 helm upgrade mxid ./helm/mxid \
   --set image.repository=ghcr.io/imkerbos/mxid-ee \
-  --set image.tag=v1.18.2
+  --set image.tag=v1.19.0
 ```
 
 Kubernetes 执行滚动更新:新 EE pod 启动(自动注册 `external_idp` 等 EE 功能),旧 CE pod 终止。数据库中已有的 license 自动生效 —— 无需重新激活。回退:
@@ -409,7 +409,7 @@ helm install mxid deploy/helm/mxid \
   -n mxid --create-namespace \
   --set edition=ce \
   --set host=id.example.com \
-  --set image.tag=v1.18.2 \
+  --set image.tag=v1.19.0 \
   --set database.host=pg.internal \
   --set redis.host=redis.internal \
   --set secrets.databasePassword=<db-pw> \
@@ -430,7 +430,7 @@ edition: ce               # "ce" (ghcr.io/imkerbos/mxid) 或
 host: id.example.com      # 对外域名 — 用于路由规则
 
 image:
-  tag: "v1.18.2"           # 钉一个发布版,不要用 "latest"
+  tag: "v1.19.0"           # 钉一个发布版,不要用 "latest"
 
 database:
   host: "pg.prod.internal"
@@ -501,7 +501,7 @@ Sealed Secrets,而非手动 `kubectl create secret`。`create: false` 时 chart
 | `edition` | `ce` | `ce` → 后端镜像 `ghcr.io/imkerbos/mxid`;`ee` → `ghcr.io/imkerbos/mxid-ee` |
 | `host` | `id.example.com` | 对外域名,用于所有路由资源 |
 | `image.registry` | `ghcr.io/imkerbos` | 所有镜像的仓库+命名空间前缀。改它即可指向私有仓库 / Harbor(隔离环境)——需把 `mxid`/`mxid-ee`/`mxid-web`(及 `backend.waitForDeps.image` 的 busybox)镜像到该前缀下,repo 名保持一致 |
-| `image.tag` | `v1.18.2` | 后端与前端共用的镜像 tag(钉发布版) |
+| `image.tag` | `v1.19.0` | 后端与前端共用的镜像 tag(钉发布版) |
 | `image.backendTag` | `""` | 可选覆盖 —— 独立钉后端镜像(按 `edition` 对应 CE `mxid` 或 EE `mxid-ee`),不跟 `tag`。留空 = 用 `tag` |
 | `image.webTag` | `""` | 可选覆盖 —— 独立钉 web 镜像,不跟 `tag`。留空 = 用 `tag` |
 | `image.pullPolicy` | `IfNotPresent` | 镜像拉取策略 |
@@ -735,7 +735,7 @@ make migrate-down               # 回滚最近一条
 make migrate-create NAME=foo    # 生成新迁移对
 ```
 
-生产环境 DB schema **只向前**。down 迁移用于本地 dev / CI 清理。
+生产环境 DB schema **只向前**。down 迁移用于本地 dev / CI 清理。按某个版本的升级说明回退到旧版时除外。
 
 ## 可观测性
 
@@ -764,8 +764,8 @@ docker login ghcr.io                     # 仅企业版需要。社区版镜像�
 
 # 第 1 步 —— 同步镜像。两种写法等价;make 目标只是脚本的两行包装,
 # 机器上没有 make 或没 clone 仓库时直接跑脚本即可。
-make sync-images TAG=v1.18.2 REGISTRY=harbor.internal/mxid    # 社区版加 EDITION=ce
-./scripts/sync-images.sh v1.18.2 harbor.internal/mxid         # 完全等价
+make sync-images TAG=v1.19.0 REGISTRY=harbor.internal/mxid    # 社区版加 EDITION=ce
+./scripts/sync-images.sh v1.19.0 harbor.internal/mxid         # 完全等价
 ```
 
 它会拉后端、web 和 `busybox`(chart 的 `waitForDeps` 初始化容器,漏了所有 Pod 会卡在
@@ -778,7 +778,7 @@ make sync-images TAG=v1.18.2 REGISTRY=harbor.internal/mxid    # 社区版加 EDI
 ```bash
 helm upgrade --install mxid deploy/helm/mxid -n mxid -f values.yaml \
   --set image.registry=harbor.internal/mxid \
-  --set image.tag=v1.18.2 \
+  --set image.tag=v1.19.0 \
   --set edition=ee \
   --set backend.waitForDeps.image=harbor.internal/mxid/busybox:1.37
 ```
@@ -800,8 +800,8 @@ Harbor 注意:**项目要先建好**——推送时不会自动创建,报错还�
 你带了本地补丁、或者合规要求必须从审阅过的源码构建。
 
 ```bash
-make build-images TAG=v1.18.2 REGISTRY=harbor.example.com/your-namespace      # 社区版加 EDITION=ce
-./scripts/build-images.sh v1.18.2 harbor.example.com/your-namespace           # 完全等价
+make build-images TAG=v1.19.0 REGISTRY=harbor.example.com/your-namespace      # 社区版加 EDITION=ce
+./scripts/build-images.sh v1.19.0 harbor.example.com/your-namespace           # 完全等价
 ```
 
 源码缺失会**自动按 tag 克隆**;已有 git 检出则更新到该 tag;ZIP 解压的目录
@@ -828,8 +828,8 @@ web 镜像两个版次共用(版次是 `/system/info` 运行时判定),所以 EE
 **在能访问 ghcr.io 的机器上**(企业版先 `docker login ghcr.io`):
 
 ```bash
-make offline-bundle TAG=v1.18.2             # 企业版;社区版加 EDITION=ce
-# -> mxid-offline-ee-v1.18.2.tar.gz  (约 80-200 MB)
+make offline-bundle TAG=v1.19.0             # 企业版;社区版加 EDITION=ce
+# -> mxid-offline-ee-v1.19.0.tar.gz  (约 80-200 MB)
 ```
 
 包里含 chart 需要的**全部三个镜像**、打包好的 Helm chart、values 模板和
@@ -839,7 +839,7 @@ make offline-bundle TAG=v1.18.2             # 企业版;社区版加 EDITION=ce
 **站点内首次安装:**
 
 ```bash
-tar xzf mxid-offline-ee-v1.18.2.tar.gz && cd mxid-offline
+tar xzf mxid-offline-ee-v1.19.0.tar.gz && cd mxid-offline
 mkdir -p /opt/mxid && cp values.example.yaml /opt/mxid/values.yaml
 $EDITOR /opt/mxid/values.yaml          # 填 URL、数据库/Redis、密钥
 ./install.sh --registry harbor.internal/mxid --values /opt/mxid/values.yaml
@@ -910,6 +910,22 @@ OIDC discovery、SAML metadata、头像抓取 —— 都走带 SSRF 防护的客
 2. 备份数据库(`pg_dump`)。
 3. 改 `MXID_TAG` 到新版,`docker compose pull && up -d`。迁移启动时自动跑。
 4. 验证关键 SP 的集成手册(控制台 `/admin/docs`)仍通过。
+
+> **升级到 v1.19.0:** 完整清单见变更日志 1.19.0 一节的 *Upgrading*。要点:
+> - 升级前先备份数据库。要退回旧版,只能恢复这份备份,或者撤销这一版的两个迁移
+>   (退到版本 74);两种做法都会丢掉升级后登记的所有通行密钥。
+>   撤销迁移前先停服务,工具用 golang-migrate 的 `migrate` 命令,要带 PostgreSQL
+>   支持(这一版用的是 v4.20.1)。服务端镜像里没有这个命令,只有迁移文件,在
+>   `/app/migrations`;v1.19.0 标签的源码里也有,在 `migrations/`。第二条命令必须
+>   输出 74,才能启动旧版:
+>
+>   ```bash
+>   migrate -path <迁移文件目录> -database '<数据库连接串>' goto 74
+>   migrate -path <迁移文件目录> -database '<数据库连接串>' version
+>   ```
+>
+> - 从 v1.18.2 或更早升级的企业版:先拿到新签发的授权码,再升级,最后激活。
+>   升级前就激活,会用旧版本验不过的码覆盖掉正在用的授权。
 
 > **从 < v1.7.2 升级:** v1.7.2 修了 SPA 缓存头 —— `index.html` 现在按
 > `Cache-Control: no-cache` 下发(每次都重新验证),带 hash 的 `/assets/*`

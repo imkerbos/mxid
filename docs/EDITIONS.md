@@ -122,7 +122,7 @@ COMPOSE_FILE=deploy/compose/docker-compose.yml:deploy/compose/docker-compose.ee.
 # self-contained (containerized Postgres + Redis):
 # COMPOSE_FILE=deploy/compose/docker-compose.yml:deploy/compose/docker-compose.standalone.yml:deploy/compose/docker-compose.ee.yml
 
-MXID_TAG=v1.18.2
+MXID_TAG=v1.19.0
 ```
 
 ```bash

@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.19.0] — 2026-12-25
+
+### Upgrading
+
+- **Back up the database first**, and check that the backup can be restored. On
+  its first start this release runs two migrations: one adds the tables for
+  passkeys, the other makes the database refuse e-mail addresses that differ
+  only in upper or lower case. The second one stops if such duplicates exist;
+  the entry under Changed has the query that finds them.
+- **Enterprise license: get the new license first, then upgrade, then activate
+  it.** Only licenses signed with the current vendor key are accepted, as in
+  1.18.3 to 1.18.7; those signed with the old key are not.
+  - Coming from 1.18.2 or earlier: get a reissued license, upgrade, and activate
+    it under Settings → License. Do not activate it before the upgrade: these
+    versions cannot verify it and put it in place of the working one. Between
+    the upgrade and the activation the installation runs as Community Edition;
+    sign-ins and existing data are not affected.
+  - Coming from 1.18.3 to 1.18.7 with a license that works: nothing to do.
+- **Going back to an earlier release loses every passkey registered after the
+  upgrade.** An earlier release does not start on the upgraded database, so
+  changing the image is not enough. Stop the server, then either restore the
+  backup, which also loses everything else written since, or revert this
+  release's two migrations with its own migration files, down to version 74,
+  which deletes the passkeys. Passwords, authenticator apps and backup codes are
+  kept by the second way. The tool for it is the `migrate` command of
+  golang-migrate with PostgreSQL support; this release uses v4.20.1. The server
+  image does not contain that command, only the migration files, in
+  `/app/migrations`; they are also in `migrations/` in the source of the v1.19.0
+  tag. Run
+  `migrate -path <migrations-dir> -database '<database-url>' goto 74`, then the
+  same command with `version` in place of `goto 74`: it must print 74 before you
+  start the earlier release.
+- Read the entries marked **Upgrade note** below, and those of every release you
+  skip.
+
 ### Security
 
 - Adding someone to a user group or an organization that carries an
@@ -43,14 +78,246 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   permissions yourself, and only a super administrator can revoke super
   administrator. Before, being allowed to assign roles was enough to revoke any
   of them. A role member is now also only removed through the role it belongs to.
-- CAS sign-in now enforces app access policies, as OIDC and SAML do, and so does
-  issuing CAS proxy tickets. **Upgrade note:** a CAS app with no access policy
-  is now denied to everyone — add a policy before upgrading.
-- Signing in through an external identity provider now refuses disabled and
-  locked accounts, as password sign-in does.
-- Automatic account creation on external sign-in is now refused when the email
-  or phone the identity provider reports already belongs to a disabled or locked
-  account.
+- Disabling or locking an account by editing the user, in the console or through
+  `PUT /users/:id`, now ends the account's sessions at once and records the new
+  status in the audit log, as the enable/disable and lock actions do. A lock made
+  this way also counts among the locked users on the dashboard.
+
+### Fixed
+
+- The Identity Providers form showed callback URLs built from the address the
+  console was opened on, and the in-app guides built them from the boot-time
+  issuer, while sign-in sends the externally configured URL. When these
+  differed, the address an administrator registered with the upstream provider
+  never matched and every external sign-in failed. The form now shows the
+  callback URLs the server actually sends (new read-only
+  `GET /api/v1/console/external-idps/callback-urls`, `idp.read`), says so
+  instead of guessing when they cannot be loaded, and the guides point to it.
+- Creating an external identity provider accepted any code up to 64
+  characters, although the code becomes a path segment of the callback
+  address: a code with `/`, `?`, `#`, a space, braces or uppercase letters
+  produced an address that was malformed or never matched. New codes must now
+  be up to 64 lowercase letters, digits, `-` or `_`, starting with a letter or
+  digit (the same rule as user-group codes); the server refuses anything else
+  and the form says so before submitting. Existing providers keep their code
+  and keep working. The code field's hint no longer shows a partial callback
+  path, and the Chinese Lark / Feishu guide now matches the English one,
+  including how a first sign-in links to an existing account.
+- The Identity Providers form submitted connector settings as text: an empty
+  Teams scopes field was sent as an empty string and the save was refused, and
+  editing an IdP with a stored scope list read it back as JSON text and saved
+  it as one malformed scope. Lists are now sent as arrays and switches as
+  booleans, and settings the form does not show are sent back unchanged. A
+  Teams IdP edited and saved before this fix may hold such a malformed scope
+  (the old list wrapped in brackets as a single entry); it is not repaired
+  automatically — re-enter the scopes in the form and save.
+- A failed external sign-in to the console now shows a known message or a generic
+  one. The redirect carries only a fixed reason code, and the cause is logged on
+  the server.
+- The validity of an Enterprise license is now checked on every request, on every
+  replica. Before, it was decided once, when the license was loaded. **Upgrade
+  note:** a license that expired more than 30 days ago and has been running as
+  Enterprise since reverts to Community Edition on upgrade. Logins and existing
+  data are unaffected.
+- Saving a license token that does not verify replaced the working license
+  with it: the instance dropped to Community Edition and the good token could
+  not be recovered. Such a token is now refused with the reason (not valid,
+  expired, or issued for a different installation) and the current license is
+  kept.
+- An external sign-in to the portal now asks for the second factor that policy
+  requires also when the user's factors cannot be read.
+- An external sign-in waiting for a second factor or an account link can now be
+  completed only once.
+- The address an external provider sends the browser back to, and the link that
+  continues such a sign-in (second factor, or linking to an existing account), now
+  work only in the browser that started the sign-in, on the portal and the console,
+  and when attaching an external account to one's own profile. An external sign-in
+  started on an alias host name that the cookie does not cover fails the first
+  time; trying again on the canonical host works. **Upgrade note:** external
+  sign-ins under way at the moment of the upgrade must be started again.
+- Removing one's own second factors, or replacing one's own password, through the
+  user administration page now asks for re-authentication whatever the MFA policy
+  says, as the account page does (`403` / `40330`).
+- A TOTP code entered again right after setting up the authenticator was
+  reported as wrong, and counted towards the lockout, where a code confirms a
+  password change or new backup codes. It now says to wait for the next one.
+- The portal re-authentication prompt kept a refused password or code in the
+  field, and the forced password-change screen showed every message twice.
+- Setting a first password on an account that has a second factor but no password
+  now asks for the second factor.
+- The user limit of an Enterprise license now also counts when a deleted user is
+  restored, and a new user is refused when the number of users cannot be read.
+- The re-authentication prompts on the portal and the console now say what was
+  wrong (password, verification code or backup code) instead of one generic
+  sentence, and the password field has a show / hide button. An account whose
+  only factor is a passkey and that has no backup codes left is no longer
+  offered a backup-code field; if its passkey cannot be used there either, the
+  prompt says so. `GET /auth/step-up` on both surfaces reports this as
+  `backup_codes`.
+- Removing a second factor that does not exist, from the user administration
+  page's API or one's own security page, answered `500`. It now answers `404`
+  / `40401`, after the permission and re-authentication checks.
+- A magic-link or SMS-code sign-in now asks for the second factor the account
+  holds, as a password sign-in does (TOTP, passkey or backup code). An account
+  without a second factor signs in as before. **API note:** `POST
+  /api/v1/portal-public/auth/sms/login` can now answer with `mfa_required`,
+  `mfa_methods` and `challenge` and no session cookie, to be completed at `POST
+  /api/v1/portal/auth/mfa/verify`.
+- An SMS sign-in code now opens one session only.
+- Changing one's own email or phone now asks to re-authenticate (`403` / `40330`)
+  with the second factor, or with the password on an account without one, on the
+  portal, on the console account page, and when administrators edit themselves in
+  user administration. Saving other profile fields asks for nothing. An account
+  with neither a second factor nor a password must enrol a factor first. The audit
+  entry now names only the fields that changed. The profile forms send only the
+  fields that were edited.
+- Signing in with a second factor no longer counts as re-authentication. Only
+  answering the prompt does, on the portal and the console; it is still asked once
+  per window (`step_up_window_seconds`). A forced password change is the
+  exception: it takes the sign-in just made together with the current password.
+  **Upgrade note:** the first sensitive action after signing in now always asks,
+  including pairing the browser extension and form fill in Enterprise Edition.
+- Wrong current passwords on the change-password form now count towards the same
+  limit as the re-authentication prompt (`429` / `42901`).
+- Saving the display name or email on the console account page erased the
+  account's phone number. `PUT /profile` now keeps a phone or email the request
+  does not carry; an empty string still clears it.
+- These five console routes now need re-authentication whatever the MFA policy
+  says: adding a member to a role (`POST /roles/:id/members`), removing one
+  (`DELETE /roles/:id/members/:mid`), setting a role's permissions
+  (`PUT /roles/:id/permissions`), changing the MFA settings (`PUT /settings/mfa`)
+  and resetting a user's password (`PUT /users/:id/password`). It takes the second
+  factor, or the password on an account without one; signing in does not count.
+  **Upgrade note:** scripts that drive these five routes with a session cookie must
+  complete `POST /auth/step-up` first.
+- Administrators can no longer lift the lockout on their own second factor
+  (`403`), and lifting someone else's now follows the usual limit on administering
+  more privileged accounts.
+- Unlocking an account now follows the limit on administering more privileged
+  accounts (`403`).
+- A backup code left over on an account that no longer has a second factor is now
+  refused like a wrong code, and not used up.
+
+### Added
+
+- Passkeys (WebAuthn) as a second factor, in Community Edition and ungated.
+  Users add, rename and delete passkeys on the portal security page and the
+  console account page (up to ten each; a synced passkey is marked as such),
+  answer the sign-in MFA step and step-up prompts with one on the portal and
+  the console, and fall back to a backup code where a passkey cannot be used.
+  A passkey also answers the MFA step of a portal sign-in through an external
+  IdP, where a backup code can now be typed too, and confirms ownership when
+  an external identity is linked to an existing account. For linking, the
+  passkey must be one the browser can find by itself (as synced and platform
+  passkeys are): a security key that does not store passkeys cannot be used
+  there, so enter a TOTP code or ask an administrator. Where policy requires
+  a second factor, the enrolment screen offers a passkey next to TOTP. The
+  console account page no longer warns about a missing factor when the
+  account holds a passkey. Administrators see and
+  delete a user's passkeys on the user's MFA tab. A new optional "Passkey
+  relying party ID" under Settings → MFA widens the RP ID from the portal
+  host to a parent domain of it. Passkeys are bound to the RP ID: changing the
+  portal host, or changing or setting the RP ID, makes every registered
+  passkey stop working; the MFA and external-URL settings forms warn before
+  saving such a change, and a portal URL the stored RP ID no longer fits is
+  refused. The RP ID may not be a public suffix (`com`, `co.uk`, `github.io`).
+  On an account holding any second factor, enrolling another one and changing
+  the password need a fresh step-up with a factor (to change the password, a
+  TOTP account may still send its code). Regenerating backup codes needs a
+  valid TOTP code every time, or, on an account with only passkeys, a passkey
+  or backup-code verification made in the last 60 seconds. Removing TOTP keeps the backup
+  codes while a passkey remains, and the user list and dashboard count a
+  passkey as MFA. Adding a first factor asks an account with a password for it,
+  unless policy requires the factor and the user has just signed in, whether
+  with the password, through an external IdP, with a magic link or with an SMS
+  code; no other action accepts the sign-in as a confirmation.
+  Passwordless sign-in with a passkey is not available yet.
+- Generic OpenID Connect upstream login in Community Edition: any provider
+  that publishes OIDC discovery can be an external IdP of type `oidc`, with no
+  license. Its configuration is the issuer (https), client ID and client
+  secret, and optionally the scopes (`openid profile email` by default), the
+  claim used as the username (`preferred_username` by default), and whether to
+  accept an email address the provider has not marked verified (off by
+  default: such an address is not used). Sign-in uses the authorization code
+  flow with PKCE and a nonce; the ID token must be signed RS256 or ES256 by a
+  key from the provider's published key set. A linked account is tied to the
+  issuer as well as the provider's user id, so pointing an IdP at a different
+  issuer never signs its users into accounts linked through the old one.
+- The external IdP admin API reports, per connector type, whether it needs a
+  license (`GET /api/v1/console/external-idps/type-info`).
+- The console Identity Providers form has the generic OpenID Connect type:
+  issuer, client ID and secret, scopes, username claim, and the unverified-email
+  switch with a warning about what turning it on risks. The issuer is checked
+  for an https URL before saving, and a stored client secret is kept when the
+  field is left blank.
+- The connector type list in the console still lists types that need a
+  license, but without one shows them disabled and marked *Enterprise*. A
+  listed IdP whose type the running build has no connector for is labelled as
+  such and cannot be enabled or edited from the list; it can still be disabled
+  or deleted.
+- An in-console integration guide for signing in to MXID through a generic
+  OpenID Connect provider (`/admin/docs`, English and Chinese).
+- Licenses have a grace period after expiry: 30 days by default, during which
+  Enterprise features keep working. The console License page shows the days
+  left, warns from 30 days before expiry and again from 7, and counts down
+  through the grace period.
+- **Remove license** on the console License page returns the instance to
+  Community Edition. Before, the only way was to save an invalid token.
+- A license can name the vendor key that signed it, and can be marked as a trial.
+
+### Changed
+
+- The database now also refuses two accounts whose e-mail addresses differ only in
+  upper or lower case. **Upgrade note:** the migration stops if such duplicates
+  exist, so the server does not start. Look for them before upgrading: `SELECT
+  tenant_id, array_agg(id) FROM mxid_user WHERE email IS NOT NULL AND deleted_at IS
+  NULL GROUP BY tenant_id, lower(email) HAVING count(*) > 1`. If the migration has
+  already stopped, no user data was changed and its error lists the user ids: leave
+  each address on one user, run `UPDATE schema_migrations SET version = 75, dirty =
+  false`, and start again.
+- Licenses are verified with the current vendor key (key id `2026-12`) only, the
+  one 1.18.3 introduced. **Upgrade note:** see Upgrading above for the order of
+  steps when coming from 1.18.2 or earlier.
+- Second factors are harder to change from a session left open or stolen.
+  Disabling TOTP asks for re-authentication, as deleting a passkey does.
+  Adding a first factor (TOTP or a passkey) asks an account that has a password
+  for it, unless the session just gave it. On the enrolment screen that policy
+  forces, the sign-in just made counts, whether by password, external IdP,
+  magic link or SMS code, so it asks only when that sign-in is no longer
+  recent. Adding any factor no longer counts as a
+  re-authentication. Once an account holds a factor, an earlier password
+  re-authentication no longer counts, and adding the first factor ends the
+  re-authentication window of the user's other sessions. Sessions open during
+  the upgrade verify their factor once more. An unfinished TOTP setup works
+  only in the session that started it and for 10 minutes, is never accepted
+  as a second factor, and is dropped when a passkey is registered; setups left
+  unfinished before the upgrade must be started again. Adding a first factor
+  deletes backup codes generated before the account had one. Backup
+  codes can only be generated while the account holds a second factor; the
+  console account page says so and disables the button. API clients get
+  `403` / `40330` (step up, then retry) for the first two and `403` / `40338`
+  for the last. The console re-authentication prompt now takes the password
+  of an account that has no second factor.
+- Community Edition no longer limits the number of users, and a lapsed
+  Enterprise license is no longer capped either. An Enterprise license issued
+  with `max_users` is still enforced while it is active.
+- The external identity provider framework (IdP configuration, upstream login,
+  account binding and linking) now ships in Community Edition, and the
+  console's Identity Providers page is available in every edition. The Lark
+  (Feishu) and Teams connectors remain Enterprise.
+- The external IdP license is checked per connector type: creating, or
+  enabling, a Lark (Feishu) or Teams IdP needs the `external_idp` feature;
+  generic OIDC does not. As before, an IdP set up under a license that has
+  lapsed keeps signing people in and can still be disabled or deleted.
+- The login pages no longer list external IdPs whose type the running build
+  has no connector for, such as Lark rows left by an Enterprise install when
+  Community Edition is running; they would only fail. The admin list still
+  shows them.
+
+## [1.18.7] — 2026-12-24
+
+### Security
+
 - SAML sign-out requests sent by POST are now verified like those sent by
   redirect, when the app has a signing certificate. On both, the request must
   also name the app's own entity ID as its issuer, a redirect may carry each
@@ -153,10 +420,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   true only for an address its holder confirmed. Changing only upper or lower
   case keeps the mark. Addresses changed in the console before this release are
   not re-examined.
-- Disabling or locking an account by editing the user, in the console or through
-  `PUT /users/:id`, now ends the account's sessions at once and records the new
-  status in the audit log, as the enable/disable and lock actions do. A lock made
-  this way also counts among the locked users on the dashboard.
 - Signing out of an OIDC app now revokes that app's tokens for the user under
   every subject strategy. It reports an error when a lookup or deleting the
   tokens fails. When it cannot tell which user the `id_token_hint` was issued
@@ -184,13 +447,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   do for any entry with an actor but no name.
 - The dashboard's recent audit list no longer fills up with generic API entries,
   which the audit page already hides by default.
-- The portal app list left apps out when the catalogue held more than 100, and
-  its sidebar counts could disagree with it. Both now come from the same set:
-  every enabled app the user may open, up to the 1,000 newest.
-- Signing out through CAS or SAML left the browser on a page of raw JSON when
-  the sign-out link carried no return address (`service` or `RelayState`), or
-  one the app does not have registered. It now opens the portal instead.
-  Registered return addresses are still followed as before.
 - Signing in to a CAS app whose service address has a query of its own
   (`?a=1&b=2`) lost everything after the first `&` on the way through the login
   page, so the sign-in failed or returned to the wrong address. The address now
@@ -199,115 +455,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   portal whenever the SP's entity ID differed from the app code, which is nearly
   always. It is now followed when the request names the app's own entity ID and
   the address is on the host of its registered sign-out or ACS URL.
-- E-mail addresses no longer depend on upper or lower case. An account stored
-  as `Alice@Example.com` never received a magic link or password-reset mail and
-  could not sign in as `alice@example.com`, while a second account could take the
-  same address in another case. Sign-in and mailed links now find the account in
-  any case and write to the address on file. Creating, editing or restoring a
-  user, changing one's own address and automatic account creation all treat a
-  case variant as taken. An address that several existing accounts share in
-  different cases now signs in to none of them and receives no links until only
-  one keeps it; signing in by username still works.
-  **Upgrade note:** the database now enforces this too, and the migration stops
-  if such duplicates exist, so the server does not start. Look for them before
-  upgrading: `SELECT tenant_id, array_agg(id) FROM mxid_user WHERE email IS NOT
-  NULL AND deleted_at IS NULL GROUP BY tenant_id, lower(email) HAVING count(*) > 1`.
-  If the migration has already stopped, no user data was changed and its error
-  lists the user ids: leave each address on one user, run `UPDATE
-  schema_migrations SET version = 75, dirty = false`, and start again.
-- The Identity Providers form showed callback URLs built from the address the
-  console was opened on, and the in-app guides built them from the boot-time
-  issuer, while sign-in sends the externally configured URL. When these
-  differed, the address an administrator registered with the upstream provider
-  never matched and every external sign-in failed. The form now shows the
-  callback URLs the server actually sends (new read-only
-  `GET /api/v1/console/external-idps/callback-urls`, `idp.read`), says so
-  instead of guessing when they cannot be loaded, and the guides point to it.
-- Creating an external identity provider accepted any code up to 64
-  characters, although the code becomes a path segment of the callback
-  address: a code with `/`, `?`, `#`, a space, braces or uppercase letters
-  produced an address that was malformed or never matched. New codes must now
-  be up to 64 lowercase letters, digits, `-` or `_`, starting with a letter or
-  digit (the same rule as user-group codes); the server refuses anything else
-  and the form says so before submitting. Existing providers keep their code
-  and keep working. The code field's hint no longer shows a partial callback
-  path, and the Chinese Lark / Feishu guide now matches the English one,
-  including how a first sign-in links to an existing account.
-- The Identity Providers form submitted connector settings as text: an empty
-  Teams scopes field was sent as an empty string and the save was refused, and
-  editing an IdP with a stored scope list read it back as JSON text and saved
-  it as one malformed scope. Lists are now sent as arrays and switches as
-  booleans, and settings the form does not show are sent back unchanged. A
-  Teams IdP edited and saved before this fix may hold such a malformed scope
-  (the old list wrapped in brackets as a single entry); it is not repaired
-  automatically — re-enter the scopes in the form and save.
-- A failed external sign-in to the console put the internal error text in the
-  address bar (and so in browser history and access logs), and the console
-  login page displayed whatever reason a link carried. The redirect now
-  carries only a fixed reason code, the cause is logged on the server, and the
-  page shows a known message or a generic one.
-
-- An expired Enterprise license kept every Enterprise feature unlocked until
-  the server was restarted: validity was decided once, when the license was
-  loaded. It is now checked against the clock on every request, on every
-  replica. **Upgrade note:** a license that expired more than 30 days ago and
-  has been running as Enterprise since reverts to Community Edition limits on
-  upgrade. Logins and existing data are unaffected.
-- Saving a license token that does not verify replaced the working license
-  with it: the instance dropped to Community Edition and the good token could
-  not be recovered. Such a token is now refused with the reason (not valid,
-  expired, or issued for a different installation) and the current license is
-  kept.
-- An external sign-in to the portal skipped the second factor that policy
-  requires when the user's factors could not be read. It now asks for it.
-  (Signing in to the console through an external IdP has no second-factor
-  step.)
-- An external sign-in waiting for a second factor or an account link could be
-  completed twice by two verifications at the same moment, opening two
-  sessions. Only the first now counts; the other must sign in again.
-- The address an external provider sends the browser back to, and the link that
-  continues such a sign-in (second factor, or linking to an existing account),
-  worked in any browser, so someone could sign in at the provider with their
-  own external account and have the owner of the matching account open the
-  result and approve it. Both now work only in the browser that started the
-  sign-in, on the portal and the console, and when attaching an external
-  account to one's own profile. This holds unless an attacker can set cookies
-  for the cookie domain, for example by controlling a sibling subdomain when a
-  cookie domain is configured. An external sign-in started on an alias host
-  name that the cookie does not cover fails the first time; trying again on the
-  canonical host works. Sign-ins under way at the moment of the
-  upgrade must be started again, and a sign-in that begins in one browser and
-  returns in another is refused.
-- An administrator could remove their own second factors, and replace their own
-  password without the current one, through the user administration page with
-  no re-authentication when the MFA policy did not cover them. On one's own
-  account these now ask for it, as the account page does (`403` / `40330`).
-- Deleting a passkey could answer with an error and leave no audit entry
-  although the passkey was gone, when the cleanup after it failed.
-- A TOTP code entered again right after setting up the authenticator was
-  reported as wrong, and counted towards the lockout, where a code confirms a
-  password change or new backup codes. It now says to wait for the next one.
-- Saving the MFA settings through the API without `passkey_rp_id` cleared it,
-  which stops every registered passkey working. The stored value is now kept;
-  an explicit empty string still clears it.
-- The portal re-authentication prompt kept a refused password or code in the
-  field, and the forced password-change screen showed every message twice.
-- Setting a first password on an account that has a second factor but no
-  password needed only a signed-in session. It now asks for the second factor.
-- The user cap allowed a new user whenever the user count could not be read.
-  It now refuses.
-- Restoring a deleted user was not counted against the user cap, so deleting
-  and restoring was a way past it.
-- The re-authentication prompts on the portal and the console now say what was
-  wrong (password, verification code or backup code) instead of one generic
-  sentence, and the password field has a show / hide button. An account whose
-  only factor is a passkey and that has no backup codes left is no longer
-  offered a backup-code field; if its passkey cannot be used there either, the
-  prompt says so. `GET /auth/step-up` on both surfaces reports this as
-  `backup_codes`.
-- Removing a second factor that does not exist, from the user administration
-  page's API or one's own security page, answered `500`. It now answers `404`
-  / `40401`, after the permission and re-authentication checks.
 - Restoring a deleted user whose username or phone number now belongs to another
   user answered `500`. It now says which one is taken (`409`), as for the e-mail
   address.
@@ -326,62 +473,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The server log no longer contains full e-mail addresses when a magic link or
   password-reset mail cannot be sent. It names the user id, or a masked address
   when no account was resolved.
-- A magic-link or SMS-code sign-in opened a session without asking for the
-  second factor the account holds, so a mailbox or a phone number was enough to
-  get past it. Both now ask for it, as a password sign-in does (TOTP, passkey or
-  backup code). An account without a second factor signs in as before. **API
-  note:** `POST /api/v1/portal-public/auth/sms/login` can now answer with
-  `mfa_required`, `mfa_methods` and `challenge` and no session cookie, to be
-  completed at `POST /api/v1/portal/auth/mfa/verify`.
-- One SMS sign-in code submitted several times at the same moment could open
-  several sessions. Only one submission now counts.
-- Changing one's own email or phone, both of which can be used to get back into
-  an account, needed only a signed-in session. It now asks to re-authenticate
-  (`403` / `40330`) with the second factor, or with the password on an account
-  without one, on the portal, on the console account page, and when
-  administrators edit themselves in user administration. Saving other profile
-  fields asks for nothing. An account with neither a second factor nor a
-  password must enrol a factor first. The audit entry now names only the fields
-  that changed. The profile forms send only the fields that were edited.
-- Signing in with a second factor counted as re-authentication, so for the
-  length of the step-up window after it a session left open or stolen could do
-  everything that asks for one. Only answering the prompt counts now, on the
-  portal and the console; it is still asked once per window
-  (`step_up_window_seconds`). A forced password change is the exception: it
-  takes the sign-in just made together with the current password. **Upgrade
-  note:** the first sensitive action after signing in now always asks,
-  including pairing the browser extension and form fill in Enterprise Edition.
-- A magic link or an SMS code signed in an account that was locked or disabled.
-  It is now refused like a password sign-in (`403` / `40304` or `40303`), and an
-  account locked or disabled while its second factor is awaited is refused too.
-  The link or code is used up either way.
-- Wrong current passwords on the change-password form were not limited, so an
-  open session could be used to guess the password past the lockout of the
-  re-authentication prompt. Both now share one limit (`429` / `42901`).
-- Administrators who changed their own email through user administration kept
-  the "verified" mark for the new address. It is now cleared.
-- Saving the display name or email on the console account page erased the
-  account's phone number. `PUT /profile` now keeps a phone or email the request
-  does not carry; an empty string still clears it.
-- With the MFA policy off (the default) or not covering the administrator, these
-  five console routes needed no re-authentication: adding a member to a role
-  (`POST /roles/:id/members`), removing one (`DELETE /roles/:id/members/:mid`),
-  setting a role's permissions (`PUT /roles/:id/permissions`), changing the MFA
-  settings (`PUT /settings/mfa`) and resetting a user's password
-  (`PUT /users/:id/password`). They now need it in every mode, with the second
-  factor, or with the password on an account without one; signing in does not
-  count. Other console routes follow the MFA policy as before. **Upgrade note:**
-  scripts that drive these five routes with a session cookie must complete
-  `POST /auth/step-up` first.
-- An administrator could lift the lockout on their own second factor, and
-  someone with only user-desk rights that of a more privileged account. Nobody
-  can now lift their own (`403`), and the usual limit on administering more
-  privileged accounts applies.
-- Unlocking an account did not apply the limit on administering more privileged
-  accounts: someone with only user-desk rights could unlock a super
-  administrator. It is now refused (`403`).
-- A backup code left over on an account that no longer has a second factor was
-  still accepted as one. It is now refused like a wrong code, and not used up.
 
 ### Added
 
@@ -405,112 +496,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   except that a native client may use any localhost or loopback address, on any
   port, whose path and query are those of a registered one. For now the list can
   be set only through the API (`PATCH /apps/:id/config`).
-- Passkeys (WebAuthn) as a second factor, in Community Edition and ungated.
-  Users add, rename and delete passkeys on the portal security page and the
-  console account page (up to ten each; a synced passkey is marked as such),
-  answer the sign-in MFA step and step-up prompts with one on the portal and
-  the console, and fall back to a backup code where a passkey cannot be used.
-  A passkey also answers the MFA step of a portal sign-in through an external
-  IdP, where a backup code can now be typed too, and confirms ownership when
-  an external identity is linked to an existing account. For linking, the
-  passkey must be one the browser can find by itself (as synced and platform
-  passkeys are): a security key that does not store passkeys cannot be used
-  there, so enter a TOTP code or ask an administrator. Where policy requires
-  a second factor, the enrolment screen offers a passkey next to TOTP. The
-  console account page no longer warns about a missing factor when the
-  account holds a passkey. Administrators see and
-  delete a user's passkeys on the user's MFA tab. A new optional "Passkey
-  relying party ID" under Settings → MFA widens the RP ID from the portal
-  host to a parent domain of it. Passkeys are bound to the RP ID: changing the
-  portal host, or changing or setting the RP ID, makes every registered
-  passkey stop working; the MFA and external-URL settings forms warn before
-  saving such a change, and a portal URL the stored RP ID no longer fits is
-  refused. The RP ID may not be a public suffix (`com`, `co.uk`, `github.io`).
-  On an account holding any second factor, enrolling another one and changing
-  the password need a fresh step-up with a factor (to change the password, a
-  TOTP account may still send its code). Regenerating backup codes needs a
-  valid TOTP code every time, or, on an account with only passkeys, a passkey
-  or backup-code verification made in the last 60 seconds. Removing TOTP keeps the backup
-  codes while a passkey remains, and the user list and dashboard count a
-  passkey as MFA. Adding a first factor asks an account with a password for it,
-  unless policy requires the factor and the user has just signed in, whether
-  with the password, through an external IdP, with a magic link or with an SMS
-  code; no other action accepts the sign-in as a confirmation.
-  Passwordless sign-in with a passkey is not available yet.
-- Generic OpenID Connect upstream login in Community Edition: any provider
-  that publishes OIDC discovery can be an external IdP of type `oidc`, with no
-  license. Its configuration is the issuer (https), client ID and client
-  secret, and optionally the scopes (`openid profile email` by default), the
-  claim used as the username (`preferred_username` by default), and whether to
-  accept an email address the provider has not marked verified (off by
-  default: such an address is not used). Sign-in uses the authorization code
-  flow with PKCE and a nonce; the ID token must be signed RS256 or ES256 by a
-  key from the provider's published key set. A linked account is tied to the
-  issuer as well as the provider's user id, so pointing an IdP at a different
-  issuer never signs its users into accounts linked through the old one.
-- The external IdP admin API reports, per connector type, whether it needs a
-  license (`GET /api/v1/console/external-idps/type-info`).
-- The console Identity Providers form has the generic OpenID Connect type:
-  issuer, client ID and secret, scopes, username claim, and the unverified-email
-  switch with a warning about what turning it on risks. The issuer is checked
-  for an https URL before saving, and a stored client secret is kept when the
-  field is left blank.
-- The connector type list in the console still lists types that need a
-  license, but without one shows them disabled and marked *Enterprise*. A
-  listed IdP whose type the running build has no connector for is labelled as
-  such and cannot be enabled or edited from the list; it can still be disabled
-  or deleted.
-- An in-console integration guide for signing in to MXID through a generic
-  OpenID Connect provider (`/admin/docs`, English and Chinese).
-- Licenses have a grace period after expiry: 30 days by default, during which
-  Enterprise features keep working. The console License page shows the days
-  left, warns from 30 days before expiry and again from 7, and counts down
-  through the grace period.
-- **Remove license** on the console License page returns the instance to
-  Community Edition. Before, the only way was to save an invalid token.
-- A license can name which vendor key signed it, so signing keys can be rotated
-  without invalidating licenses already issued, and can be marked as a trial.
 
 ### Changed
 
-- Licenses are verified with the current vendor key (key id `2026-12`) only.
-  **Upgrade note:** licenses signed with the old key are no longer accepted;
-  have them reissued before upgrading.
-- Second factors are harder to change from a session left open or stolen.
-  Disabling TOTP asks for re-authentication, as deleting a passkey does.
-  Adding a first factor (TOTP or a passkey) asks for the password unless the
-  session just gave it; accounts without a password are not asked. On the
-  enrolment screen that policy forces, the sign-in just made counts, whether by
-  password, external IdP, magic link or SMS code, so it asks only when that
-  sign-in is no longer recent. Adding any factor no longer counts as a
-  re-authentication. Once an account holds a factor, an earlier password
-  re-authentication no longer counts, and adding the first factor ends the
-  re-authentication window of the user's other sessions. Sessions open during
-  the upgrade verify their factor once more. An unfinished TOTP setup works
-  only in the session that started it and for 10 minutes, is never accepted
-  as a second factor, and is dropped when a passkey is registered; setups left
-  unfinished before the upgrade must be started again. Adding a first factor
-  deletes backup codes generated before the account had one. Backup
-  codes can only be generated while the account holds a second factor; the
-  console account page says so and disables the button. API clients get
-  `403` / `40330` (step up, then retry) for the first two and `403` / `40338`
-  for the last. The console re-authentication prompt now takes the password
-  of an account that has no second factor.
-- Community Edition no longer limits the number of users, and a lapsed
-  Enterprise license is no longer capped either. An Enterprise license issued
-  with `max_users` is still enforced while it is active.
-- The external identity provider framework (IdP configuration, upstream login,
-  account binding and linking) now ships in Community Edition, and the
-  console's Identity Providers page is available in every edition. The Lark
-  (Feishu) and Teams connectors remain Enterprise.
-- The external IdP license is checked per connector type: creating, or
-  enabling, a Lark (Feishu) or Teams IdP needs the `external_idp` feature;
-  generic OIDC does not. As before, an IdP set up under a license that has
-  lapsed keeps signing people in and can still be disabled or deleted.
-- The login pages no longer list external IdPs whose type the running build
-  has no connector for, such as Lark rows left by an Enterprise install when
-  Community Edition is running; they would only fail. The admin list still
-  shows them.
 - Dashboard figures will differ after the upgrade. Active users now include
   people who opened an app or were issued an OIDC token, not only those who
   signed in, and the week and month count whole days including today. "Last 7
@@ -538,6 +526,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   JOIN LATERAL jsonb_array_elements(r.expr->'conditions') AS c WHERE g.deleted_at
   IS NULL AND c->>'field' IN ('username', 'email')`; `eq` and `ne` are the ones
   affected.
+
+## [1.18.6] — 2026-12-24
+
+### Fixed
+
+- Signing out through CAS or SAML left the browser on a page of raw JSON when
+  the sign-out link carried no return address (`service` or `RelayState`), or
+  one the app does not have registered. It now opens the portal instead.
+  Registered return addresses are still followed as before.
+- E-mail addresses no longer depend on upper or lower case. An account stored
+  as `Alice@Example.com` never received a magic link or password-reset mail and
+  could not sign in as `alice@example.com`, while a second account could take the
+  same address in another case. Sign-in and mailed links now find the account in
+  any case and write to the address on file. Creating, editing or restoring a
+  user, changing one's own address and automatic account creation all treat a
+  case variant as taken. An address that several existing accounts share in
+  different cases now signs in to none of them and receives no links until only
+  one keeps it; signing in by username still works.
+
+## [1.18.5] — 2026-12-23
+
+### Security
+
+- Signing in through an external identity provider, with an SMS code or with an
+  emailed link now refuses disabled and locked accounts, as password sign-in
+  does. So does the second step of password sign-in, for an account disabled or
+  locked after its password was accepted.
+- Automatic account creation on external sign-in is now refused when the email
+  or phone the identity provider reports already belongs to a disabled or locked
+  account.
+
+## [1.18.4] — 2026-12-23
+
+### Security
+
+- CAS sign-in now enforces app access policies, as OIDC and SAML do, and so does
+  issuing CAS proxy tickets. **Upgrade note:** a CAS app with no access policy
+  is now denied to everyone — add a policy before upgrading.
+
+### Fixed
+
+- The portal app list left apps out when the catalogue held more than 100, and
+  its sidebar counts could disagree with it. Both now come from the same set:
+  every enabled app the user may open, up to the 1,000 newest.
+
+## [1.18.3] — 2026-12-23
+
+### Changed
+
+- The embedded license verification key was replaced. Licenses issued before
+  this release stop verifying on upgrade, and the installation falls back to
+  Community features until a newly issued license is activated.
+  **Upgrade first, then activate the new license:** in this release and
+  earlier, submitting a license that fails verification overwrites the stored
+  one, so a new license pasted before the upgrade removes the working one.
 
 ## [1.18.2] — 2026-12-18
 
@@ -2517,7 +2560,13 @@ Initial public preview. Two integrations verified end-to-end: **Grafana (OIDC)**
 - pnpm workspaces (`console` / `portal` / `shared`).
 - Tailwind v4 monorepo `@source` directive so shared package UI compiles into both SPAs.
 
-[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.18.2...HEAD
+[Unreleased]: https://github.com/imkerbos/mxid/compare/v1.19.0...HEAD
+[1.19.0]: https://github.com/imkerbos/mxid/compare/v1.18.7...v1.19.0
+[1.18.7]: https://github.com/imkerbos/mxid/compare/v1.18.6...v1.18.7
+[1.18.6]: https://github.com/imkerbos/mxid/compare/v1.18.5...v1.18.6
+[1.18.5]: https://github.com/imkerbos/mxid/compare/v1.18.4...v1.18.5
+[1.18.4]: https://github.com/imkerbos/mxid/compare/v1.18.3...v1.18.4
+[1.18.3]: https://github.com/imkerbos/mxid/compare/v1.18.2...v1.18.3
 [1.18.2]: https://github.com/imkerbos/mxid/compare/v1.18.1...v1.18.2
 [1.18.1]: https://github.com/imkerbos/mxid/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/imkerbos/mxid/compare/v1.17.1...v1.18.0

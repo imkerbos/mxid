@@ -33,7 +33,7 @@ MXID 是自托管、单租户的企业级 IAM 平台,面向商业级部署设计
 Keycloak / Auth0 / Okta / TopIAM。采用**开源核心(open core)**:社区版完整可用、
 AGPL 授权;企业版通过签名 license 解锁 Lark(飞书)与 Teams 登录接入、品牌定制等。
 
-> **v1.18.2** —— 最新稳定版。更新日志见 [releases](https://github.com/imkerbos/mxid/releases)。:tada:
+> **v1.19.0** —— 最新稳定版。更新日志见 [releases](https://github.com/imkerbos/mxid/releases)。:tada:
 
 <div align="center">
 

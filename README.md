@@ -35,7 +35,7 @@ TopIAM. It ships as **open core**: a fully usable Community Edition under AGPL,
 plus an Enterprise Edition that unlocks the Lark (Feishu) and Teams login
 connectors, white-label branding and more via a signed license.
 
-> **v1.18.2** — latest stable release. See the [releases](https://github.com/imkerbos/mxid/releases) for the changelog. :tada:
+> **v1.19.0** — latest stable release. See the [releases](https://github.com/imkerbos/mxid/releases) for the changelog. :tada:
 
 <div align="center">
 
