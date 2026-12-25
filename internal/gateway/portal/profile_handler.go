@@ -10,14 +10,13 @@ import (
 
 // UpdateProfileRequest is the request body for profile update.
 //
-// Email is intentionally writable here even though verification is not yet
-// implemented — setting it must precede sending a verification mail later.
-// Email becomes `verified=false` on change (to be enforced once the
-// verification flow ships). For now we just persist what the user enters.
+// A phone or email that is absent is kept; an empty string clears it. The
+// console form does not send the phone: read as "", every display-name edit
+// there would be a phone change. Changing the email marks it unverified.
 type UpdateProfileRequest struct {
-	DisplayName string `json:"display_name"`
-	Phone       string `json:"phone"`
-	Email       string `json:"email"`
+	DisplayName string  `json:"display_name"`
+	Phone       *string `json:"phone"`
+	Email       *string `json:"email"`
 }
 
 // UpdateAvatarRequest is the request body for avatar update. Avatar is an inline
@@ -32,7 +31,14 @@ type UpdateAvatarRequest struct {
 type ProfileHandler struct {
 	userQuerier UserQuerier
 	bus         *event.Bus
+	// stepUpFresh is this surface's self-service step-up check. nil refuses a
+	// change of email or phone.
+	stepUpFresh func(*gin.Context) bool
 }
+
+// SetStepUpFresh injects the step-up check asked before an email or phone
+// change.
+func (h *ProfileHandler) SetStepUpFresh(fn func(*gin.Context) bool) { h.stepUpFresh = fn }
 
 // NewProfileHandler builds a profile handler. Used by cmd/server/main.go
 // to mount /profile on both portal and console route groups.
@@ -111,12 +117,42 @@ func (h *ProfileHandler) updateProfile(c *gin.Context) {
 		return
 	}
 
-	if err := h.userQuerier.UpdateProfile(c.Request.Context(), userID, req.DisplayName, req.Phone, req.Email); err != nil {
+	cur, err := h.userQuerier.GetByID(c.Request.Context(), userID)
+	if err != nil {
+		response.InternalError(c, "failed to get profile", err)
+		return
+	}
+	phone, email := cur.Phone, cur.Email
+	if req.Phone != nil {
+		phone = *req.Phone
+	}
+	if req.Email != nil {
+		email = *req.Email
+	}
+	// Compared exactly as UpdateProfile stores them: neither side normalises.
+	changed := make([]string, 0, 3)
+	if req.DisplayName != "" && req.DisplayName != cur.DisplayName {
+		changed = append(changed, "display_name")
+	}
+	contact := false
+	if phone != cur.Phone {
+		changed, contact = append(changed, "phone"), true
+	}
+	if email != cur.Email {
+		changed, contact = append(changed, "email"), true
+	}
+	// Both are ways into the account (password reset, magic link, SMS code), so
+	// a stolen session must not be able to point them at itself.
+	if contact && !authn.RequireFreshStepUp(c, h.stepUpFresh) {
+		return
+	}
+
+	if err := h.userQuerier.UpdateProfile(c.Request.Context(), userID, req.DisplayName, phone, email); err != nil {
 		response.MapError(c, err)
 		return
 	}
 
-	h.publish(c, []string{"display_name", "phone", "email"})
+	h.publish(c, changed)
 	response.OK(c, nil)
 }
 

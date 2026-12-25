@@ -13,6 +13,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"github.com/imkerbos/mxid/internal/domain/authn"
 	"github.com/imkerbos/mxid/pkg/session"
 )
 
@@ -48,6 +49,11 @@ func (s *lastLoginSpy) UpdateLastLogin(_ context.Context, id int64, ip string) e
 	return nil
 }
 
+// noFactor answers for an account without a second factor.
+func noFactor(context.Context, string, *authn.AuthRequest, *authn.AuthResult) (*authn.LoginResponse, error) {
+	return nil, nil
+}
+
 func newSessionMgr(t *testing.T) (*session.Manager, *miniredis.Miniredis) {
 	t.Helper()
 	mr := miniredis.RunT(t)
@@ -70,6 +76,7 @@ func TestSMSLogin_StampsLastLogin(t *testing.T) {
 		Redis:      rdb,
 		Users:      spy,
 		SessionMgr: mgr,
+		SecondStep: noFactor,
 		DefaultTID: 1,
 		Logger:     zap.NewNop(),
 	})
@@ -124,6 +131,7 @@ func TestMagicLinkCallback_StampsLastLogin(t *testing.T) {
 		Redis:      rdb,
 		Users:      spy,
 		SessionMgr: mgr,
+		SecondStep: noFactor,
 		DefaultTID: 1,
 		PortalURL:  "http://portal.test",
 		Logger:     zap.NewNop(),
@@ -152,4 +160,31 @@ func TestMagicLinkCallback_StampsLastLogin(t *testing.T) {
 		t.Fatalf("UpdateLastLogin userID: want %d, got %d", uid, spy.calledUser)
 	}
 	wantLoginProof(t, mgr, uid, session.StepUpProofLoginMagicLink)
+}
+
+// Without the second-factor check wired, neither login may pass for "no factor".
+func TestPasswordlessLogin_UnwiredSecondStepRefuses(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+	mgr, mr := newSessionMgr(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	r := gin.New()
+	RegisterSMSOTPRoutes(r.Group(""), NewSMSOTPHandler(SMSOTPHandlerOpts{
+		Redis: rdb, Users: &lastLoginSpy{}, SessionMgr: mgr, DefaultTID: 1, Logger: zap.NewNop(),
+	}))
+	RegisterMagicLinkRoutes(r.Group(""), NewMagicLinkHandler(MagicLinkHandlerOpts{
+		Redis: rdb, Users: &lastLoginSpy{}, SessionMgr: mgr, DefaultTID: 1, Logger: zap.NewNop(),
+	}))
+	rdb.Set(ctx, smsOTPKeyPrefix+"1380", "42:123456", time.Minute)
+	rdb.Set(ctx, magicLinkKeyPrefix+"tok", "42:1", time.Minute)
+	link := httptest.NewRecorder()
+	r.ServeHTTP(link, httptest.NewRequest(http.MethodGet, "/auth/magic-link/callback?token=tok", nil))
+	for name, w := range map[string]*httptest.ResponseRecorder{"sms": postSMSLogin(r, "1380", "123456"), "magic link": link} {
+		if w.Code != http.StatusInternalServerError || len(w.Result().Cookies()) != 0 {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	if ss, err := mgr.ListByUser(ctx, session.NamespacePortal, 42); err != nil || len(ss) != 0 {
+		t.Fatalf("%d sessions, %v", len(ss), err)
+	}
 }

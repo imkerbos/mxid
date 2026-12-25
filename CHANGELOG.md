@@ -288,6 +288,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The server log no longer contains full e-mail addresses when a magic link or
   password-reset mail cannot be sent. It names the user id, or a masked address
   when no account was resolved.
+- A magic-link or SMS-code sign-in opened a session without asking for the
+  second factor the account holds, so a mailbox or a phone number was enough to
+  get past it. Both now ask for it, as a password sign-in does (TOTP, passkey or
+  backup code). An account without a second factor signs in as before. **API
+  note:** `POST /api/v1/portal-public/auth/sms/login` can now answer with
+  `mfa_required`, `mfa_methods` and `challenge` and no session cookie, to be
+  completed at `POST /api/v1/portal/auth/mfa/verify`.
+- One SMS sign-in code submitted several times at the same moment could open
+  several sessions. Only one submission now counts.
+- Changing one's own email or phone, both of which can be used to get back into
+  an account, needed only a signed-in session. It now asks to re-authenticate
+  (`403` / `40330`) with the second factor, or with the password on an account
+  without one, on the portal, on the console account page, and when
+  administrators edit themselves in user administration. Saving other profile
+  fields asks for nothing. An account with neither a second factor nor a
+  password must enrol a factor first. The audit entry now names only the fields
+  that changed. The profile forms send only the fields that were edited.
+- Signing in with a second factor counted as re-authentication, so for the
+  length of the step-up window after it a session left open or stolen could do
+  everything that asks for one. Only answering the prompt counts now, on the
+  portal and the console; it is still asked once per window
+  (`step_up_window_seconds`). A forced password change is the exception: it
+  takes the sign-in just made together with the current password. **Upgrade
+  note:** the first sensitive action after signing in now always asks,
+  including pairing the browser extension and form fill in Enterprise Edition.
+- A magic link or an SMS code signed in an account that was locked or disabled.
+  It is now refused like a password sign-in (`403` / `40304` or `40303`), and an
+  account locked or disabled while its second factor is awaited is refused too.
+  The link or code is used up either way.
+- Wrong current passwords on the change-password form were not limited, so an
+  open session could be used to guess the password past the lockout of the
+  re-authentication prompt. Both now share one limit (`429` / `42901`).
+- Administrators who changed their own email through user administration kept
+  the "verified" mark for the new address. It is now cleared.
+- Saving the display name or email on the console account page erased the
+  account's phone number. `PUT /profile` now keeps a phone or email the request
+  does not carry; an empty string still clears it.
+- With the MFA policy off (the default) or not covering the administrator, these
+  five console routes needed no re-authentication: adding a member to a role
+  (`POST /roles/:id/members`), removing one (`DELETE /roles/:id/members/:mid`),
+  setting a role's permissions (`PUT /roles/:id/permissions`), changing the MFA
+  settings (`PUT /settings/mfa`) and resetting a user's password
+  (`PUT /users/:id/password`). They now need it in every mode, with the second
+  factor, or with the password on an account without one; signing in does not
+  count. Other console routes follow the MFA policy as before. **Upgrade note:**
+  scripts that drive these five routes with a session cookie must complete
+  `POST /auth/step-up` first.
+- An administrator could lift the lockout on their own second factor, and
+  someone with only user-desk rights that of a more privileged account. Nobody
+  can now lift their own (`403`), and the usual limit on administering more
+  privileged accounts applies.
+- Unlocking an account did not apply the limit on administering more privileged
+  accounts: someone with only user-desk rights could unlock a super
+  administrator. It is now refused (`403`).
+- A backup code left over on an account that no longer has a second factor was
+  still accepted as one. It is now refused like a wrong code, and not used up.
 
 ### Added
 

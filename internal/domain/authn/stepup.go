@@ -43,15 +43,36 @@ var highRiskWriteSuffixes = []string{
 	"/restore",
 }
 
+// alwaysStepUpRoutes are the console writes gated whatever the MFA mode says:
+// each hands out administrative power, or takes an account or the gate itself.
+// With the mode off (the default) nothing else stands between a stolen console
+// session and these. Exact method + route template, unlike the suffixes above:
+// "/members" and "/permissions" end other, ordinary routes too. Keep it short.
+var alwaysStepUpRoutes = map[string]struct{}{
+	http.MethodPost + " " + consolePathPrefix + "roles/:id/members":        {},
+	http.MethodDelete + " " + consolePathPrefix + "roles/:id/members/:mid": {},
+	http.MethodPut + " " + consolePathPrefix + "roles/:id/permissions":     {},
+	http.MethodPut + " " + consolePathPrefix + "settings/mfa":              {},
+	http.MethodPut + " " + consolePathPrefix + "users/:id/password":        {},
+}
+
+// AlwaysNeedsStepUp reports whether a console route is gated even for a caller
+// the MFA mode does not cover.
+func AlwaysNeedsStepUp(method, fullPath string) bool {
+	_, ok := alwaysStepUpRoutes[method+" "+fullPath]
+	return ok
+}
+
 // IsHighRiskConsole reports whether a console request should be gated by
 // step-up MFA. Rule: every console DELETE is high-risk (it destroys an asset —
 // app, user, org, group, role binding, session, cert, membership), plus a
-// curated set of security-critical writes. Non-console routes are never gated.
+// curated set of security-critical writes, plus every alwaysStepUpRoutes entry.
+// Non-console routes are never gated.
 func IsHighRiskConsole(method, fullPath string) bool {
 	if !strings.HasPrefix(fullPath, consolePathPrefix) {
 		return false
 	}
-	if method == http.MethodDelete {
+	if method == http.MethodDelete || AlwaysNeedsStepUp(method, fullPath) {
 		return true
 	}
 	for _, suf := range highRiskWriteSuffixes {
@@ -75,6 +96,11 @@ type StepUpDeps struct {
 	IsAdmin func(ctx context.Context, tenantID, userID int64) bool
 	// HasMFA reports whether the user has an MFA factor enrolled.
 	HasMFA func(ctx context.Context, userID int64) (bool, error)
+	// AlwaysFresh is the freshness check for alwaysStepUpRoutes: the console's
+	// self-service one, so an account without a factor can answer with its
+	// password and a zero window falls back to the self-service default instead
+	// of never being satisfied. nil refuses those routes.
+	AlwaysFresh func(c *gin.Context) bool
 	// Audit records the decision (optional). allowed=false means a challenge
 	// or enrollment was demanded; reason is a short machine tag.
 	Audit func(c *gin.Context, userID, tenantID int64, allowed bool, reason string)
@@ -95,7 +121,9 @@ func modeApplies(ctx context.Context, d StepUpDeps, mode string, tenantID, userI
 // StepUpMiddleware enforces step-up MFA on high-risk console operations.
 //
 // Decision table (only reached for high-risk routes):
-//   - MFA mode off / not applicable to this user → allow (audit fallback).
+//   - MFA mode off / not applicable to this user → allow (audit fallback),
+//     unless the route is in alwaysStepUpRoutes: then a fresh step-up with
+//     whatever the account can answer, else 403 step_up_required.
 //   - applicable but user has no MFA enrolled     → 403 mfa_enroll_required.
 //   - applicable, MFA fresh within window         → allow.
 //   - applicable, MFA stale/never                 → 403 step_up_required.
@@ -113,7 +141,9 @@ func StepUpMiddleware(d StepUpDeps) gin.HandlerFunc {
 
 		mode, window := d.Policy(ctx, tenantID)
 
-		if !modeApplies(ctx, d, mode, tenantID, userID) {
+		applies := modeApplies(ctx, d, mode, tenantID, userID)
+		always := AlwaysNeedsStepUp(c.Request.Method, c.FullPath())
+		if !applies && !always {
 			// MFA not enforced for this actor — audit covers the high-risk op.
 			audit(d, c, userID, tenantID, true, "mfa_not_enforced")
 			c.Next()
@@ -126,15 +156,22 @@ func StepUpMiddleware(d StepUpDeps) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if !enrolled {
+		if applies && !enrolled {
 			audit(d, c, userID, tenantID, false, "enroll_required")
 			response.Forbidden(c, CodeMFAEnrollRequired, "mfa enrollment required for this operation")
 			c.Abort()
 			return
 		}
 
-		sess, _ := d.SessionMgr.Get(ctx, sessionNamespace(c), sessionID)
-		if sess != nil && sess.StepUpFresh(time.Now(), window, enrolled) {
+		// An unwired AlwaysFresh, or a request without a session, is not fresh.
+		var fresh bool
+		if always {
+			fresh = d.AlwaysFresh != nil && d.AlwaysFresh(c)
+		} else {
+			sess, _ := d.SessionMgr.Get(ctx, sessionNamespace(c), sessionID)
+			fresh = sess != nil && sess.StepUpFresh(time.Now(), window, enrolled)
+		}
+		if fresh {
 			audit(d, c, userID, tenantID, true, "step_up_fresh")
 			c.Next()
 			return

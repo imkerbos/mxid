@@ -500,10 +500,10 @@ const (
 // tell the user their passkey is still there. It shares no transaction with the
 // row (the hook writes through another domain's repository), so it retries once
 // and outlives a client that hung up. What it leaves behind is backup codes on
-// an account with no factor. Those codes still work: Engine.VerifyStepUp
-// does not ask whether a factor is held, so one of them proves the account when
-// an external identity is linked to it. They last until used, or until the next
-// first factor is enrolled, which deletes them. Hence the error log.
+// an account with no factor. Those codes prove nothing: the engine refuses a
+// backup code while no factor is held (Engine.consumeBackupCode). They last
+// until the next first factor is enrolled, which deletes them; should that ever
+// fail to, they would count again. Hence the error log.
 func (s *Service) cleanUpAfterDelete(ctx context.Context, userID int64) {
 	if s.afterLastRemoved == nil {
 		return

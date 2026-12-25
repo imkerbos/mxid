@@ -22,6 +22,7 @@ func TestStepUpFresh_PasswordProofIsVoidOnceAFactorExists(t *testing.T) {
 		{StepUpProofLoginFederated, false, false},
 		{StepUpProofLoginMagicLink, false, false},
 		{StepUpProofLoginSMS, false, false},
+		{StepUpProofLoginFactor, false, false},
 		{"a-later-version's-proof", false, false},
 	} {
 		s := &Session{MFAVerifiedAt: &at, StepUpProof: tc.proof}
@@ -129,16 +130,24 @@ func TestLoginProofFresh(t *testing.T) {
 		StepUpProofLoginPassword: true, StepUpProofLoginFederated: true,
 		StepUpProofLoginMagicLink: true, StepUpProofLoginSMS: true,
 		StepUpProofPassword: false, StepUpProofFactor: false, "": false, "login_unknown": false,
+		StepUpProofLoginFactor: false,
 	} {
 		s := &Session{MFAVerifiedAt: &at, StepUpProof: proof}
 		if got := s.LoginProofFresh(at, time.Minute); got != login {
 			t.Errorf("%q: login proof fresh = %v", proof, got)
 		}
+		if got := s.AnyLoginProofFresh(at, time.Minute); got != (login || proof == StepUpProofLoginFactor) {
+			t.Errorf("%q: any login proof fresh = %v", proof, got)
+		}
+		if s.AnyLoginProofFresh(at.Add(time.Minute), time.Minute) || s.AnyLoginProofFresh(at, 0) {
+			t.Errorf("%q: any login proof fresh outside its window", proof)
+		}
 		if s.LoginProofFresh(at.Add(time.Minute), time.Minute) || s.LoginProofFresh(at, 0) {
 			t.Errorf("%q: fresh outside its window", proof)
 		}
 	}
-	if (&Session{StepUpProof: StepUpProofLoginPassword}).LoginProofFresh(at, time.Minute) {
+	if (&Session{StepUpProof: StepUpProofLoginPassword}).LoginProofFresh(at, time.Minute) ||
+		(&Session{StepUpProof: StepUpProofLoginFactor}).AnyLoginProofFresh(at, time.Minute) {
 		t.Error("fresh without a stamp")
 	}
 }

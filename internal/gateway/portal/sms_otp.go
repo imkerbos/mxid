@@ -7,8 +7,10 @@
 //	       configured SMS provider. Always returns 200 (no enumeration).
 //
 //	POST /api/v1/portal-public/auth/sms/login  {phone, code, tenant?}
-//	     → consume the code, create a portal session, return the user
-//	       payload + set the session cookie.
+//	     → consume the code, then either create a portal session, set the
+//	       session cookie and return the user payload, or, when the account
+//	       holds a second factor, return an MFA challenge and no session. A
+//	       locked or disabled account gets neither (403).
 //
 // Gated by LoginMethods.SMSOTP. Disabled → 403 on /send.
 package portal
@@ -20,6 +22,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -72,7 +75,8 @@ type SMSOTPHandler struct {
 	// keeps a still-valid code alive on a typo (so the user isn't forced to
 	// resend), which without a cap leaves the 6-digit space brute-forceable
 	// within the 5-min TTL. The limiter closes that hole; nil = no cap.
-	limiter *ratelimit.Limiter
+	limiter    *ratelimit.Limiter
+	secondStep SecondStepFunc
 }
 
 // SMSOTPHandlerOpts groups the dependency soup.
@@ -92,6 +96,8 @@ type SMSOTPHandlerOpts struct {
 	// Limiter is the per-phone brute-force cap on /auth/sms/login. nil
 	// disables the cap (legacy behaviour).
 	Limiter *ratelimit.Limiter
+	// SecondStep asks for the account's second factor. nil refuses the login.
+	SecondStep SecondStepFunc
 }
 
 func NewSMSOTPHandler(o SMSOTPHandlerOpts) *SMSOTPHandler {
@@ -108,6 +114,7 @@ func NewSMSOTPHandler(o SMSOTPHandlerOpts) *SMSOTPHandler {
 		cookieSec:   o.CookieSecure,
 		devFallback: o.DevFallback,
 		limiter:     o.Limiter,
+		secondStep:  o.SecondStep,
 	}
 }
 
@@ -278,6 +285,16 @@ func (h *SMSOTPHandler) login(c *gin.Context) {
 		response.InternalError(c, "failed to read user", err)
 		return
 	}
+	challenge, err := h.secondStep.challenge(c, tenantID, "sms_otp", user)
+	if err != nil {
+		// The code stays spent, like a magic link's token (see its callback).
+		authn.WriteAuthError(c, err)
+		return
+	}
+	if challenge != nil {
+		response.OK(c, challenge)
+		return
+	}
 
 	ip := c.ClientIP()
 	ua := c.Request.UserAgent()
@@ -309,34 +326,35 @@ func (h *SMSOTPHandler) login(c *gin.Context) {
 	})
 }
 
-// consumeCode reads + atomically clears the (userID, expectedCode) bound
-// to the phone. Compares constant-time (string compare here is acceptable
-// because the OTP is 6 random digits — a timing attack on each digit
-// wouldn't help an attacker within 5 minutes).
+// consumeSMSCodeScript deletes the code bound to a phone only when the
+// submitted one matches, and returns the user it was issued to. In one script
+// because two requests carrying the same code could otherwise both read it
+// before either deleted it, and each would get a session; it also keeps the
+// comparison out of Go, where a plain one is not constant-time.
+var consumeSMSCodeScript = redis.NewScript(`
+local v = redis.call('GET', KEYS[1])
+if not v then return false end
+local i = string.find(v, ':', 1, true)
+if not i or string.sub(v, i + 1) ~= ARGV[1] then return false end
+redis.call('DEL', KEYS[1])
+return string.sub(v, 1, i - 1)
+`)
+
+// consumeCode spends the code bound to the phone and returns its user. A wrong
+// code leaves the stored one alive, or a single typo would force a resend; the
+// per-phone limiter bounds the guessing.
 func (h *SMSOTPHandler) consumeCode(ctx context.Context, phone, code string) (int64, error) {
-	key := smsOTPKeyPrefix + phone
-	val, err := h.rdb.Get(ctx, key).Result()
+	val, err := consumeSMSCodeScript.Run(ctx, h.rdb, []string{smsOTPKeyPrefix + phone}, code).Text()
+	if errors.Is(err, redis.Nil) {
+		return 0, errSMSCodeInvalid
+	}
 	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			return 0, errSMSCodeInvalid
-		}
-		return 0, fmt.Errorf("read code: %w", err)
+		return 0, fmt.Errorf("consume code: %w", err)
 	}
-	parts := strings.SplitN(val, ":", 2)
-	if len(parts) != 2 {
+	userID, err := strconv.ParseInt(val, 10, 64)
+	if err != nil {
 		return 0, errSMSCodeInvalid
 	}
-	var userID int64
-	if _, err := fmt.Sscanf(parts[0], "%d", &userID); err != nil {
-		return 0, errSMSCodeInvalid
-	}
-	if parts[1] != code {
-		// Wrong code — DO NOT delete; let the 5-min TTL handle the lockout.
-		// Otherwise one fat-fingered keystroke would force a resend.
-		return 0, errSMSCodeInvalid
-	}
-	// Correct — clear so it can't be reused.
-	_ = h.rdb.Del(ctx, key).Err()
 	return userID, nil
 }
 

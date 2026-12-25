@@ -16,6 +16,11 @@ export interface SMSLoginResponse {
   user_id: string
   username: string
   display_name: string
+  // Set when the account holds a second factor: no session was issued, and the
+  // challenge is answered like a password login's.
+  mfa_required?: boolean
+  mfa_methods?: string[]
+  challenge?: string
 }
 
 const root = axios.create({ baseURL: '/' })

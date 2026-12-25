@@ -56,9 +56,10 @@ func TestNoUnguardedOutboundHTTP(t *testing.T) {
 			return err
 		}
 		if info.IsDir() {
-			// Skip vendored deps and VCS metadata.
+			// Not this module's Go source. Dot directories may hold other checkouts,
+			// whose paths never match allowedFiles; the root itself is never skipped.
 			base := info.Name()
-			if base == "vendor" || base == ".git" || base == "node_modules" || base == "web" {
+			if base == "vendor" || base == "node_modules" || base == "web" || (path != root && strings.HasPrefix(base, ".")) {
 				return filepath.SkipDir
 			}
 			return nil

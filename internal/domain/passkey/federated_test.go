@@ -42,7 +42,11 @@ var fedBrowserHash = func() string {
 
 // fedTOTP is the TOTP side of the engine: users in enrolled hold one and
 // answer it with goodTOTP.
-type fedTOTP struct{ enrolled map[int64]bool }
+type fedTOTP struct {
+	enrolled map[int64]bool
+	// backups are the unspent backup codes, by user.
+	backups map[int64]string
+}
 
 func (s fedTOTP) HasVerifiedTOTP(_ context.Context, id int64) (bool, error) {
 	return s.enrolled[id], nil
@@ -53,8 +57,12 @@ func (s fedTOTP) VerifyTOTP(_ context.Context, id int64, code string) error {
 	}
 	return errors.New("bad code")
 }
-func (s fedTOTP) ConsumeBackupCode(context.Context, int64, string) error {
-	return errors.New("no such code")
+func (s fedTOTP) ConsumeBackupCode(_ context.Context, id int64, code string) error {
+	if s.backups[id] == "" || s.backups[id] != code {
+		return errors.New("no such code")
+	}
+	delete(s.backups, id)
+	return nil
 }
 
 type fedEnv struct {
@@ -72,10 +80,18 @@ type fedEnv struct {
 func newFedEnv(t *testing.T, withPasskeys bool) *fedEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	env := &fedEnv{fixture: newFixture(t), totp: fedTOTP{enrolled: map[int64]bool{}}}
+	env := &fedEnv{fixture: newFixture(t), totp: fedTOTP{enrolled: map[int64]bool{}, backups: map[int64]string{}}}
 	env.mgr = session.NewManager(env.rdb, 30*time.Minute, 12*time.Hour)
 	bus := event.NewBus(nil)
-	env.eng = authn.NewEngine(env.mgr, bus, nil, nil, nil, env.rdb)
+	// The engine reads the account's status before it completes a login.
+	users := authn.BuildUserQuerier(
+		func(_ context.Context, id int64) (*authn.UserInfo, error) {
+			return &authn.UserInfo{ID: id, Status: 1}, nil
+		},
+		func(context.Context, int64, string) error { return nil },
+		func(context.Context, int64, int) error { return nil },
+	)
+	env.eng = authn.NewEngine(env.mgr, bus, nil, nil, users, env.rdb)
 	env.eng.SetMFAVerifier(env.totp)
 	env.eng.SetPasskeyVerifier(env.svc.AuthnVerifier())
 	env.ext = externalidp.NewService(nil, nil, env.rdb, externalidp.NewRegistry(), bus, nil)
@@ -226,8 +242,8 @@ func TestFederatedMFAPasskeyOnlyCompletes(t *testing.T) {
 		t.Fatalf("finish: %d %s", w.Code, w.Body.String())
 	}
 	ss := env.sessions(userA)
-	if len(ss) != 1 || !ss[0].StepUpFresh(time.Now(), time.Minute, true) {
-		t.Fatalf("sessions = %+v, want one that is step-up fresh like after TOTP", ss)
+	if len(ss) != 1 || ss[0].StepUpProof != session.StepUpProofLoginFactor || ss[0].StepUpFresh(time.Now(), time.Minute, true) {
+		t.Fatalf("sessions = %+v, want one with a login proof and no step-up window, like after TOTP", ss)
 	}
 	if len(w.Result().Cookies()) == 0 {
 		t.Fatal("no session cookie")
@@ -238,6 +254,29 @@ func TestFederatedMFAPasskeyOnlyCompletes(t *testing.T) {
 	wantRefusal(t, "begin on a spent token",
 		do(env.r, http.MethodPost, extBase+"/mfa/webauthn/begin", map[string]string{"token": tok}),
 		http.StatusBadRequest, errcode.NumInputRejected)
+}
+
+// A leftover backup code on an account without a factor completes neither
+// parked step and stays unspent; with a factor it does what it is for.
+func TestFederatedBackupCodeNeedsAFactor(t *testing.T) {
+	const backup = "ABCD-EFGH"
+	for _, step := range []string{"mfa", "link"} {
+		env := newFedEnv(t, true)
+		env.totp.backups[userA] = backup
+		park := env.parkMFA
+		if step == "link" {
+			park = env.parkLink
+		}
+		wrong := env.code(step, park(userA), "ZZZZ-ZZZZ")
+		wantRefusal(t, step+" without a factor", env.code(step, park(userA), backup), wrong.Code, decode(t, wrong).Code)
+		if env.totp.backups[userA] == "" || len(env.binds) != 0 || len(env.sessions(userA)) != 0 {
+			t.Fatalf("%s: code spent, identity bound or session minted on a refusal", step)
+		}
+		env.totp.enrolled[userA] = true
+		if w := env.code(step, park(userA), backup); w.Code != http.StatusOK || env.totp.backups[userA] != "" {
+			t.Fatalf("%s with a factor: %d %s", step, w.Code, w.Body.String())
+		}
+	}
 }
 
 // What the step can be answered with follows the account and the surface, as

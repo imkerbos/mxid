@@ -23,6 +23,7 @@ import (
 	"github.com/pquerna/otp/totp"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
 	"github.com/imkerbos/mxid/internal/bootstrap"
@@ -60,6 +61,11 @@ type selfEnv struct {
 	// mfaRequired is the mandatory-MFA policy; policyErr fails its lookup.
 	mfaRequired bool
 	policyErr   error
+	// pwdOwedErr fails the lookup of the forced-password-change debt.
+	pwdOwedErr error
+	// statusErr fails the engine's lookup of the account's status.
+	statusErr   error
+	consoleSelf *lateGate
 }
 
 func newSelfEnv(t *testing.T) *selfEnv {
@@ -76,10 +82,12 @@ func newSelfEnv(t *testing.T) *selfEnv {
 	if err := db.Exec("CREATE UNIQUE INDEX uk_user_mfa ON mxid_user_mfa (user_id, type)").Error; err != nil {
 		t.Fatal(err)
 	}
-	hash, err := crypto.HashPassword(selfPassword)
+	// The cheapest cost: these tests check the password many times over.
+	hashed, err := bcrypt.GenerateFromPassword([]byte(selfPassword), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
 	}
+	hash := string(hashed)
 	now := time.Now()
 	if err := db.Create(&user.User{ID: selfUser, TenantID: selfTenant, Username: "alice", PasswordHash: hash, Status: 1, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatal(err)
@@ -122,6 +130,9 @@ func newSelfEnv(t *testing.T) *selfEnv {
 		),
 		authn.BuildUserQuerier(
 			func(ctx context.Context, id int64) (*authn.UserInfo, error) {
+				if e.statusErr != nil {
+					return nil, e.statusErr
+				}
 				u, err := e.users.Repo.GetByID(ctx, id)
 				if err != nil {
 					return nil, err
@@ -139,8 +150,20 @@ func newSelfEnv(t *testing.T) *selfEnv {
 		has, err := e.engine.HasMFA(ctx, uid)
 		return e.mfaRequired && err == nil && !has
 	})
+	settingSvc := setting.NewService(setting.NewRepositoryWithIDGen(db, ids), mk)
+	pwdOwed := func(ctx context.Context, uid int64) (bool, error) {
+		if e.pwdOwedErr != nil {
+			return false, e.pwdOwedErr
+		}
+		return pwdChangeOwed(ctx, &e.users.Repo, settingSvc, uid, a.Logger)
+	}
+	e.mgr.SetPwdChangeDecider(func(ctx context.Context, _, uid int64) bool {
+		owed, err := pwdOwed(ctx, uid)
+		return err != nil || owed
+	})
 	for ns, g := range map[string]*gin.RouterGroup{session.NamespacePortal: a.PortalGroup, session.NamespaceConsole: a.ConsoleGroup} {
 		g.Use(authn.AuthMiddleware(e.mgr, ns))
+		g.Use(authn.PwdGateMiddleware(authn.PwdGateDeps{Namespace: ns, SessionMgr: e.mgr, MustChange: pwdOwed}))
 		g.Use(authn.EnrollGateMiddleware(authn.EnrollGateDeps{Namespace: ns, SessionMgr: e.mgr, HasMFA: e.engine.HasMFA}))
 		g.GET("/probe", func(c *gin.Context) { c.Status(http.StatusOK) })
 	}
@@ -160,9 +183,9 @@ func newSelfEnv(t *testing.T) *selfEnv {
 				return p, e.policyErr
 			},
 			func(context.Context, int64, int64) (int, error) { return 0, nil }),
+		PwdChangeOwed: pwdOwed,
 	})
 	e.gates = gates
-	settingSvc := setting.NewService(setting.NewRepositoryWithIDGen(db, ids), mk)
 	wirePasskeys(a, settingSvc, &settings.Handler{}, e.users, e.engine, sessQ.ClearStepUpOfOthers, gates)
 	return e
 }
@@ -625,20 +648,29 @@ func (allPerms) EffectiveBindingsForUser(context.Context, int64, int64) ([]authz
 	return []authz.EffectiveBinding{{RoleID: 1, Permissions: map[string]struct{}{"*": {}}, Source: "direct", ScopeType: authz.ScopeGlobal}}, nil
 }
 
-// mountAdminUsers mounts the admin per-user routes behind the console's
-// step-up middleware in the given MFA mode, with the handlers as wired.
+// mountAdminUsers mounts the admin per-user routes and both /profile surfaces
+// behind the console's step-up middleware in the given MFA mode, with the
+// handlers and the gates as wired. The sign-in routes stay where they were.
 func (e *selfEnv) mountAdminUsers(mode string) {
+	auth := e.r
 	e.a.Router = gin.New()
+	// Whatever is not mounted here (/auth/*, /security) the first router serves.
+	e.a.Router.NoRoute(func(c *gin.Context) { c.Status(http.StatusOK); auth.ServeHTTP(c.Writer, c.Request) })
 	g := e.a.Router.Group("/api/v1/console")
 	g.Use(authn.AuthMiddleware(e.mgr, session.NamespaceConsole))
 	g.Use(func(c *gin.Context) { c.Set(authz.CtxAuthzKey, authz.NewService(allPerms{}, nil)) })
-	g.Use(authn.StepUpMiddleware(authn.StepUpDeps{
+	e.a.ConsoleGroup = g
+	e.a.PortalGroup = e.a.Router.Group("/api/v1/portal", authn.AuthMiddleware(e.mgr, session.NamespacePortal))
+	e.consoleSelf = new(lateGate)
+	mountConsoleStepUp(e.a, authn.StepUpDeps{
 		SessionMgr: e.mgr, HasMFA: e.engine.HasMFA,
 		Policy: func(context.Context, int64) (string, time.Duration) { return mode, 10 * time.Minute },
-	}))
+	}, e.consoleSelf)
 	e.users.Handler.RegisterRoutes(g)
-	e.a.ConsoleGroup = g
-	e.a.PortalGroup = e.a.Router.Group("/api/v1/portal")
+	users := buildPortalUserQuerier(e.users, e.a.Logger)
+	portalProfile := portal.NewProfileHandler(users, e.a.EventBus)
+	portal.RegisterProfileRoutes(e.a.PortalGroup, portalProfile)
+	mountSelfProfiles(e.a, users, portalProfile, e.gates, e.consoleSelf)
 	e.r = e.a.Router
 	wirePasskeys(e.a, setting.NewService(setting.NewRepositoryWithIDGen(e.a.DB, e.a.IDGen), e.a.MasterKey),
 		&settings.Handler{}, e.users, e.engine, func(context.Context, int64, string) {}, e.gates)
@@ -704,7 +736,8 @@ func TestAdminResetOfOwnPasswordWithoutAFactor(t *testing.T) {
 }
 
 // Someone else's account is administered as before: the permission decides, and
-// the MFA mode whether the operator is challenged.
+// the MFA mode whether the operator is challenged. The password reset is the
+// exception: it is challenged in every mode.
 func TestAdminRoutesOnOthersAreUnchanged(t *testing.T) {
 	ctx, ns := context.Background(), session.NamespaceConsole
 	const other = int64(2)
@@ -739,9 +772,15 @@ func TestAdminRoutesOnOthersAreUnchanged(t *testing.T) {
 				for _, w := range calls() {
 					wantStepUp(t, "mode all", w)
 				}
-				if err := e.mgr.MarkMFAVerified(ctx, ns, sid); err != nil {
+			} else {
+				wantStepUp(t, "password reset", e.call(ns, sid, http.MethodPut, "/users/2/password", newPwdBody))
+				want(t, "TOTP, no proof", e.call(ns, sid, http.MethodDelete, "/users/2/mfa/totp", ``), http.StatusOK, 0)
+				if err := e.a.DB.Create(&user.UserMFA{ID: 51, UserID: other, Type: user.MFATypeTotp, Verified: true, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 					t.Fatal(err)
 				}
+			}
+			if err := e.mgr.MarkMFAVerified(ctx, ns, sid); err != nil {
+				t.Fatal(err)
 			}
 			for i, w := range calls() {
 				if w.Code != http.StatusOK {
@@ -921,14 +960,13 @@ func (e *selfEnv) mountPasswordless() {
 	}
 	g := e.r.Group("/api/v1/portal-public")
 	users := buildPortalUserQuerier(e.users, e.a.Logger)
-	portal.RegisterMagicLinkRoutes(g, portal.NewMagicLinkHandler(portal.MagicLinkHandlerOpts{
-		Redis: e.a.Redis, Users: users, Logger: e.a.Logger, PortalURL: "https://id.example.com",
-		SessionMgr: e.mgr, DefaultTID: selfTenant, DevFallback: true,
-	}))
-	portal.RegisterSMSOTPRoutes(g, portal.NewSMSOTPHandler(portal.SMSOTPHandlerOpts{
+	mountPasswordless(g, e.engine, portal.SMSOTPHandlerOpts{
 		Redis: e.a.Redis, Users: users, Logger: e.a.Logger,
 		SessionMgr: e.mgr, DefaultTID: selfTenant, DevFallback: true,
-	}))
+	}, portal.MagicLinkHandlerOpts{
+		Redis: e.a.Redis, Users: users, Logger: e.a.Logger, PortalURL: "https://id.example.com",
+		SessionMgr: e.mgr, DefaultTID: selfTenant, DevFallback: true,
+	})
 }
 
 func (e *selfEnv) public(method, path, body string) *httptest.ResponseRecorder {
@@ -941,21 +979,33 @@ func (e *selfEnv) public(method, path, body string) *httptest.ResponseRecorder {
 
 func (e *selfEnv) magicLink() string {
 	e.t.Helper()
+	return e.cookie(session.NamespacePortal, e.followMagicLink())
+}
+
+// followMagicLink requests a link and returns the answer to opening it.
+func (e *selfEnv) followMagicLink() *httptest.ResponseRecorder {
+	e.t.Helper()
 	w := e.public(http.MethodPost, "/api/v1/portal-public/auth/magic-link/send", `{"email":"alice@example.com"}`)
 	want(e.t, "send link", w, http.StatusOK, 0)
 	_, data := answer(e.t, w)
 	link, _ := data["dev_link"].(string)
-	return e.cookie(session.NamespacePortal, e.public(http.MethodGet, strings.TrimPrefix(link, "https://id.example.com"), ``))
+	return e.public(http.MethodGet, strings.TrimPrefix(link, "https://id.example.com"), ``)
 }
 
 func (e *selfEnv) smsCode() string {
+	e.t.Helper()
+	return e.cookie(session.NamespacePortal, e.submitSMSCode())
+}
+
+// submitSMSCode requests a code and returns the answer to signing in with it.
+func (e *selfEnv) submitSMSCode() *httptest.ResponseRecorder {
 	e.t.Helper()
 	e.a.Redis.Del(context.Background(), e.a.Redis.Keys(context.Background(), "*cooldown*").Val()...)
 	w := e.public(http.MethodPost, "/api/v1/portal-public/auth/sms/send", `{"phone":"13800138000"}`)
 	want(e.t, "send code", w, http.StatusOK, 0)
 	_, data := answer(e.t, w)
 	otp, _ := data["dev_code"].(string)
-	return e.cookie(session.NamespacePortal, e.public(http.MethodPost, "/api/v1/portal-public/auth/sms/login", `{"phone":"13800138000","code":"`+otp+`"}`))
+	return e.public(http.MethodPost, "/api/v1/portal-public/auth/sms/login", `{"phone":"13800138000","code":"`+otp+`"}`)
 }
 
 // A magic link or an SMS code signs in someone who may not know the account's
@@ -1020,10 +1070,11 @@ func TestPasswordlessLoginEnrolsOnlyTheForcedFirstFactor(t *testing.T) {
 			bind(t, e, sid, "factor owed")
 		})
 		t.Run(m.name+", factor held", func(t *testing.T) {
+			// The factor arrives after the login, or the login would ask for it.
 			e := fresh(t)
+			sid := m.login(e)
 			e.addPasskey()
 			e.mfaRequired = true
-			sid := m.login(e)
 			neither(t, e, sid, "factor held")
 			others(t, e, sid, "factor held")
 			bind(t, e, sid, "factor held")

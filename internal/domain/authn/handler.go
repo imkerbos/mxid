@@ -446,16 +446,13 @@ func (h *Handler) verifyMFAHandler(namespace, cookieName string) gin.HandlerFunc
 
 // completeMFAResponse finishes the HTTP side of a login whose second factor
 // was accepted. Shared by the TOTP and passkey routes so both set the same
-// cookies, stamp the same step-up window and remember the device the same way.
+// cookies and remember the device the same way.
 func (h *Handler) completeMFAResponse(c *gin.Context, namespace, cookieName string, loginResp *LoginResponse, authType string, remember bool) {
 	// Pin the resolved tenant so the post-verify device record write is
 	// tenant-scoped (this route runs before AuthMiddleware).
 	pinSessionTenant(c, loginResp.TenantID)
 
 	h.finalizeLoginCookies(c, namespace, cookieName, loginResp, authType, remember)
-	// The user just passed MFA at login — stamp the SPA session so an
-	// immediate high-risk operation falls inside the step-up grace window.
-	_ = h.engine.SessionManager().MarkMFAVerified(c.Request.Context(), namespace, loginResp.SessionID)
 	// Recognise this device now that the user is fully authenticated, so a
 	// future login from it isn't flagged new (and can skip MFA if policy
 	// allows). LoginResponse carries TenantID for the device record.
@@ -685,13 +682,10 @@ func (h *Handler) ssoHandler(targetNS, targetCookie string, requireAdmin bool, s
 			return
 		}
 
-		// Inherit the source session's step-up (sudo) freshness. Without this a
-		// portal session bridged from an MFA-authenticated console session was born
-		// step-up-stale, so portal actions that require a fresh step-up (the
-		// form-fill extension's pair / credential reveal) could never be satisfied
-		// — the user had no way to step-up on the derived session. Carry the exact
-		// timestamp and proof so the window is preserved, never extended or
-		// upgraded: bridging a session proves nothing by itself.
+		// Inherit the source session's stamp, so a user who stepped up there is
+		// not asked again here. Carry the exact timestamp and proof so the window
+		// is preserved, never extended or upgraded: bridging proves nothing by
+		// itself, and a login proof stays a login proof.
 		_ = h.engine.SessionManager().CarryStepUp(c.Request.Context(), targetNS, spaSess.ID, src)
 
 		h.setSessionCookieWithRemember(c, targetCookie, spaSess.ID, false)
@@ -1024,6 +1018,12 @@ func (h *Handler) rememberDevice(c *gin.Context, tenantID, userID int64, deviceI
 
 // handleAuthError maps engine errors to HTTP responses.
 func (h *Handler) handleAuthError(c *gin.Context, err error) {
+	WriteAuthError(c, err)
+}
+
+// WriteAuthError renders an engine login error. Exported for the passwordless
+// portal logins, so a refusal reads the same whichever way one signs in.
+func WriteAuthError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrAuthFailed):
 		response.Unauthorized(c, errcode.NumUnauthenticated, "invalid credentials")

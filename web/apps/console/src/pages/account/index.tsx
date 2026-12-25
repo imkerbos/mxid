@@ -22,6 +22,7 @@ import {
   passkeyApi,
   secondFactor,
   factorErrorMessage,
+  changedFields,
   PasskeysSection,
   type SecondFactor,
   type LoginHistoryRow,
@@ -159,7 +160,7 @@ function ProfileSection() {
     e.preventDefault()
     setSaving(true)
     try {
-      await consoleSecurityApi.updateProfile({ display_name: displayName, email })
+      await consoleSecurityApi.updateProfile(changedFields({ display_name: displayName, email }, profile))
       toast.success(t('account.saved'))
       setEditing(false)
       setDevLink('')

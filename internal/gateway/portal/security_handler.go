@@ -69,6 +69,15 @@ type SecurityHandler struct {
 	// mfaRequiredFn reports whether the MFA policy obliges the user to hold a
 	// factor. Optional: unset, the login-time password never counts.
 	mfaRequiredFn func(ctx context.Context, tenantID, userID int64) (bool, error)
+	// pwdChangeOwedFn reports whether the user still owes a password change.
+	// Optional: unset, no change counts as forced (forcedChangeAfterLogin).
+	pwdChangeOwedFn func(ctx context.Context, userID int64) (bool, error)
+}
+
+// SetPwdChangeOwed injects the forced-password-change lookup, with its error
+// kept.
+func (h *SecurityHandler) SetPwdChangeOwed(fn func(ctx context.Context, userID int64) (bool, error)) {
+	h.pwdChangeOwedFn = fn
 }
 
 // SetMFARequired injects the MFA policy lookup, with its error kept.
@@ -360,17 +369,45 @@ func (h *SecurityHandler) requireSecondFactorProof(c *gin.Context, userID int64,
 	return h.requireTOTPCode(c, userID, totpCode)
 }
 
+// forcedChangeAfterLogin reports whether this request is the password change the
+// user was made to make on signing in: the session is held at the
+// forced-change gate, the change is still owed, and the sign-in is recent. The
+// debt is looked up again because the session's flag can outlive it; a failed
+// lookup reads as "not forced", so the factor is asked for.
+func (h *SecurityHandler) forcedChangeAfterLogin(c *gin.Context, userID int64) bool {
+	sid := c.GetString(authn.CtxSessionID)
+	if !c.GetBool(authn.CtxPwdChangePending) || sid == "" || h.sessionQuerier == nil || h.pwdChangeOwedFn == nil {
+		return false
+	}
+	ctx := c.Request.Context()
+	if !h.sessionQuerier.AnyLoginProofFreshWithin(ctx, h.namespace, sid, h.stepUpWindow()) {
+		return false
+	}
+	owed, err := h.pwdChangeOwedFn(ctx, userID)
+	return err == nil && owed
+}
+
+// allowAttempt refuses a caller who is out of attempts on the budget login MFA
+// and step-up share, having written the 429.
+func (h *SecurityHandler) allowAttempt(c *gin.Context, userID int64) bool {
+	err := h.mfaRateLimiter.Check(c.Request.Context(), userID, c.ClientIP())
+	if err == nil {
+		return true
+	}
+	var rle *authn.MFARateLimitError
+	if errors.As(err, &rle) {
+		c.Header("Retry-After", strconv.Itoa(int(rle.RetryAfter.Seconds())))
+	}
+	response.Error(c, http.StatusTooManyRequests, errcode.NumTooManyAttempts, "mfa rate limited", err.Error())
+	return false
+}
+
 // requireTOTPCode checks the TOTP code carried in a request body, having
 // written the refusal otherwise.
 func (h *SecurityHandler) requireTOTPCode(c *gin.Context, userID int64, totpCode string) bool {
 	ctx := c.Request.Context()
 	ip := c.ClientIP()
-	if err := h.mfaRateLimiter.Check(ctx, userID, ip); err != nil {
-		var rle *authn.MFARateLimitError
-		if errors.As(err, &rle) {
-			c.Header("Retry-After", strconv.Itoa(int(rle.RetryAfter.Seconds())))
-		}
-		response.Error(c, http.StatusTooManyRequests, errcode.NumTooManyAttempts, "mfa rate limited", err.Error())
+	if !h.allowAttempt(c, userID) {
 		return false
 	}
 	if totpCode == "" {
@@ -538,29 +575,41 @@ func (h *SecurityHandler) changePassword(c *gin.Context) {
 	// have it (keylogger). TOTP code shares the rate limiter to prevent
 	// brute force.
 	//
-	// A session that passed MFA within the step-up window already satisfies
-	// that, and demanding a second code is worse than redundant: sign-in and
-	// this request fall inside the same 30-second TOTP window, so the only code
-	// the user has is the one they just spent, and it comes back rejected as a
+	// A session that answered a step-up within the window already satisfies that.
+	//
+	// So does the sign-in itself, for a forced change only. Sign-in and this
+	// request fall inside the same 30-second TOTP window, so the only code the
+	// user has is the one they just spent, and it comes back rejected as a
 	// replay. An account forced to change its password at first sign-in — the
 	// seeded administrator, or anyone an admin just reset — could not change it
-	// at all, and every other route is closed until they do. Same sudo-window
-	// rule the rest of the high-risk operations run under (authn.StepUpMiddleware).
+	// at all, and every other route is closed until they do. The old password is
+	// still checked below.
+	//
 	// The demand is keyed on any second factor (TOTP or passkey). A TOTP
 	// account keeps answering with the code in the body; a passkey-only account
 	// is answered with step_up_required, which the SPA turns into the step-up
 	// prompt before retrying this same request.
-	if !h.requireSecondFactorProof(c, userID, req.TOTPCode) {
+	if !h.forcedChangeAfterLogin(c, userID) && !h.requireSecondFactorProof(c, userID, req.TOTPCode) {
 		return
 	}
 
+	// The old password is a guess like the one typed at a step-up, so it draws on
+	// the same budget: a session must not get a second set of tries here. A new
+	// password the policy refuses is no guess, and proves nothing to reset on.
+	if !h.allowAttempt(c, userID) {
+		return
+	}
 	if err := h.userQuerier.ChangePassword(c.Request.Context(), userID, req.OldPassword, req.NewPassword); err != nil {
+		if errors.Is(err, user.ErrInvalidPassword) {
+			h.mfaRateLimiter.RecordFailure(c.Request.Context(), userID, c.ClientIP())
+		}
 		// Route through the user domain's bound sentinels (wrong old password,
 		// weak/reused new password, etc.) instead of blindly echoing err.Error()
 		// — a wrapped DB failure otherwise leaks its text under a bogus 400.
 		response.MapError(c, err)
 		return
 	}
+	h.mfaRateLimiter.Reset(c.Request.Context(), userID, c.ClientIP())
 
 	// Credential rotated — invalidate every active session belonging to
 	// this user in BOTH portal and console namespaces. The CURRENT session

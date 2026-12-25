@@ -685,6 +685,12 @@ having to remember. `authn.PwdGateMiddleware` then blocks the session from
 everything except `/security/password`, and self-heals once the database says
 nothing is owed.
 
+The forced change comes seconds after a sign-in that spent the only TOTP code
+the user has. So `/security/password` takes a recent sign-in of any kind in place
+of the step-up while the change is owed (the debt is read again there, not taken
+from the session), and still demands the old password. A voluntary change gets no
+such exception. Wrong old passwords draw on the step-up's rate limiter.
+
 ## Passkeys (WebAuthn)
 
 `internal/domain/passkey` stores one row per credential in `mxid_user_passkey` and runs the
@@ -716,7 +722,7 @@ UV flag so it can be added without re-enrolling anyone. Ships ungated in CE.
 - **Login MFA.** Begin reads the MFA challenge without consuming it (the user may still type a
   TOTP code); finish consumes it exactly like `/auth/mfa/verify`. A refused assertion counts on
   the same MFA rate limiter and leaves the same `login.failed` trail as a wrong code; success goes
-  through the same completion path, cookies and step-up stamp as TOTP.
+  through the same completion path, cookies and `login_factor` stamp as TOTP.
 - **Federated login.** `pkg/externalidp` cannot import the engine, so the capability crosses as
   `registry.InitContext.FederatedPasskey` (`MFAMethods`, `LinkOffered`, `Begin`, `Finish`); nil
   means passkeys are not offered there and the TOTP routes are unchanged. The two parked steps
@@ -741,7 +747,8 @@ UV flag so it can be added without re-enrolling anyone. Ships ungated in CE.
   Backup codes are minted against a proof made for that request: a TOTP code every time, or, with
   only passkeys, a factor proof at most 60 seconds old. They go only with the last factor,
   whichever is removed last, are only issued while one is held (`40338`), and any left from
-  before the account had a factor are deleted when it enrols its first.
+  before the account had a factor are deleted when it enrols its first. Should any remain, the
+  engine refuses a backup code from an account that holds no factor, and leaves it unspent.
 - **Changing factors.** `authn/factor_gate.go` holds the two gates TOTP and passkeys share.
   Removing any factor needs a fresh step-up. Enrolling a *first* one needs a fresh (password)
   step-up too, except for an account with neither factor nor password, which has nothing to step
@@ -946,16 +953,38 @@ for, because the challenge is not always MFA:
 | no factor, a local password | `password` | GitHub/Google sudo-mode model. Demanding MFA from an account that has none made every gated action permanently unreachable, which is a worse outcome than a password re-prompt. |
 | neither (external IdP, no password) | `none` → `mfa_enroll_required` | Nothing to verify against; enrollment is the only way forward. |
 
-The stamp records its proof (`StepUpProof`: `password`, `login_password`, `login_federated`,
-`login_magic_link`, `login_sms` or `factor`). A password proof counts only while the account
+The window counts an answered step-up prompt, never the sign-in. The stamp records its proof
+(`StepUpProof`): `password` and `factor` come from a prompt, `login_password`, `login_federated`,
+`login_magic_link`, `login_sms` and `login_factor` from a sign-in. `Session.StepUpFresh` is a
+whitelist of the first two. A password proof counts only while the account
 holds no factor, so a window opened before the first factor is void after it. A stamp without a
-kind (a session older than the field) reads as `password`: a factor holder verifies once more. An MFA login stamps a factor proof. A local password login stamps
-`login_password`, which opens no window: it is accepted only for enrolling the *first* factor
+kind (a session older than the field) reads as `password`: a factor holder verifies once more. A sign-in that ended with a second factor, whatever its first
+step, stamps `login_factor`; it is worth only a forced password change (see *Credential bootstrap and
+forced password change*), and does not enrol a first factor, since that account holds one. A local
+password login stamps `login_password`: it is accepted only for that and for enrolling the *first* factor
 while the MFA policy requires one, so forced enrolment does not ask again for the password just
 typed. A federated login that cleared no second factor stamps `login_federated`, a
 portal magic-link login `login_magic_link` and an SMS-code login `login_sms`, all on the same terms:
 the account may have a local password its owner does not know. A failed policy lookup reads as "not
 required", and the user is prompted. A session derived through `/auth/sso` copies the source's stamp, time and kind.
+
+Who asks for it, beyond reveal and pairing:
+
+- **The console middleware** (`authn.StepUpMiddleware`) gates the high-risk routes for callers the
+  MFA mode covers. `alwaysStepUpRoutes` is the short exception, gated in every mode: role
+  membership, role permissions, the MFA settings and an admin password reset. Its check is the
+  self-service one (`StepUpDeps.AlwaysFresh`), so an account without a factor answers with its
+  password, and a zero window means the self-service default (10 minutes) rather than "never fresh".
+- **Changing one's own email or phone**, on either `/profile` or through `PUT /users/:id` aimed at
+  oneself, but only when the value differs from the stored one: both are ways back into the account.
+
+A passwordless portal login (magic link, SMS code) proves one factor. The handlers hand over to
+`Engine.ChallengeSecondFactor`, which mints the challenge a password login gets, and open a session
+themselves only when it reports that the account holds no factor; a failed lookup refuses the login.
+It first refuses a locked or disabled account with the password login's codes (`40304` / `40303`), and
+every login that waited for a second factor reads the status again before its session is created. The
+link or code stays spent on a refusal: kept alive it would report the account's status on demand.
+The magic-link callback passes the challenge to the login page in the URL fragment.
 
 A failed challenge answers **403, never 401**: the session is still valid, and both SPAs treat
 any 401 as "session died" and bounce to the login screen. The same rule governs the form-fill

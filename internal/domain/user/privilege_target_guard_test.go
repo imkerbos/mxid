@@ -93,8 +93,10 @@ func guardRouter(t *testing.T, h *Handler, callerID int64, binds *targetBindings
 	r.PUT("/users/:id/password", h.ResetPassword)
 	r.DELETE("/users/:id/mfa/:type", h.DeleteMFA)
 	r.POST("/users/:id/lock", h.LockUser)
+	r.POST("/users/:id/unlock", h.UnlockUser)
 	r.PUT("/users/:id", h.Update)
 	r.PUT("/users/:id/status", h.UpdateStatus)
+	r.POST("/users/:id/mfa/lockout/clear", h.ClearMFALockout)
 	return r
 }
 
@@ -134,6 +136,10 @@ func lockUser(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseReco
 	return do(t, r, http.MethodPost, "/users/"+itoa(target)+"/lock", `{"reason":"test"}`)
 }
 
+func unlockUser(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRecorder, bool) {
+	return do(t, r, http.MethodPost, "/users/"+itoa(target)+"/unlock", "")
+}
+
 // changeEmail is the second takeover route: UpdateUserRequest accepts Email,
 // so rewriting the super_admin's address and then using password recovery
 // reaches the same place as resetting its password directly.
@@ -146,6 +152,10 @@ func changeEmail(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseR
 // user.lock.
 func disableAccount(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRecorder, bool) {
 	return do(t, r, http.MethodPut, "/users/"+itoa(target)+"/status", `{"status":3}`)
+}
+
+func clearLockout(t *testing.T, r *gin.Engine, target int64) (*httptest.ResponseRecorder, bool) {
+	return do(t, r, http.MethodPost, "/users/"+itoa(target)+"/mfa/lockout/clear", "")
 }
 
 func itoa(v int64) string {
@@ -219,6 +229,39 @@ func TestUserManager_CannotDisableSuperAdmin(t *testing.T) {
 	}
 }
 
+// Lifting the lockout reopens guessing at the target's second factor.
+func TestUserManager_CannotClearSuperAdminLockout(t *testing.T) {
+	binds := &targetBindings{byUser: guardFixture()}
+	w, reached := clearLockout(t, guardRouter(t, NewHandler(nil), callerUserManager, binds), targetSuperAdmin)
+	if reached || w.Code != http.StatusForbidden {
+		t.Fatalf("reached=%v code=%d, want blocked with 403", reached, w.Code)
+	}
+}
+
+// Unlocking undoes a lock someone with more authority may have placed.
+func TestUserManager_CannotUnlockSuperAdmin(t *testing.T) {
+	binds := &targetBindings{byUser: guardFixture()}
+	w, reached := unlockUser(t, guardRouter(t, NewHandler(nil), callerUserManager, binds), targetSuperAdmin)
+	if reached || w.Code != http.StatusForbidden {
+		t.Fatalf("reached=%v code=%d, want blocked with 403", reached, w.Code)
+	}
+}
+
+// Nobody lifts their own, not even a super admin: a stolen session would buy
+// itself unlimited guesses. An unknown caller could be anybody, so is refused.
+func TestClearLockout_NotOnOneself(t *testing.T) {
+	binds := &targetBindings{byUser: guardFixture()}
+	for _, caller := range []int64{callerUserManager, callerSuperAdmin} {
+		w, reached := clearLockout(t, guardRouter(t, NewHandler(nil), caller, binds), caller)
+		if reached || w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "your own") {
+			t.Errorf("caller %d: reached=%v %d %s", caller, reached, w.Code, w.Body.String())
+		}
+	}
+	if w, reached := clearLockout(t, guardRouter(t, NewHandler(nil), 0, binds), targetPlainUser); reached || w.Code != http.StatusUnauthorized {
+		t.Errorf("unknown caller: reached=%v %d", reached, w.Code)
+	}
+}
+
 // --- the guard must not break the job the role exists to do -----------------
 
 func TestUserManager_StillAdministersOrdinaryUsers(t *testing.T) {
@@ -229,8 +272,10 @@ func TestUserManager_StillAdministersOrdinaryUsers(t *testing.T) {
 		{"reset password", resetPassword},
 		{"delete mfa", deleteTOTP},
 		{"lock", lockUser},
+		{"unlock", unlockUser},
 		{"change email", changeEmail},
 		{"disable", disableAccount},
+		{"clear lockout", clearLockout},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -249,8 +294,10 @@ func TestSuperAdmin_StillAdministersAnyone(t *testing.T) {
 		"reset password": resetPassword,
 		"delete mfa":     deleteTOTP,
 		"lock":           lockUser,
+		"unlock":         unlockUser,
 		"change email":   changeEmail,
 		"disable":        disableAccount,
+		"clear lockout":  clearLockout,
 	}
 	targets := map[string]int64{"another super admin": targetSuperAdmin, "an ordinary user": targetPlainUser}
 	for opName, op := range ops {

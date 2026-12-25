@@ -19,6 +19,12 @@ import (
 // a stolen session cookie cannot strip the owner's factor and enrol its own.
 // fresh nil fails closed.
 func RequireFreshStepUpToRemoveFactor(c *gin.Context, fresh func(*gin.Context) bool) bool {
+	return RequireFreshStepUp(c, fresh)
+}
+
+// RequireFreshStepUp is the bare gate the self-service writes share: refused
+// with the step-up contract unless fresh says otherwise. fresh nil fails closed.
+func RequireFreshStepUp(c *gin.Context, fresh func(*gin.Context) bool) bool {
 	if fresh == nil || !fresh(c) {
 		response.Forbidden(c, errcode.NumStepUpRequiredNum, "step-up mfa required for this operation")
 		return false
@@ -41,7 +47,7 @@ func RequireFreshStepUpOnSelf(c *gin.Context, targetID int64, fresh func(*gin.Co
 	if caller != targetID {
 		return true
 	}
-	return RequireFreshStepUpToRemoveFactor(c, fresh)
+	return RequireFreshStepUp(c, fresh)
 }
 
 // EnrolGate decides whether a request may enrol a second factor.

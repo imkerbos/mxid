@@ -31,10 +31,13 @@ type stubMFAVerifier struct {
 	code     string
 	backup   string
 	spent    string
+	// factorErr fails the factor lookup; backupsUsed counts spent backup codes.
+	factorErr   error
+	backupsUsed int
 }
 
 func (s *stubMFAVerifier) HasVerifiedTOTP(context.Context, int64) (bool, error) {
-	return s.enrolled, nil
+	return s.enrolled, s.factorErr
 }
 
 func (s *stubMFAVerifier) VerifyTOTP(_ context.Context, _ int64, code string) error {
@@ -51,6 +54,7 @@ func (s *stubMFAVerifier) VerifyTOTP(_ context.Context, _ int64, code string) er
 
 func (s *stubMFAVerifier) ConsumeBackupCode(_ context.Context, _ int64, code string) error {
 	if s.backup != "" && code == s.backup {
+		s.backupsUsed++
 		return nil
 	}
 	return ErrMFAVerifyFailed

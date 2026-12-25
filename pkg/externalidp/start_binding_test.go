@@ -295,7 +295,7 @@ func TestFederatedSessionsRecordWhatWasProved(t *testing.T) {
 				t.Fatalf("%s: %d %s", step, w.Code, w.Body.String())
 			}
 			ss, err := e.mgr.ListByUser(context.Background(), session.NamespacePortal, finishUser)
-			if err != nil || len(ss) != 1 || ss[0].StepUpProof != session.StepUpProofFactor {
+			if err != nil || len(ss) != 1 || ss[0].StepUpProof != session.StepUpProofLoginFactor {
 				t.Errorf("%s, passkey %v: %+v %v", step, passkey, ss, err)
 			}
 		}

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { motion } from 'framer-motion'
-import { portalApi, useAuthStore, formatDate, useTranslation } from '@mxid/shared'
+import { portalApi, useAuthStore, formatDate, useTranslation, changedFields } from '@mxid/shared'
 import { Field, Button, AvatarUpload, avatarTexts } from '@mxid/shared/ui'
 import { toast, extractMessage } from '@mxid/shared/ui/toast'
 import { UserCircle, Save, Loader2, AlertCircle, CheckCircle } from 'lucide-react'
@@ -105,17 +105,16 @@ export default function ProfilePage() {
     setSaving(true)
     setSaveMsg(null)
     try {
-      await portalApi.updateProfile({
-        display_name: displayName.trim(),
-        phone: phone.trim(),
-        email: email.trim(),
-      })
+      await portalApi.updateProfile(changedFields({ display_name: displayName, phone, email }, profile))
       setSaveMsg({ type: 'ok', text: t('account.saved') })
       // Update auth store display name
       setUser({
         ...useAuthStore.getState().user!,
         display_name: displayName.trim(),
       })
+      // The next save compares with what is stored now, not with the first load.
+      const fresh = await portalApi.getProfile().catch(() => null)
+      if (fresh) setProfile(fresh.user)
     } catch (err: unknown) {
       const msg = extractMessage(err, t('account.saveFailed'))
       setSaveMsg({ type: 'err', text: msg })

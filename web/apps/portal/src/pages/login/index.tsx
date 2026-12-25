@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, type FormEvent } from 'react'
 import { useNavigate, useLocation, useSearchParams, Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { authApi, externalIdpApi, passkeyApi, getPasskeyAssertion, isWebAuthnError, webAuthnErrorKey, webAuthnSupported, loginFactorChoice, linkPasskeyErrorKey, ExternalIdpButtons, useAuthStore, useBootstrap, useTranslation, safeReturnPath, apiErrorCode, apiRetryAfter, CAPTCHA_LENGTH, CODE_CAPTCHA_REQUIRED, CODE_CAPTCHA_INVALID, CODE_UNAUTHENTICATED, CODE_INVALID_MFA_CODE, CODE_ACCOUNT_LOCKED, CODE_ACCOUNT_DISABLED, CODE_ACCESS_DENIED, CODE_TOO_MANY_ATTEMPTS, CODE_PASSKEY_UNAVAILABLE } from '@mxid/shared'
+import { authApi, externalIdpApi, passkeyApi, getPasskeyAssertion, isWebAuthnError, webAuthnErrorKey, webAuthnSupported, loginFactorChoice, linkPasskeyErrorKey, parseMfaHandoff, ExternalIdpButtons, useAuthStore, useBootstrap, useTranslation, safeReturnPath, apiErrorCode, apiRetryAfter, CAPTCHA_LENGTH, CODE_CAPTCHA_REQUIRED, CODE_CAPTCHA_INVALID, CODE_UNAUTHENTICATED, CODE_INVALID_MFA_CODE, CODE_ACCOUNT_LOCKED, CODE_ACCOUNT_DISABLED, CODE_ACCESS_DENIED, CODE_TOO_MANY_ATTEMPTS, CODE_PASSKEY_UNAVAILABLE } from '@mxid/shared'
 import { Checkbox } from '@mxid/shared/ui'
 import { extractMessage } from '@mxid/shared/ui/toast'
 import type { ExternalLinkPreview, LoginFactorStep, PublicIDP } from '@mxid/shared'
@@ -105,16 +105,18 @@ export default function LoginPage() {
   // The failure sentence to show in place of the image; '' while none.
   const [captchaFailed, setCaptchaFailed] = useState('')
 
-  // MFA challenge state. Populated when /auth/login returns mfa_required.
-  // Clearing the challenge returns the UI to the password step.
-  const [mfaChallenge, setMfaChallenge] = useState('')
+  // MFA challenge state. Populated when /auth/login returns mfa_required, or
+  // from the URL fragment by a magic-link / SMS login that owes its second
+  // factor. Clearing the challenge returns the UI to the password step.
+  const [handoff] = useState(() => parseMfaHandoff(location.hash))
+  const [mfaChallenge, setMfaChallenge] = useState(handoff?.challenge ?? '')
   const [mfaCode, setMfaCode] = useState('')
   // What the MFA step can be answered with (mfa_methods, from the login answer
   // or, for a parked federated login, from its options endpoint). null
   // = the server did not say, which is the TOTP step this page always had.
   // [] = a passkey-only account where passkeys are unavailable: a backup code
   // is the only way through.
-  const [mfaMethods, setMfaMethods] = useState<string[] | null>(null)
+  const [mfaMethods, setMfaMethods] = useState<string[] | null>(handoff?.methods ?? null)
   // External-IdP MFA: when a federated login (Lark, ...) is gated by a "force
   // MFA" policy, the callback bounces back here with ?ext_mfa=<token>. Present ⇒
   // show the SAME TOTP step, but finish via the external verify endpoint instead
@@ -129,6 +131,13 @@ export default function LoginPage() {
   const [extLinkToken, setExtLinkToken] = useState(() => searchParams.get('ext_link') || '')
   const [linkHint, setLinkHint] = useState<ExternalLinkPreview | null>(null)
   const showMfa = !!mfaChallenge || !!extMfaToken || !!extLinkToken
+
+  // The challenge is single-use: out of the address bar, so a reload or a
+  // copied link does not reopen a step that can no longer be answered.
+  useEffect(() => {
+    if (!handoff || !location.hash) return
+    navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: location.state })
+  }, [handoff, location, navigate])
 
   // What the parked federated MFA step takes. Until it answers, or if it
   // fails, this is the TOTP step it always was; an expired token is reported
@@ -759,8 +768,16 @@ export default function LoginPage() {
             </button>
           </form>
           ) : (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-3 text-sm text-amber-200">
+            <div className="flex flex-col gap-4">
+              {/* A failed magic-link / SMS second step lands here too. */}
+              {error && (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">
+                  {error}
+                </div>
+              )}
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-3 text-sm text-amber-200">
 {t('login.passwordDisabledHint')}
+              </div>
             </div>
           )}
 

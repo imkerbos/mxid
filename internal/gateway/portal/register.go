@@ -14,7 +14,11 @@ import (
 )
 
 // Module holds the wired portal gateway components.
-type Module struct{}
+type Module struct {
+	// Profile still needs its step-up check (ProfileHandler.SetStepUpFresh): the
+	// self-service security surface that owns it is mounted after this one.
+	Profile *ProfileHandler
+}
 
 // Register wires up the portal gateway handlers and registers routes.
 //
@@ -47,7 +51,8 @@ func Register(
 	})
 
 	// Profile
-	registerProfileRoutes(rg, NewProfileHandler(userQ, bus))
+	profile := NewProfileHandler(userQ, bus)
+	registerProfileRoutes(rg, profile)
 
 	// Real-time event stream (SSE) — used by portal SPA to refetch /apps,
 	// /tenants etc when policy changes.
@@ -70,7 +75,7 @@ func Register(
 		confirm:    ssoflow.NewConfirmStore(rdb),
 	})
 
-	return &Module{}
+	return &Module{Profile: profile}
 }
 
 // parseID parses a string path parameter to int64.

@@ -198,6 +198,19 @@ func (h *Handler) Update(c *gin.Context) {
 		return
 	}
 
+	// On one's own account a new email or phone is a new way in (password reset,
+	// magic link, SMS code), so it takes the step-up the profile page asks for.
+	if caller := actorIDFromCtx(c); caller == 0 || caller == id {
+		cur, err := h.svc.GetByID(c.Request.Context(), id)
+		if err != nil {
+			h.handleServiceError(c, err)
+			return
+		}
+		if len(changedContactFields(cur, &req)) > 0 && !authn.RequireFreshStepUpOnSelf(c, id, h.selfStepUpFresh) {
+			return
+		}
+	}
+
 	tenantID := getTenantID(c)
 	user, err := h.svc.Update(c.Request.Context(), id, tenantID, &req)
 	if err != nil {
@@ -469,6 +482,9 @@ func (h *Handler) UnlockUser(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !h.mayAdministerTarget(c, id) {
+		return
+	}
 	actorID := actorIDFromCtx(c)
 	if err := h.svc.UnlockUser(c.Request.Context(), id, actorID); err != nil {
 		h.handleServiceError(c, err)
@@ -682,6 +698,20 @@ func (h *Handler) DeleteMFA(c *gin.Context) {
 func (h *Handler) ClearMFALockout(c *gin.Context) {
 	id, ok := ginutil.ParseInt64Param(c, "id")
 	if !ok {
+		return
+	}
+	// The lockout is what limits guessing at the second factor. A stolen session
+	// that could clear its own would guess for as long as it liked.
+	caller := actorIDFromCtx(c)
+	if caller == 0 {
+		response.Unauthorized(c, errcode.NumUnauthenticated, "not authenticated")
+		return
+	}
+	if caller == id {
+		response.Forbidden(c, errcode.NumForbiddenScope, "you cannot clear your own MFA lockout; ask another administrator")
+		return
+	}
+	if !h.mayAdministerTarget(c, id) {
 		return
 	}
 	h.svc.ClearMFALockout(c.Request.Context(), id)

@@ -48,6 +48,7 @@ func doUpdateProfile(t *testing.T, updateErr error) *httptest.ResponseRecorder {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	h := NewProfileHandler(updateProfileStub{updateErr: updateErr}, nil)
+	h.SetStepUpFresh(func(*gin.Context) bool { return true }) // the body changes the email
 
 	r := gin.New()
 	r.Use(func(c *gin.Context) {

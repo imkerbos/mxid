@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -433,6 +434,23 @@ func (s *Service) GetByID(ctx context.Context, id int64) (*User, error) {
 	return user, nil
 }
 
+// changedContactFields names the contact fields req would change on u, by the
+// rule Update writes them: nil and "" both leave the field alone, and anything
+// else is compared as sent.
+func changedContactFields(u *User, req *UpdateUserRequest) []string {
+	differs := func(cur, next *string) bool {
+		return next != nil && *next != "" && (cur == nil || *cur != *next)
+	}
+	var fields []string
+	if differs(u.Email, req.Email) {
+		fields = append(fields, "email")
+	}
+	if differs(u.Phone, req.Phone) {
+		fields = append(fields, "phone")
+	}
+	return fields
+}
+
 // Update modifies a user's mutable fields.
 func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *UpdateUserRequest) (*User, error) {
 	user, err := s.repo.GetByID(ctx, id)
@@ -447,9 +465,11 @@ func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *Upd
 	// read is not a change, and must not undo one made since.
 	columns := map[string]any{}
 
+	contact := changedContactFields(user, req)
+
 	// Check email uniqueness if changed
 	if req.Email != nil && *req.Email != "" {
-		changed := user.Email == nil || *user.Email != *req.Email
+		changed := slices.Contains(contact, "email")
 		if changed {
 			if taken, err := EmailTaken(ctx, s.repo, tenantID, *req.Email, id); err != nil {
 				return nil, err
@@ -473,7 +493,7 @@ func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *Upd
 
 	// Check phone uniqueness if changed
 	if req.Phone != nil && *req.Phone != "" {
-		if user.Phone == nil || *user.Phone != *req.Phone {
+		if slices.Contains(contact, "phone") {
 			if _, err := s.repo.GetByPhone(ctx, tenantID, *req.Phone); err == nil {
 				return nil, ErrPhoneExists
 			} else if !dberr.IsNotFound(err) {
@@ -514,9 +534,14 @@ func (s *Service) Update(ctx context.Context, id int64, tenantID int64, req *Upd
 
 	// tenant_id lets the dynamic-group resync handler recompute the right
 	// tenant's rules when a user attribute a rule keys on (status, etc.) changes.
+	payload := map[string]any{"user_id": user.ID, "tenant_id": user.TenantID}
+	if len(contact) > 0 {
+		// Names only: the trail says the address moved, not where to.
+		payload["fields"] = contact
+	}
 	s.eventBus.Publish(ctx, event.Event{
 		Type:    event.UserUpdated,
-		Payload: map[string]any{"user_id": user.ID, "tenant_id": user.TenantID},
+		Payload: payload,
 	})
 
 	return user, nil

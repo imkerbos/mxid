@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
 import {
@@ -8,6 +8,7 @@ import {
   useTheme,
   currentReturnPath,
   safeReturnPath,
+  parseMfaHandoff,
   ForcePasswordChange,
   ForceMfaEnroll,
   portalApi,
@@ -137,6 +138,10 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
 function RedirectIfAuth({ children }: { children: React.ReactNode }) {
   const { user, loading, setUser, clear } = useAuthStore()
   const location = useLocation()
+  // Arrived owing a second factor (magic link / SMS code). An older session in
+  // this browser must not swallow that step by redirecting past it; the login
+  // page navigates on by itself once it is answered.
+  const [owesSecondFactor] = useState(() => parseMfaHandoff(location.hash) !== null)
 
   useEffect(() => {
     authApi.portalMe().then(setUser).catch(() => clear())
@@ -150,7 +155,7 @@ function RedirectIfAuth({ children }: { children: React.ReactNode }) {
     )
   }
 
-  if (user) {
+  if (user && !owesSecondFactor) {
     // SSO bounce: when the user lands on /login while already signed in and the
     // URL carries an in-flight protocol handshake (CAS / SAML / OIDC), resume
     // it instead of dropping them on /apps — the backend protocol handler

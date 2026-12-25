@@ -169,18 +169,17 @@ type SessionQuerier interface {
 	MarkStepUpFresh(ctx context.Context, namespace, sessionID string) error
 	// StepUpFreshWithin reports whether this session passed a step-up proof
 	// within window. hasFactor is whether the account holds a second factor
-	// now; if so only a factor proof counts, never a password one (see
-	// session.Session.StepUpFresh). Without a way to READ the stamp,
-	// change-password demanded a TOTP code even when the caller had verified
-	// one seconds earlier during sign-in — and because that reuses the same
-	// 30-second TOTP window, entering the same code is rejected as a replay.
-	// The account is then unable to change its password at all, which is the
-	// state a forced change leaves the user in.
+	// now; if so only a factor proof counts, never a password one, and a login
+	// never does (see session.Session.StepUpFresh).
 	StepUpFreshWithin(ctx context.Context, namespace, sessionID string, window time.Duration, hasFactor bool) bool
-	// LoginProofFreshWithin reports whether this session was opened by a sign-in
-	// within window, whichever the method. Not a step-up proof: it only ever
+	// LoginProofFreshWithin reports whether this session was opened within window
+	// by a sign-in that ended at its first factor, whichever the method. Not a step-up proof: it only ever
 	// serves forced first-factor enrolment (session.Session.LoginProofFresh).
 	LoginProofFreshWithin(ctx context.Context, namespace, sessionID string, window time.Duration) bool
+	// AnyLoginProofFreshWithin is the same, a sign-in that cleared its second
+	// factor included. It only ever serves a forced password change
+	// (session.Session.AnyLoginProofFresh).
+	AnyLoginProofFreshWithin(ctx context.Context, namespace, sessionID string, window time.Duration) bool
 	// ClearStepUpOfOthers drops the step-up stamp of the user's other sessions
 	// in every namespace. Called once the account has its first factor. There
 	// is nothing to roll back by then, so a failure is logged, not returned:

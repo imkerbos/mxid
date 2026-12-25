@@ -8,8 +8,11 @@
 //	       whether the email exists (no enumeration).
 //
 //	GET  /api/v1/portal-public/auth/magic-link/callback?token=...&tenant=...
-//	     → consume the token, create a portal session, set the session
-//	       cookie, redirect to the portal home.
+//	     → consume the token, then either create a portal session, set the
+//	       session cookie and redirect to the portal home, or, when the
+//	       account holds a second factor, redirect to the login page's MFA
+//	       step with a challenge and no session. A locked or disabled
+//	       account gets neither (403).
 //
 // Gated by LoginMethods.EmailMagicLink: when admin disables magic-link
 // the /send endpoint returns 403; /callback still works for tokens issued
@@ -21,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -65,7 +69,8 @@ type MagicLinkHandler struct {
 	// limiter throttles /auth/magic-link/send per email so an attacker can't
 	// email-bomb a victim (the send side previously had no throttle at all,
 	// unlike sms-otp's 60s cooldown). nil = no throttle.
-	limiter *ratelimit.Limiter
+	limiter    *ratelimit.Limiter
+	secondStep SecondStepFunc
 }
 
 // MagicLinkHandlerOpts captures the dependency soup so call sites can pass
@@ -87,6 +92,8 @@ type MagicLinkHandlerOpts struct {
 	DevFallback bool
 	// Limiter throttles send per email. nil disables throttling.
 	Limiter *ratelimit.Limiter
+	// SecondStep asks for the account's second factor. nil refuses the login.
+	SecondStep SecondStepFunc
 }
 
 func NewMagicLinkHandler(o MagicLinkHandlerOpts) *MagicLinkHandler {
@@ -104,6 +111,7 @@ func NewMagicLinkHandler(o MagicLinkHandlerOpts) *MagicLinkHandler {
 		cookieSec:   o.CookieSecure,
 		devFallback: o.DevFallback,
 		limiter:     o.Limiter,
+		secondStep:  o.SecondStep,
 	}
 }
 
@@ -236,6 +244,28 @@ func (h *MagicLinkHandler) callback(c *gin.Context) {
 		// Redirect back to login with an error so the user sees a UI hint
 		// instead of a bare JSON 400.
 		c.Redirect(http.StatusFound, h.publicURL+"/login?err=magic_expired")
+		return
+	}
+
+	// Public route: pin the tenant the token was issued for.
+	c.Request = c.Request.WithContext(tenantscope.WithTenant(c.Request.Context(), tenantID))
+	user, err := h.users.GetByID(c.Request.Context(), userID)
+	if err != nil {
+		response.InternalError(c, "failed to read user", err)
+		return
+	}
+	challenge, err := h.secondStep.challenge(c, tenantID, "magic_link", user)
+	if err != nil {
+		// The link stays spent: its token had to be redeemed to learn whose
+		// account this is, and one kept alive would report the account's state
+		// on demand.
+		authn.WriteAuthError(c, err)
+		return
+	}
+	if challenge != nil {
+		// In the fragment, which reaches neither an access log nor a Referer.
+		frag := url.Values{"mfa": {challenge.Challenge}, "methods": {strings.Join(challenge.MFAMethods, ",")}}
+		c.Redirect(http.StatusFound, h.publicURL+"/login#"+frag.Encode())
 		return
 	}
 

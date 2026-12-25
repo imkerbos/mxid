@@ -31,12 +31,10 @@ type Session struct {
 	CreatedAt    time.Time `json:"created_at"`
 	ExpiresAt    time.Time `json:"expires_at"`
 	LastActiveAt time.Time `json:"last_active_at"`
-	// MFAVerifiedAt is the last time the user passed a multi-factor check on
-	// THIS session — set at MFA login and refreshed by a step-up challenge.
-	// nil means never. Step-up enforcement compares it against the configured
-	// grace window to decide whether a high-risk operation needs a fresh MFA.
-	// A password (login, or the step-up of a factor-less account) stamps it
-	// too; StepUpProof says which proof it was.
+	// MFAVerifiedAt is the last time the user proved something on THIS session:
+	// at login, or answering a step-up challenge. nil means never. StepUpProof
+	// says which proof it was, and only an answered challenge opens the grace
+	// window (StepUpFresh).
 	MFAVerifiedAt *time.Time `json:"mfa_verified_at,omitempty"`
 	// StepUpProof is what MFAVerifiedAt was earned with. Empty on sessions
 	// written before the field existed: StepUpFresh reads that as a password,
@@ -74,7 +72,14 @@ const (
 	// emailed link or a texted code. Same single use, for the same reason.
 	StepUpProofLoginMagicLink StepUpProof = "login_magic_link"
 	StepUpProofLoginSMS       StepUpProof = "login_sms"
-	// StepUpProofFactor: a second factor (TOTP, passkey or backup code).
+	// StepUpProofLoginFactor: a second factor, given to finish a login. Like
+	// the other login proofs it opens no step-up window: the window counts only
+	// an explicit prompt. Not one of LoginProofFresh's either, since the account
+	// already holds a factor; its one use is a forced password change
+	// (AnyLoginProofFresh).
+	StepUpProofLoginFactor StepUpProof = "login_factor"
+	// StepUpProofFactor: a second factor (TOTP, passkey or backup code),
+	// answered to a step-up prompt.
 	StepUpProofFactor StepUpProof = "factor"
 )
 
@@ -106,15 +111,30 @@ func (s *Session) StepUpFresh(now time.Time, window time.Duration, hasFactor boo
 	return now.Before(s.MFAVerifiedAt.Add(window))
 }
 
-// LoginProofFresh reports whether this session was opened by a sign-in (one of
-// the login proofs, whichever the method) within window of now. It is not a
-// step-up: the caller must have established that the session owes a first
+// LoginProofFresh reports whether this session was opened within window of now
+// by a sign-in that ended at its first factor, whichever the method. It is not
+// a step-up: the caller must have established that the session owes a first
 // factor (authn.EnrolGate).
+//
+// login_factor is left out: such an account holds a factor and owes no first
+// one. Should the factor be removed while the session lives, enrolling anew
+// takes a step-up.
 func (s *Session) LoginProofFresh(now time.Time, window time.Duration) bool {
 	switch s.StepUpProof {
 	case StepUpProofLoginPassword, StepUpProofLoginFederated, StepUpProofLoginMagicLink, StepUpProofLoginSMS:
 	default:
 		return false
+	}
+	return s.MFAVerifiedAt != nil && window > 0 &&
+		now.Before(s.MFAVerifiedAt.Add(window))
+}
+
+// AnyLoginProofFresh is LoginProofFresh plus a login that cleared its second
+// factor. Not a step-up: it serves only a password change the user is forced to
+// make right after signing in, which checks the old password as well.
+func (s *Session) AnyLoginProofFresh(now time.Time, window time.Duration) bool {
+	if s.StepUpProof != StepUpProofLoginFactor {
+		return s.LoginProofFresh(now, window)
 	}
 	return s.MFAVerifiedAt != nil && window > 0 &&
 		now.Before(s.MFAVerifiedAt.Add(window))
@@ -373,9 +393,9 @@ func (m *Manager) Touch(ctx context.Context, namespace, sessionID string) error 
 	return m.save(ctx, &sess)
 }
 
-// MarkMFAVerified stamps the session as having passed a second factor now.
-// Called after a successful MFA login or step-up challenge so subsequent
-// high-risk operations fall inside the grace window. No-op if the session is
+// MarkMFAVerified stamps the session as having answered a step-up challenge
+// with a second factor now, so subsequent high-risk operations fall inside the
+// grace window. Never for a login: see MarkLoginFactor. No-op if the session is
 // gone (already expired/revoked).
 func (m *Manager) MarkMFAVerified(ctx context.Context, namespace, sessionID string) error {
 	return m.stamp(ctx, namespace, sessionID, time.Now(), StepUpProofFactor)
@@ -404,6 +424,13 @@ func (m *Manager) MarkLoginMagicLink(ctx context.Context, namespace, sessionID s
 // window: see StepUpProofLoginSMS. No-op if the session is gone.
 func (m *Manager) MarkLoginSMS(ctx context.Context, namespace, sessionID string) error {
 	return m.stamp(ctx, namespace, sessionID, time.Now(), StepUpProofLoginSMS)
+}
+
+// MarkLoginFactor stamps a session just opened by a login that cleared its
+// second factor. No step-up window: see StepUpProofLoginFactor. No-op if the
+// session is gone.
+func (m *Manager) MarkLoginFactor(ctx context.Context, namespace, sessionID string) error {
+	return m.stamp(ctx, namespace, sessionID, time.Now(), StepUpProofLoginFactor)
 }
 
 // MarkPasswordVerified stamps the session as having answered a step-up with the

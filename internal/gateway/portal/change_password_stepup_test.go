@@ -14,26 +14,20 @@ import (
 	"github.com/imkerbos/mxid/pkg/errcode"
 )
 
-// A session that just passed MFA must not be challenged again to change its
-// password.
-//
-// Sign-in and the forced change land inside the same 30-second TOTP window, so
-// the only code the user has is the one they just spent — re-entering it is
-// rejected as a replay. An account forced to change its password at first
-// sign-in (the seeded administrator, or anyone an admin just reset) could
-// therefore never change it, and every other route stays closed until it does.
-// That is a locked-out installation, reached by following the product's own
-// instructions.
+// A session that just answered a step-up must not be challenged again to change
+// its password. A sign-in is not a step-up; it stands in for one only when the
+// change is forced (app.TestForcedPasswordChangeTakesTheLogin).
 type stubSessionQuerier struct {
 	fresh bool
 	// passwordProof makes the stamp a password one; age is how old it is.
 	passwordProof bool
 	// loginProof: the session was opened with the password, nothing more.
-	loginProof bool
-	age        time.Duration
-	askedFor   time.Duration
-	marked     int
-	cleared    []string
+	// loginFactor: with a second factor too.
+	loginProof, loginFactor bool
+	age                     time.Duration
+	askedFor                time.Duration
+	marked                  int
+	cleared                 []string
 }
 
 func (s *stubSessionQuerier) ListSessions(context.Context, string, int64) ([]*SessionInfo, error) {
@@ -57,6 +51,10 @@ func (s *stubSessionQuerier) StepUpFreshWithin(_ context.Context, _, _ string, w
 
 func (s *stubSessionQuerier) LoginProofFreshWithin(_ context.Context, _, _ string, window time.Duration) bool {
 	return s.loginProof && s.age < window
+}
+
+func (s *stubSessionQuerier) AnyLoginProofFreshWithin(_ context.Context, _, _ string, window time.Duration) bool {
+	return (s.loginProof || s.loginFactor) && s.age < window
 }
 
 // enrolledMFAQuerier reports a verified TOTP factor, which is what makes the
@@ -141,7 +139,7 @@ func TestChangePassword_FreshStepUpNeedsNoSecondCode(t *testing.T) {
 	w := postChangePassword(t, h, `{"old_password":"Old@Password1","new_password":"New@Password1"}`)
 
 	if w.Code == http.StatusBadRequest && strings.Contains(w.Body.String(), "totp") {
-		t.Fatalf("a session that just verified MFA was challenged again: %s", w.Body.String())
+		t.Fatalf("a session that just stepped up was challenged again: %s", w.Body.String())
 	}
 	if !users.changed {
 		t.Fatalf("the password was not changed (status=%d body=%s)", w.Code, w.Body.String())

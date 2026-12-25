@@ -27,6 +27,9 @@ type selfSecurityDeps struct {
 	Engine       *authn.Engine
 	// MFARequired is the MFA policy for one user, with its error kept.
 	MFARequired func(ctx context.Context, tenantID, userID int64) (bool, error)
+	// PwdChangeOwed is the forced-password-change debt of one user, with its
+	// error kept.
+	PwdChangeOwed func(ctx context.Context, userID int64) (bool, error)
 }
 
 // selfGates are one surface's step-up checks, shared with the passkey routes
@@ -61,10 +64,47 @@ func mountSelfSecurity(a *bootstrap.App, d selfSecurityDeps) map[string]selfGate
 		// first; the fail-closed lookup decides whether it has one.
 		h.SetHasLocalPassword(d.Engine.LocalPasswordStatus)
 		h.SetMFARequired(d.MFARequired)
+		h.SetPwdChangeOwed(d.PwdChangeOwed)
 		portal.RegisterSecurityRoutes(m.group, h)
 		gates[m.ns] = selfGates{StepUpFresh: h.StepUpFresh, LoginProof: h.LoginProofForEnrolment}
 	}
 	return gates
+}
+
+// lateGate is a step-up check handed out before the surface that owns it is
+// mounted. Until it is assigned it refuses.
+type lateGate func(*gin.Context) bool
+
+// Fresh asks the gate; read per request.
+func (g *lateGate) Fresh(c *gin.Context) bool { return *g != nil && (*g)(c) }
+
+// mountConsoleStepUp puts the step-up middleware on the console, answering for
+// the routes gated in every mode with the console's self-service check. It
+// returns the deps with that filled in, for the other step-up checkers.
+func mountConsoleStepUp(a *bootstrap.App, d authn.StepUpDeps, consoleSelf *lateGate) authn.StepUpDeps {
+	d.AlwaysFresh = consoleSelf.Fresh
+	a.ConsoleGroup.Use(authn.StepUpMiddleware(d))
+	return d
+}
+
+// mountSelfProfiles mounts /profile on the console, hands each surface's profile
+// that surface's own step-up check (changing one's email or phone asks for it),
+// and assigns consoleSelf. The portal's profile is already mounted.
+func mountSelfProfiles(a *bootstrap.App, users portal.UserQuerier, portalProfile *portal.ProfileHandler, gates map[string]selfGates, consoleSelf *lateGate) {
+	*consoleSelf = gates[session.NamespaceConsole].StepUpFresh
+	portalProfile.SetStepUpFresh(gates[session.NamespacePortal].StepUpFresh)
+	consoleProfile := portal.NewProfileHandler(users, a.EventBus)
+	consoleProfile.SetStepUpFresh(consoleSelf.Fresh)
+	portal.RegisterProfileRoutes(a.ConsoleGroup, consoleProfile)
+}
+
+// mountPasswordless mounts the portal's SMS-code and magic-link logins, both
+// asking the engine for the account's second factor.
+func mountPasswordless(g *gin.RouterGroup, engine *authn.Engine, smsOTP portal.SMSOTPHandlerOpts, magicLink portal.MagicLinkHandlerOpts) {
+	smsOTP.SecondStep = engine.ChallengeSecondFactor
+	magicLink.SecondStep = engine.ChallengeSecondFactor
+	portal.RegisterSMSOTPRoutes(g, portal.NewSMSOTPHandler(smsOTP))
+	portal.RegisterMagicLinkRoutes(g, portal.NewMagicLinkHandler(magicLink))
 }
 
 // mfaRequiredByPolicy reports whether the MFA policy obliges a user to hold a

@@ -246,6 +246,16 @@ func TestPasskeyLoginMFA(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"session_id"`) {
 		t.Fatalf("finish: %d %s", w.Code, w.Body.String())
 	}
+	// A passkey asked for by the login is still the login, not a step-up.
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name != CookiePortal {
+			continue
+		}
+		s, err := env.engine.sessionMgr.Get(context.Background(), session.NamespacePortal, ck.Value)
+		if err != nil || s.StepUpProof != session.StepUpProofLoginFactor {
+			t.Fatalf("session %+v, %v", s, err)
+		}
+	}
 	if pk.bindings[0] != mfaBinding(chal) || pk.bindings[1] != mfaBinding(chal) {
 		t.Fatalf("ceremony not bound to the challenge: %v", pk.bindings)
 	}

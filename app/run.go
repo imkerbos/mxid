@@ -723,7 +723,11 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// JIT access-approval handler below (§7), so both mechanisms resolve the
 	// session and the step-up window identically — the JIT path just forces
 	// the check unconditionally instead of gating on the policy mode.
-	stepUpDeps := authn.StepUpDeps{
+	//
+	// consoleSelf is the console self-service check, assigned once that surface
+	// is mounted (below) and read per request; unassigned refuses.
+	consoleSelf := new(lateGate)
+	stepUpDeps := mountConsoleStepUp(a, authn.StepUpDeps{
 		SessionMgr: sessionMgr,
 		Policy: func(ctx context.Context, tenantID int64) (string, time.Duration) {
 			p, err := settingService.MFAPolicy(ctx, tenantID)
@@ -742,8 +746,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		HasMFA: func(ctx context.Context, userID int64) (bool, error) {
 			return authnModule.Engine.HasMFA(ctx, userID)
 		},
-	}
-	a.ConsoleGroup.Use(authn.StepUpMiddleware(stepUpDeps))
+	}, consoleSelf)
 
 	// The user batch route carries its action in the body, so the middleware
 	// above — which sees only method and path — cannot tell a bulk delete from
@@ -1653,7 +1656,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	portalMFAQ := buildPortalMFAQuerier(userModule)
 	portalIDQ := buildPortalIdentityQuerier(userModule)
 	portalConsentQ := buildPortalConsentQuerier(appModule, accessSvc, resourceServerModule.Repo)
-	portal.Register(a.PortalGroup, portalUserQ, portalAppQ, portalSessQ, portalMFAQ, portalIDQ,
+	portalModule := portal.Register(a.PortalGroup, portalUserQ, portalAppQ, portalSessQ, portalMFAQ, portalIDQ,
 		consentModule.Service, portalConsentQ, a.Config.Tenant.DefaultID,
 		a.Redis, a.Logger, a.Config.Server.PortalURL, mailerSvc, a.EventBus)
 
@@ -1699,7 +1702,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	// (Aliyun / Tencent / Twilio) is per-tenant via setting.SMS; secret is
 	// AES-decrypted by setting.Service.SMS at send time.
 	smsSvc := sms.New(settingService)
-	portal.RegisterSMSOTPRoutes(publicPortalGroup, portal.NewSMSOTPHandler(portal.SMSOTPHandlerOpts{
+	smsOTPOpts := portal.SMSOTPHandlerOpts{
 		Redis:      a.Redis,
 		Users:      portalUserQ,
 		Logger:     a.Logger,
@@ -1718,12 +1721,12 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		CookieSecure: a.Config.Session.CookieSecure,
 		DevFallback:  devFallback,
 		Limiter:      smsLoginLimiter,
-	}))
+	}
 
 	// Public magic-link routes. Gated by LoginMethods.EmailMagicLink — the
 	// send endpoint returns 403 when admin disabled it. Callback always
 	// honors live tokens regardless of the flag.
-	portal.RegisterMagicLinkRoutes(publicPortalGroup, portal.NewMagicLinkHandler(portal.MagicLinkHandlerOpts{
+	mountPasswordless(publicPortalGroup, authnModule.Engine, smsOTPOpts, portal.MagicLinkHandlerOpts{
 		Redis:      a.Redis,
 		Users:      portalUserQ,
 		Logger:     a.Logger,
@@ -1743,7 +1746,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		CookieSecure: a.Config.Session.CookieSecure,
 		DevFallback:  devFallback,
 		Limiter:      magicLinkLimiter,
-	}))
+	})
 
 	// 9. Mount /security on BOTH portal and console groups so the rate
 	//    limiter (shared via authnModule.Engine.MFARateLimiter()) is
@@ -1780,6 +1783,9 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 		History: portalLoginHistoryQ, APITokens: portalAPITokenQ,
 		TenantID: tenantDefault, Limiter: mfaLimiter, StepUpWindow: stepUpWindow,
 		Engine: authnModule.Engine, MFARequired: mfaRequired,
+		PwdChangeOwed: func(ctx context.Context, userID int64) (bool, error) {
+			return pwdChangeOwed(ctx, &userModule.Repo, settingService, userID, a.Logger)
+		},
 	})
 
 	// Mount the bearer middleware on /openapi/v1 so every script-facing
@@ -1806,7 +1812,7 @@ func registerModules(a *bootstrap.App, workerCtx context.Context) {
 	//     email verification from the console SPA. Verification click-back
 	//     redirect still points at the portal URL — admins clicking the
 	//     dev_link land in the portal, which is fine (single account state).
-	portal.RegisterProfileRoutes(a.ConsoleGroup, portal.NewProfileHandler(portalUserQ, a.EventBus))
+	mountSelfProfiles(a, portalUserQ, portalModule.Profile, selfSecurityGates, consoleSelf)
 	emailVerifyHandler := portal.NewEmailVerifyHandler(
 		a.Redis, portalUserQ, a.Logger, a.Config.Server.PortalURL, mailerSvc, tenantDefault,
 	)

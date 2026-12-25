@@ -694,6 +694,14 @@ func (a *portalSessionQuerierAdapter) LoginProofFreshWithin(ctx context.Context,
 	return err == nil && sess != nil && sess.LoginProofFresh(time.Now(), window)
 }
 
+func (a *portalSessionQuerierAdapter) AnyLoginProofFreshWithin(ctx context.Context, namespace, sessionID string, window time.Duration) bool {
+	if sessionID == "" {
+		return false
+	}
+	sess, err := a.sessionMgr.Get(ctx, namespace, sessionID)
+	return err == nil && sess != nil && sess.AnyLoginProofFresh(time.Now(), window)
+}
+
 /* ─────────── MFA ─────────── */
 
 type portalMFAQuerierAdapter struct{ userModule *user.Module }

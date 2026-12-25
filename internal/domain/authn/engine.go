@@ -250,33 +250,9 @@ func (e *Engine) Login(ctx context.Context, req *AuthRequest, namespace string) 
 		// (TOTP / backup code) or /auth/mfa/webauthn/finish (passkey) to
 		// complete it with the second factor.
 		if e.mfaVerifier != nil {
-			hasTOTP, hasPasskey, mfaErr := e.mfaFactors(ctx, result.UserID)
-			if mfaErr != nil {
-				return nil, fmt.Errorf("check mfa: %w", mfaErr)
-			}
-			if hasTOTP || hasPasskey {
-				challenge, err := e.issueMFAChallenge(ctx, &mfaChallengePayload{
-					UserID:      result.UserID,
-					TenantID:    req.TenantID,
-					Username:    result.Username,
-					DisplayName: result.DisplayName,
-					AuthType:    req.AuthType,
-					Namespace:   namespace,
-					ClientIP:    req.ClientIP,
-					UserAgent:   req.UserAgent,
-				})
-				if err != nil {
-					return nil, fmt.Errorf("issue mfa challenge: %w", err)
-				}
-				return &LoginResponse{
-					UserID:      result.UserID,
-					TenantID:    req.TenantID,
-					Username:    result.Username,
-					DisplayName: result.DisplayName,
-					MFARequired: true,
-					MFAMethods:  e.loginMFAMethods(ctx, namespace, hasTOTP, hasPasskey),
-					Challenge:   challenge,
-				}, nil
+			resp, err := e.ChallengeSecondFactor(ctx, namespace, req, result)
+			if err != nil || resp != nil {
+				return resp, err
 			}
 		}
 
@@ -284,6 +260,86 @@ func (e *Engine) Login(ctx context.Context, req *AuthRequest, namespace string) 
 
 	default:
 		return nil, ErrAuthFailed
+	}
+}
+
+// ChallengeSecondFactor starts the second step of a login whose first factor
+// has just been verified: it mints the challenge /auth/mfa/verify and
+// /auth/mfa/webauthn/finish complete. It returns nil, nil when the account
+// holds no factor, and only then may the caller open a session itself. Exported
+// for the passwordless portal logins, which verify their first factor outside
+// the engine; req.AuthType is what the login record will name it by.
+//
+// It is also where those logins learn that the account may not sign in at all:
+// a locked or disabled one is refused, as at a password login, before a
+// challenge exists or the caller could open a session.
+//
+// Fails closed: an unwired verifier or a failed lookup is an error, never "no
+// factor".
+func (e *Engine) ChallengeSecondFactor(ctx context.Context, namespace string, req *AuthRequest, result *AuthResult) (*LoginResponse, error) {
+	if e.mfaVerifier == nil {
+		return nil, ErrMFANotConfigured
+	}
+	if status, err := e.refuseInactive(ctx, result.UserID); err != nil {
+		if status != AuthSuccess {
+			e.publishLoginEvent(ctx, &AuthResult{UserID: result.UserID, Username: result.Username, Status: status}, req, false)
+		}
+		return nil, err
+	}
+	hasTOTP, hasPasskey, err := e.mfaFactors(ctx, result.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("check mfa: %w", err)
+	}
+	if !hasTOTP && !hasPasskey {
+		return nil, nil
+	}
+	challenge, err := e.issueMFAChallenge(ctx, &mfaChallengePayload{
+		UserID:      result.UserID,
+		TenantID:    req.TenantID,
+		Username:    result.Username,
+		DisplayName: result.DisplayName,
+		AuthType:    req.AuthType,
+		Namespace:   namespace,
+		ClientIP:    req.ClientIP,
+		UserAgent:   req.UserAgent,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("issue mfa challenge: %w", err)
+	}
+	return &LoginResponse{
+		UserID:      result.UserID,
+		TenantID:    req.TenantID,
+		Username:    result.Username,
+		DisplayName: result.DisplayName,
+		MFARequired: true,
+		MFAMethods:  e.loginMFAMethods(ctx, namespace, hasTOTP, hasPasskey),
+		Challenge:   challenge,
+	}, nil
+}
+
+// refuseInactive reads the account's status now and returns the error a
+// password login gives for it; nil lets the sign-in go on. A failed lookup is
+// an error too, with status AuthSuccess: nothing was refused, nothing is known.
+func (e *Engine) refuseInactive(ctx context.Context, userID int64) (AuthStatus, error) {
+	if e.userRepo == nil {
+		return AuthSuccess, errors.New("check account status: user lookup not wired")
+	}
+	u, err := e.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return AuthSuccess, fmt.Errorf("check account status: %w", err)
+	}
+	if u == nil {
+		return AuthSuccess, errors.New("check account status: user not found")
+	}
+	switch status := accountStanding(u.Status); status {
+	case AuthSuccess:
+		return status, nil
+	case AuthLocked:
+		return status, ErrAccountLocked
+	case AuthDisabled:
+		return status, ErrAccountDisabled
+	default:
+		return status, ErrAuthFailed
 	}
 }
 
@@ -306,20 +362,16 @@ func (e *Engine) completeLogin(ctx context.Context, namespace string, req *AuthR
 		return nil, fmt.Errorf("create session: %w", err)
 	}
 
-	// A login that cleared an MFA challenge is a fresh proof of possession — start
-	// the step-up (sudo) window at login. Without this, MFA-at-login never counted
-	// as a step-up, so portal actions that require a fresh step-up (the form-fill
-	// extension's pair / credential reveal) were effectively unsatisfiable: the
-	// only other portal path that sets it is TOTP re-enrollment, and /auth/step-up
-	// refreshes the console session, not the portal one.
+	// A login leaves a login proof, never a step-up: the window counts only an
+	// explicit step-up prompt, whatever the login was made of. The proofs serve
+	// what policy may force right after signing in: enrolling a first factor,
+	// and changing the password, where the code just spent cannot be given twice.
 	//
-	// A login that ended at the password opens no window, only a login proof:
-	// the policy may now send this user straight to enrolment, which would
-	// otherwise ask again for the password just typed. Local provider only; no
-	// other first factor is a proof the step-up would accept.
+	// The password one is for the local provider only; no other first factor is
+	// a proof the step-up would accept.
 	switch {
 	case stage == "mfa":
-		_ = e.sessionMgr.MarkMFAVerified(ctx, namespace, sess.ID)
+		_ = e.sessionMgr.MarkLoginFactor(ctx, namespace, sess.ID)
 	case stage == "password" && req.AuthType == LocalProviderType:
 		_ = e.sessionMgr.MarkLoginPasswordVerified(ctx, namespace, sess.ID)
 	}
@@ -377,6 +429,25 @@ func (e *Engine) mfaFactors(ctx context.Context, userID int64) (totp, passkey bo
 	return totp, passkey, nil
 }
 
+// consumeBackupCode spends a backup code, provided the account holds a factor
+// now. Codes can outlive the last factor (a failed cleanup); on such an account
+// one stands in for nothing, so it is refused as a wrong code and not consumed.
+// Every place that accepts a backup code goes through here.
+func (e *Engine) consumeBackupCode(ctx context.Context, userID int64, code string) error {
+	has, err := e.HasMFA(ctx, userID)
+	if err != nil {
+		if e.logger != nil {
+			e.logger.Warn("backup code refused: factor lookup failed",
+				zap.Int64("user_id", userID), zap.Error(err))
+		}
+		return ErrMFAVerifyFailed
+	}
+	if !has {
+		return ErrMFAVerifyFailed
+	}
+	return e.mfaVerifier.ConsumeBackupCode(ctx, userID, code)
+}
+
 // VerifyStepUp validates a TOTP (or backup) code for an ALREADY-authenticated
 // user performing a high-risk operation. Unlike VerifyMFAChallenge there is no
 // login challenge token — the caller already holds a live session. Rate-limited
@@ -391,7 +462,7 @@ func (e *Engine) VerifyStepUp(ctx context.Context, userID int64, clientIP, code 
 	}
 	verifyErr := e.mfaVerifier.VerifyTOTP(ctx, userID, code)
 	if verifyErr != nil && looksLikeBackupCode(code) {
-		if err := e.mfaVerifier.ConsumeBackupCode(ctx, userID, code); err == nil {
+		if err := e.consumeBackupCode(ctx, userID, code); err == nil {
 			verifyErr = nil
 		}
 	}
@@ -605,7 +676,7 @@ func (e *Engine) VerifyMFAChallenge(ctx context.Context, challenge, code string)
 	// backup code on a typo'd TOTP digit.
 	verifyErr := e.mfaVerifier.VerifyTOTP(ctx, payload.UserID, code)
 	if verifyErr != nil && looksLikeBackupCode(code) {
-		if err := e.mfaVerifier.ConsumeBackupCode(ctx, payload.UserID, code); err == nil {
+		if err := e.consumeBackupCode(ctx, payload.UserID, code); err == nil {
 			verifyErr = nil
 		}
 	}
@@ -665,8 +736,17 @@ func (e *Engine) publishMFAFailure(ctx context.Context, payload *mfaChallengePay
 
 // completeMFALogin finishes a login whose second factor was accepted. Shared
 // by the TOTP and passkey paths so both create the same session, login record
-// and events.
+// and events. The account's status is read again: the challenge lives for
+// minutes, long enough for an administrator to lock or disable it.
 func (e *Engine) completeMFALogin(ctx context.Context, payload *mfaChallengePayload) (*LoginResponse, error) {
+	if status, err := e.refuseInactive(ctx, payload.UserID); err != nil {
+		reason := "account status check failed" // the cause stays out of the record
+		if status != AuthSuccess {
+			reason = err.Error()
+		}
+		e.publishMFAFailure(ctx, payload, reason)
+		return nil, err
+	}
 	authReq := &AuthRequest{
 		TenantID:  payload.TenantID,
 		AuthType:  payload.AuthType,

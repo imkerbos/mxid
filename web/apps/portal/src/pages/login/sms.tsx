@@ -8,10 +8,12 @@
 //   3. User types the code, clicks "Sign in". Server consumes the code,
 //      issues a session cookie, returns the user payload. We then
 //      window.location to /apps so AuthGuard refetches the session.
+//      An account with a second factor gets a challenge instead, answered on
+//      the login page's MFA step.
 import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { useTranslation, smsOTPApi, useBootstrap } from '@mxid/shared'
+import { useTranslation, smsOTPApi, useBootstrap, buildMfaHandoffPath } from '@mxid/shared'
 import { extractMessage } from '@mxid/shared/ui/toast'
 import logo from '../../assets/logo.png'
 
@@ -72,7 +74,11 @@ export default function SMSLoginPage() {
     setSubmitting(true)
     setError('')
     try {
-      await smsOTPApi.login(phone.trim(), code.trim())
+      const resp = await smsOTPApi.login(phone.trim(), code.trim())
+      if (resp?.mfa_required && resp.challenge) {
+        window.location.assign(buildMfaHandoffPath(resp.challenge, resp.mfa_methods))
+        return
+      }
       // Hard navigation so AuthGuard refetches /me and the SPA picks up
       // the new session cookie cleanly.
       window.location.href = '/apps'

@@ -823,9 +823,8 @@ func (h *PortalHandler) callback(c *gin.Context) {
 
 // mintExternalSessions finishes a federated login: issues the portal + proto
 // sessions, stamps last-login, publishes the audit event, and returns the
-// validated post-login destination. mfaVerified=true also marks the portal
-// session step-up fresh (the user just cleared a TOTP challenge), so a form-fill
-// reveal / high-risk op right afterwards falls inside the sudo window.
+// validated post-login destination. mfaVerified says the user just cleared a
+// second factor. No login opens the step-up window.
 //
 // Shared by the direct callback path (302) and the MFA-verify endpoint (JSON).
 func (h *PortalHandler) mintExternalSessions(c *gin.Context, userID, tenantID int64, providerType, username, finalURL string, mfaVerified bool) string {
@@ -838,14 +837,11 @@ func (h *PortalHandler) mintExternalSessions(c *gin.Context, userID, tenantID in
 	}
 	c.SetCookie(h.cookieName, sess.ID, 86400, "/", h.cookieDomain, h.cookieSecure, true)
 
-	// Stamp step-up freshness on a just-passed challenge so federated users match
-	// the local-login flow (which stamps on MFA verify). Without this an external
-	// user could never satisfy a step-up (form-fill reveal, high-risk deletes).
-	//
-	// Without a challenge nothing but the login itself was proved, which is worth
-	// one thing: enrolling the first factor when policy demands one.
+	// Record what the login proved, as the local one does. Neither is a step-up:
+	// they serve only what policy may force right after signing in (a first
+	// factor, a password change).
 	if mfaVerified {
-		_ = h.sessionMgr.MarkMFAVerified(c.Request.Context(), session.NamespacePortal, sess.ID)
+		_ = h.sessionMgr.MarkLoginFactor(c.Request.Context(), session.NamespacePortal, sess.ID)
 	} else {
 		_ = h.sessionMgr.MarkLoginFederated(c.Request.Context(), session.NamespacePortal, sess.ID)
 	}
